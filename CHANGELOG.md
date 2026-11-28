@@ -18,6 +18,54 @@ together:
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-11-28 (CLI 0.36.0 / API 0.26.0 / Frontend 0.26.0)
+
+### Changed
+
+- **LLM prompts follow the HPO span annotation guideline (v3.2).**
+  `PROMPT_BEHAVIOR_VERSION` goes to 11 and `PROMPT_MODIFIERS_BEHAVIOR_VERSION` to 12,
+  so LLM benchmark checkpoints from earlier versions do not match (phase-1 templates
+  `en` v3.5.0 and `en_modifiers` v3.6.0, mapping v4.3.0). The prompts stay
+  English-only (#574).
+  - What a finding is: signs, symptoms, examination, laboratory, imaging and tissue
+    findings the note describes as abnormal in words, positive tests and diagnoses.
+    Normal results without a word for an abnormality, treatments and procedures,
+    exposures, hypothetical statements, onset, inheritance, ages and dates are not
+    extracted ("ultrasound unremarkable", "status post tonsillectomy", "smoker",
+    "risk of renal failure" no longer yield terms).
+  - No blanket `Other` exception for measurements: a measurement the note classifies
+    in words ("elevated ferritin") follows the axes; a bare value stays `Other`, and
+    no abnormality is inferred from numbers (#495).
+  - Doubt wins over negation ("no definite evidence of X" is uncertain); a resolved
+    or normalized finding is absent.
+  - Temporality follows the wording: historical when the note places a finding before
+    and outside the reported case, otherwise current, also when the present contact is
+    about it despite a date. Persistence is never inferred from medical knowledge.
+  - Phrases and evidence stay in the note's language; split items repeat shared
+    wording ("hip and shoulder pain").
+  - Mapping takes a degree only from words (a number or fold change does not make
+    "elevated" "highly elevated") and avoids person and time terms ("Family history
+    of ...", "Maternal ...", "History of ...") as well as inheritance, frequency and
+    blood group terms; a normal item maps only to a concept stated as absent.
+
+### Added
+
+- **Full-text findings list is compact and colour-coded** (#571). One line per finding
+  with details (modifiers, definition, synonyms) on demand; finding marks, modifier
+  marks and rank badges share a per-term colour, with distinct colours for the first
+  six terms. Manual, negated and active states are shown by line style, not colour.
+- **Keyboard shortcut for submitting is shown** (#573): the hint and a tooltip name
+  Cmd+Enter on Apple platforms and Ctrl+Enter elsewhere; the submit button sets
+  `aria-keyshortcuts`.
+- Dev-only preview of the full-text view with a fictional note at `/dev/full-text`
+  (Vite dev server only, not in production builds).
+
+### Fixed
+
+- Negated findings in the note no longer look like spell-check marks: a hatch with a
+  dashed frame replaces the wavy warning underline, and absent chips are neutral (#570).
+- Manual full-text findings no longer show a red `0.00` score (#571).
+
 ## [0.35.1] — 2026-11-27 (CLI 0.35.1 / API 0.25.1 / Frontend 0.25.1)
 
 ### Fixed
