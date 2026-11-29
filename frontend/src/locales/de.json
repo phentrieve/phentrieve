@@ -75,7 +75,7 @@
     "acceptButton": "Ich habe verstanden und stimme zu"
   },
   "queryInterface": {
-    "textNotStored": "Der Text wird aus Datenschutzgründen nicht im Browser gespeichert und ist nach dem Neuladen nicht mehr sichtbar. Die Ergebnisse bleiben erhalten.",
+    "textNotStored": "Die Notiz wird nach dem Neuladen nicht mehr angezeigt. Auszüge daraus bleiben mit den Ergebnissen in diesem Browser gespeichert, bis Sie die Konversation zurücksetzen.",
     "title": "Phentrieve",
     "subtitle": "HPO-Begriffszuordnung für Phänotypbeschreibungen in der Forschung",
     "welcomeText": "Phentrieve ist ein KI-gestütztes Forschungswerkzeug, das Phänotyptexte für die Forschungsannotation und Wissensgewinnung standardisierten Begriffen der Human Phenotype Ontology (HPO) zuordnet.",
