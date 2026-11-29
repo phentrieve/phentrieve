@@ -323,3 +323,21 @@ def test_candidate_filter_fails_open_without_graph(monkeypatch):
     for shape in ("metadatas", "candidates"):
         _, results = _retrieve(hits, shape=shape, phrase="term-a")
         assert [c["hpo_id"] for c in results[0]["candidates"]] == all_ids
+
+
+def test_missing_db_path_fails_open_with_an_error_log(monkeypatch, tmp_path, caplog):
+    """Wrong data path: logged as an error naming the path, map is empty."""
+    import logging
+
+    og = ontology_guard
+    og._ANCESTORS_CACHE.clear()
+    missing_dir = tmp_path / "does-not-exist"
+    monkeypatch.setattr(og, "_REPORTED_FAILURES", set())
+    monkeypatch.setattr(og, "resolve_data_path", lambda *a, **k: missing_dir)
+
+    with caplog.at_level(logging.ERROR, logger=og.__name__):
+        assert og.load_guard_map() == {}
+    assert any(
+        str(missing_dir / "hpo_data.db") in record.getMessage()
+        for record in caplog.records
+    )

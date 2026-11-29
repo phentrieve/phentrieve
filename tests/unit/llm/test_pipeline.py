@@ -3650,8 +3650,15 @@ def test_two_phase_pipeline_excludes_family_history_and_preserves_assertions():
     assert result.meta.phase_counts["family_local_matches"] == 1
 
 
-def test_two_phase_pipeline_accumulates_usage_and_logs_phases(caplog):
+def test_two_phase_pipeline_accumulates_usage_and_logs_phases(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG, logger="phentrieve.llm.pipeline")
+    # A loaded (if tiny) graph keeps the exact phase_counts below independent of
+    # whether hpo_data.db exists where the test runs.
+    monkeypatch.setattr(
+        pipeline_module,
+        "load_guard_map",
+        lambda: {"HP:0000118": frozenset({"HP:0000001"})},
+    )
     provider = FakeProvider(
         responses=[
             {
@@ -3746,6 +3753,73 @@ def test_two_phase_pipeline_accumulates_usage_and_logs_phases(caplog):
         "Phase 2B-llm complete" in record.message and "mapped=1" in record.message
         for record in caplog.records
     )
+
+
+def _run_with_guard_map(monkeypatch, guard_map, *, profile=None):
+    """Run one invented phrase with a pinned ontology guard map (#493)."""
+    monkeypatch.setattr(pipeline_module, "load_guard_map", lambda: guard_map)
+    provider = FakeProvider(
+        responses=[
+            {"parsed": {"phenotypes": [grounded_phenotype("term-a", "Abnormal")]}},
+            {"parsed": {"phrase": "term-a", "hpo_id": "HP:9000001"}},
+        ]
+    )
+    tool_executor = FakeToolExecutor(
+        batch_results=[
+            {
+                "phrase": "term-a",
+                "candidates": [
+                    {"hpo_id": "HP:9000001", "term_name": "Term A", "score": 0.81}
+                ],
+            }
+        ]
+    )
+    pipeline = TwoPhaseLLMPipeline(provider=provider, tool_executor=tool_executor)
+    return pipeline.run(
+        text="Invented example with term-a.",
+        grounded_chunks=[{"chunk_id": 1, "text": "Invented example with term-a."}],
+        config=LLMPipelineConfig(
+            model="gemini-2.5-flash", mode="two_phase", ontology_profile=profile
+        ),
+    )
+
+
+def test_run_without_hpo_graph_is_counted_as_guard_unavailable(monkeypatch):
+    """No HPO graph: the run still returns its terms, but the outage is counted
+    so it reaches the API meta.observability block, not only the log (#493)."""
+    result = _run_with_guard_map(monkeypatch, {})
+
+    assert [term.term_id for term in result.terms] == ["HP:9000001"]
+    assert result.meta.phase_counts["ontology_guard_unavailable"] == 1
+    assert result.meta.trace["ontology_guard"]["available"] is False
+
+
+def test_run_with_loaded_graph_keeps_unknown_term_and_is_not_flagged(monkeypatch):
+    """Unknown ancestry inside a loaded graph (e.g. a new HPO ID) is kept and is
+    not reported as an outage."""
+    result = _run_with_guard_map(
+        monkeypatch, {"HP:0001250": frozenset({"HP:0000001", "HP:0000118"})}
+    )
+
+    assert [term.term_id for term in result.terms] == ["HP:9000001"]
+    assert "ontology_guard_unavailable" not in result.meta.phase_counts
+    assert result.meta.trace["ontology_guard"]["available"] is True
+
+
+def test_run_with_unrestricted_profile_needs_no_hpo_graph(monkeypatch):
+    """Empty finding_roots places no restriction, so a missing graph is fine."""
+    from phentrieve.ontology_profiles import (
+        OntologyRootsConfig,
+        get_default_ontology_profile,
+    )
+
+    profile = get_default_ontology_profile().model_copy(
+        update={"roots": OntologyRootsConfig(finding_roots=())}
+    )
+    result = _run_with_guard_map(monkeypatch, {}, profile=profile)
+
+    assert [term.term_id for term in result.terms] == ["HP:9000001"]
+    assert "ontology_guard_unavailable" not in result.meta.phase_counts
 
 
 def test_two_phase_pipeline_separates_llm_mappings_from_local_fallbacks(

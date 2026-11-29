@@ -41,7 +41,6 @@ from phentrieve.llm.evidence_offsets import (
 from phentrieve.llm.ontology_guard import (
     check_finding_term,
     check_modifier_term,
-    guard_available,
     is_non_phenotypic_abnormality,
     load_guard_map,
     term_ids_under_roots,
@@ -881,9 +880,15 @@ class TwoPhaseLLMPipeline:
             phase_counts["ontology_guard_converted_modifier_findings"] = (
                 converted_modifier_findings
             )
+        # The map this run actually used, not a fresh load that may differ.
+        guard_active = bool(guard_map)
+        if all_terms and not guard_active and profile.roots.finding_roots:
+            # No HPO graph: no term was checked against finding_roots. Counted
+            # so it reaches the API meta.observability block, not only the log.
+            phase_counts["ontology_guard_unavailable"] = 1
         if all_terms:
             guard_trace: dict[str, Any] = {
-                "available": guard_available(),
+                "available": guard_active,
                 "dropped_terms": dropped_terms,
             }
             if converted_modifier_findings:

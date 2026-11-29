@@ -8,10 +8,21 @@ HPO profile, standalone findings live under Phenotypic abnormality
 (HP:0012823), while cohort-level Frequency terms are disallowed as individual
 modifiers.
 
-Fail open: a term whose ancestry is unknown (or when the HPO graph cannot be
-loaded) is kept, so incomplete data never silently drops a real finding. A
-missing graph is logged as an error and reported by ``guard_available`` so a
-run without the guard is visible in its trace (#493).
+The LLM pipeline applies the guard twice: to retrieval candidates before
+routing and mapping (so a non-finding hit never takes a slot a real finding
+could use), and to the chosen terms afterwards as a safety net. Post-mapping
+drops are logged at INFO and counted in ``phase_counts`` as
+``ontology_guard_dropped_terms`` (#493).
+
+Fail open: a term whose ancestry is unknown inside a loaded graph (e.g. an HPO
+ID newer than the local database) is kept, so incomplete data never silently
+drops a real finding. When the HPO graph cannot be loaded at all (missing or
+unreadable ``hpo_data.db``, e.g. a wrong ``data_dir``), every term is kept
+unchecked. That case is logged as an ERROR naming the database path (once per
+path, later retries at DEBUG), and an LLM run under a profile with
+``finding_roots`` records it as ``ontology_guard_unavailable`` in
+``phase_counts`` (part of the API response's ``meta.observability``) and as
+``available: false`` in its ``ontology_guard`` trace (#493).
 """
 
 from __future__ import annotations
