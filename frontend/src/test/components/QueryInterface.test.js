@@ -906,7 +906,7 @@ describe('QueryInterface (characterization)', () => {
 
     const summary = wrapper.find('[data-testid="user-note-summary"]').text();
 
-    expect(summary).toContain('not stored in the browser');
+    expect(summary).toContain('not shown again after a reload');
     expect(summary).not.toContain('[redacted]');
     expect(summary).not.toMatch(/\d+ words?/);
   });
