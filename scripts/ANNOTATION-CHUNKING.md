@@ -52,7 +52,7 @@ Augments JSON files in-place with `chunk_variants` field:
 
 ```json
 {
-  "doc_id": "GSC+_1003450",
+  "doc_id": "example_doc_1",
   "full_text": "...",
   "annotations": [...],
   "chunk_variants": {
@@ -71,8 +71,8 @@ Augments JSON files in-place with `chunk_variants` field:
           "annotation_span": [14, 27],
           "variants": {
             "0.00": {"text": "brachydactyly ", "span": [14, 28]},
-            "0.50": {"text": "syndrome of brachydactyly and...", "span": [2, 45]},
-            "1.00": {"text": "A syndrome of brachydactyly...", "span": [0, 71]}
+            "0.50": {"text": "revealed brachydactyly and...", "span": [2, 45]},
+            "1.00": {"text": "Exam revealed brachydactyly...", "span": [0, 71]}
           }
         }
       ]

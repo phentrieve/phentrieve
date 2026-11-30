@@ -280,7 +280,7 @@ Supported canonicalization is intentionally narrow:
   laterality, severity, or morphology tokens.
 
 The helper must not add broad hand-written paraphrases such as
-`"tongue biting"` -> `"self biting"`.
+`"nail biting"` -> `"self biting"`.
 
 ### Enriched Mapping Payloads
 

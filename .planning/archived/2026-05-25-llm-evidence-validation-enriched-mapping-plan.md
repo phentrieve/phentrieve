@@ -115,21 +115,21 @@ def test_retrieve_candidates_merges_query_variants_and_preserves_grounding() -> 
     tool_executor = FakeToolExecutor(
         [
             {
-                "phrase": "serum creatinine 11.2 mg/dL",
+                "phrase": "blood urea 21.4 mmol/L",
                 "candidates": [
                     {
-                        "hpo_id": "HP:0003259",
-                        "term_name": "Elevated serum creatinine",
+                        "hpo_id": "HP:0003138",
+                        "term_name": "Increased blood urea nitrogen",
                         "score": 0.70,
                     }
                 ],
             },
             {
-                "phrase": "serum creatinine 11.2",
+                "phrase": "blood urea 21.4",
                 "candidates": [
                     {
-                        "hpo_id": "HP:0003259",
-                        "term_name": "Elevated serum creatinine",
+                        "hpo_id": "HP:0003138",
+                        "term_name": "Increased blood urea nitrogen",
                         "score": 0.91,
                     }
                 ],
@@ -140,17 +140,17 @@ def test_retrieve_candidates_merges_query_variants_and_preserves_grounding() -> 
     results = retrieve_candidates(
         actionable=[
             {
-                "phrase": "serum creatinine 11.2 mg/dL",
+                "phrase": "blood urea 21.4 mmol/L",
                 "category": "Abnormal",
                 "chunk_ids": [2],
-                "evidence_text": "serum creatinine 11.2 mg/dL",
-                "start_char": 9,
-                "end_char": 36,
+                "evidence_text": "blood urea 21.4 mmol/L",
+                "start_char": 6,
+                "end_char": 28,
             }
         ],
         grounded_chunks=[
             {"chunk_id": 1, "text": "Prior history."},
-            {"chunk_id": 2, "text": "Labs show serum creatinine 11.2 mg/dL."},
+            {"chunk_id": 2, "text": "Labs: blood urea 21.4 mmol/L."},
             {"chunk_id": 3, "text": "Follow-up was arranged."},
         ],
         language="en",
@@ -163,30 +163,30 @@ def test_retrieve_candidates_merges_query_variants_and_preserves_grounding() -> 
 
     assert tool_executor.queries == [
         {
-            "phrases": ["serum creatinine 11.2 mg/dL", "serum creatinine 11.2"],
+            "phrases": ["blood urea 21.4 mmol/L", "blood urea 21.4"],
             "language": "en",
             "n_results": 50,
         }
     ]
     assert results == [
         {
-            "phrase": "serum creatinine 11.2 mg/dL",
+            "phrase": "blood urea 21.4 mmol/L",
             "category": "Abnormal",
             "candidates": [
                 {
-                    "hpo_id": "HP:0003259",
-                    "term_name": "Elevated serum creatinine",
+                    "hpo_id": "HP:0003138",
+                    "term_name": "Increased blood urea nitrogen",
                     "score": 0.91,
-                    "retrieval_query": "serum creatinine 11.2",
+                    "retrieval_query": "blood urea 21.4",
                 }
             ],
             "chunk_ids": [2],
-            "evidence_text": "serum creatinine 11.2 mg/dL",
-            "start_char": 9,
-            "end_char": 36,
+            "evidence_text": "blood urea 21.4 mmol/L",
+            "start_char": 6,
+            "end_char": 28,
             "grounded_context": {
                 "chunk_ids": [2],
-                "primary_chunk_text": "Labs show serum creatinine 11.2 mg/dL.",
+                "primary_chunk_text": "Labs: blood urea 21.4 mmol/L.",
                 "neighbor_chunk_texts": ["Prior history.", "Follow-up was arranged."],
             },
         }

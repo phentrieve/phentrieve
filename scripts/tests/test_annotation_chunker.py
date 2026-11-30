@@ -147,7 +147,7 @@ def test_voronoi_boundaries_adjacent_annotations():
 def test_generate_chunk_variants_single_annotation():
     """Generate chunks for single annotation with default ratios."""
     doc = {
-        "full_text": "A syndrome of brachydactyly and other features.",
+        "full_text": "Exam revealed brachydactyly and nothing else.",
         "annotations": [
             {
                 "hpo_id": "HP:0001156",
@@ -405,29 +405,27 @@ def test_validate_annotations_overlap_across_different_annotations():
 # ============================================================================
 
 
-def test_real_example_gsc_plus():
-    """Test with real example from GSC+ dataset."""
+def test_longer_multi_finding_example():
+    """Test with a longer invented sentence listing several findings."""
     doc = {
-        "doc_id": "GSC+_1003450",
+        "doc_id": "example_doc_1",
         "language": "en",
-        "source": "phenobert",
-        "full_text": "A syndrome of brachydactyly (absence of some middle or distal phalanges), "
-        "aplastic or hypoplastic nails, symphalangism (ankylois of proximal "
-        "interphalangeal joints), synostosis of some carpal and tarsal bones, "
-        "craniosynostosis, and dysplastic hip joints is reported in five members "
-        "of an Italian family.",
+        "source": "invented",
+        "full_text": "We describe three siblings with camptodactyly (permanent flexion of the "
+        "little fingers), widely spaced teeth, mild short stature and late closure "
+        "of the anterior fontanelle.",
         "annotations": [
             {
-                "hpo_id": "HP:0001156",
-                "label": "Brachydactyly",
+                "hpo_id": "HP:0012385",
+                "label": "Camptodactyly",
                 "assertion_status": "affirmed",
-                "evidence_spans": [{"start_char": 14, "end_char": 27}],
+                "evidence_spans": [{"start_char": 32, "end_char": 45}],
             },
             {
-                "hpo_id": "HP:0009881",
-                "label": "Aplasia of the distal phalanges of the hand",
+                "hpo_id": "HP:0000687",
+                "label": "Widely spaced teeth",
                 "assertion_status": "affirmed",
-                "evidence_spans": [{"start_char": 29, "end_char": 71}],
+                "evidence_spans": [{"start_char": 89, "end_char": 108}],
             },
         ],
     }
@@ -435,8 +433,10 @@ def test_real_example_gsc_plus():
     result = generate_chunk_variants(doc)
 
     assert len(result["chunks"]) == 2
-    assert result["chunks"][0]["hpo_id"] == "HP:0001156"
-    assert result["chunks"][1]["hpo_id"] == "HP:0009881"
+    assert result["chunks"][0]["hpo_id"] == "HP:0012385"
+    assert result["chunks"][1]["hpo_id"] == "HP:0000687"
+    assert result["chunks"][0]["variants"]["0.00"]["text"] == "camptodactyly ("
+    assert result["chunks"][1]["variants"]["0.00"]["text"] == "widely spaced teeth, "
 
     # All variants should have text
     for chunk in result["chunks"]:
