@@ -18,6 +18,16 @@ together:
 
 ## [Unreleased]
 
+## [0.36.2] — 2026-11-30 (CLI 0.36.2 / API 0.26.2 / Frontend 0.26.2)
+
+### Fixed
+
+- **The frontend image serves the app again instead of the stock nginx page (#586).**
+  Upgrading nginx from nginx.org in the runtime stage reinstalled the package's
+  default `index.html` over the app's, so every frontend image since 0.34.0 showed
+  "Welcome to nginx!". The app is now copied after the upgrade, and the build fails if
+  the stock page ends up in the image again.
+
 ## [0.36.1] — 2026-11-30 (CLI 0.36.1 / API 0.26.1 / Frontend 0.26.1)
 
 ### Fixed
