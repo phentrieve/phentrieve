@@ -18,6 +18,24 @@ together:
 
 ## [Unreleased]
 
+## [0.36.1] — 2026-11-30 (CLI 0.36.1 / API 0.26.1 / Frontend 0.26.1)
+
+### Fixed
+
+- **The LLM pipeline reports an unavailable ontology guard (#493).** When no HPO
+  ancestor data could be loaded, the guard was silently skipped. `phase_counts` now
+  carries `ontology_guard_unavailable`, and the guard metadata reports
+  `available: false`.
+- **The privacy hint says what stays in the browser (#547).** The note itself is not
+  shown again after a reload, but excerpts of it stay in the browser with the results
+  until the conversation is reset.
+
+### Dependencies
+
+- Frontend: vue 3.5.46, vuetify 3.13.8, vite 8.4.0, vitest group, eslint 10.15.0,
+  @vue/test-utils 2.6.0 and further minor and patch updates.
+- GitHub Actions: setup-uv and codeql-action updates.
+
 ## [0.36.0] — 2026-11-28 (CLI 0.36.0 / API 0.26.0 / Frontend 0.26.0)
 
 ### Changed
