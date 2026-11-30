@@ -116,7 +116,7 @@ def test_prompt_bundle_identity_default_unchanged_and_modifiers_distinct() -> No
 
     assert default_identity == explicit_false
     assert default_identity.prompt_behavior_version == PROMPT_BEHAVIOR_VERSION
-    assert default_identity.prompt_behavior_version == "11"
+    assert default_identity.prompt_behavior_version == "12"
     assert tuple(c.name for c in default_identity.components) == (
         "extraction",
         "mapping",
@@ -126,7 +126,7 @@ def test_prompt_bundle_identity_default_unchanged_and_modifiers_distinct() -> No
     assert (
         modifiers_identity.prompt_behavior_version == PROMPT_MODIFIERS_BEHAVIOR_VERSION
     )
-    assert modifiers_identity.prompt_behavior_version == "12"
+    assert modifiers_identity.prompt_behavior_version == "13"
     assert tuple(c.name for c in modifiers_identity.components) == (
         "extraction",
         "mapping",
