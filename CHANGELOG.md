@@ -18,6 +18,20 @@ together:
 
 ## [Unreleased]
 
+## [0.36.3] — 2026-12-01 (CLI 0.36.3 / API 0.26.3 / Frontend 0.26.3)
+
+### Fixed
+
+- **LLM mapping now maps findings of relatives and other persons to the finding term (#589).**
+  The phase-2 mapping rule against terms that name a person or time ("Family history of ...",
+  "Maternal ...") was read too broadly, so findings belonging to a relative came back unmapped.
+  The rule now asks for the finding term in that case. Mapping prompts v4.4.0; prompt behavior
+  versions 12 (base) and 13 (modifiers).
+
+### Tests
+
+- Fixture texts derived from annotated corpora replaced with invented examples (#588).
+
 ## [0.36.2] — 2026-11-30 (CLI 0.36.2 / API 0.26.2 / Frontend 0.26.2)
 
 ### Fixed
