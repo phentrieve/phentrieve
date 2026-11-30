@@ -68,9 +68,6 @@ LABEL org.opencontainers.image.title="Phentrieve Frontend" \
 COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chown=nginx:nginx nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 
-# Copy built application (as nginx user)
-COPY --chown=nginx:nginx --from=builder /app/dist /usr/share/nginx/html
-
 # Remove default configs and apply security updates (need root temporarily)
 USER root
 RUN rm -f /etc/nginx/conf.d/*.conf.default && \
@@ -88,6 +85,13 @@ RUN rm -f /etc/nginx/conf.d/*.conf.default && \
     # Verify files were copied
     ls -la /usr/share/nginx/html/
 USER nginx
+
+# Copy built application (as nginx user). This must come AFTER the nginx package
+# upgrade above: reinstalling nginx from nginx.org rewrites the stock
+# /usr/share/nginx/html/index.html ("Welcome to nginx!") over our app's index.html.
+COPY --chown=nginx:nginx --from=builder /app/dist /usr/share/nginx/html
+# Fail the build if the stock nginx page ever ends up being served again
+RUN ! grep -q "Welcome to nginx" /usr/share/nginx/html/index.html
 
 # Health check (nginx-unprivileged runs on 8080)
 # Using wget instead of curl - wget is pre-installed in Alpine, curl is not
