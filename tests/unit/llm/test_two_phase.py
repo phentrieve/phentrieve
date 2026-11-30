@@ -155,15 +155,15 @@ def test_resolve_with_mapping_prompt_normalizes_phrase_before_llm_call():
 
 
 def test_prepare_retrieval_queries_strips_unit_suffixes_without_losing_core_phrase():
-    queries = prepare_retrieval_queries("serum creatinine 11.2 mg/dL")
+    queries = prepare_retrieval_queries("blood urea 21.4 mmol/L")
 
-    assert "serum creatinine 11.2 mg/dL" in queries
-    assert "serum creatinine 11.2" in queries
-    assert queries[-1] == "serum creatinine 11.2"
+    assert "blood urea 21.4 mmol/L" in queries
+    assert "blood urea 21.4" in queries
+    assert queries[-1] == "blood urea 21.4"
 
-    marker_queries = prepare_retrieval_queries("inflammatory marker 152 mg/l")
-    assert "inflammatory marker 152 mg/l" in marker_queries
-    assert "inflammatory marker 152" in marker_queries
+    marker_queries = prepare_retrieval_queries("fibrinogen 6.3 g/l")
+    assert "fibrinogen 6.3 g/l" in marker_queries
+    assert "fibrinogen 6.3" in marker_queries
 
 
 def test_prepare_retrieval_queries_keeps_location_and_morphology_modifiers():
@@ -175,7 +175,7 @@ def test_prepare_retrieval_queries_keeps_location_and_morphology_modifiers():
 
 
 def test_prepare_retrieval_queries_does_not_invent_hand_written_paraphrases():
-    queries = prepare_retrieval_queries("tongue biting")
+    queries = prepare_retrieval_queries("nail biting")
 
     assert "self biting" not in queries
     assert "self-biting" not in queries

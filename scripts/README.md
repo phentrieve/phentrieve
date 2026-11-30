@@ -398,8 +398,8 @@ The script augments existing JSON files in-place by adding a `chunk_variants` fi
 
 ```json
 {
-  "doc_id": "GSC+_1003450",
-  "full_text": "A syndrome of brachydactyly...",
+  "doc_id": "example_doc_1",
+  "full_text": "Exam revealed brachydactyly...",
   "annotations": [...],
   "chunk_variants": {
     "voronoi_v1": {
@@ -418,8 +418,8 @@ The script augments existing JSON files in-place by adding a `chunk_variants` fi
           "annotation_span": [14, 27],
           "variants": {
             "0.00": {"text": "brachydactyly", "span": [14, 27]},
-            "0.50": {"text": "A syndrome of brachydactyly", "span": [0, 27]},
-            "1.00": {"text": "A syndrome of brachydactyly (absence...", "span": [0, 35]}
+            "0.50": {"text": "Exam revealed brachydactyly", "span": [0, 27]},
+            "1.00": {"text": "Exam revealed brachydactyly and not...", "span": [0, 35]}
           }
         }
       ]

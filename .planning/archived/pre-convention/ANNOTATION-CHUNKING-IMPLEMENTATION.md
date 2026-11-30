@@ -913,10 +913,10 @@ def setup_logging(level: str = "INFO") -> None:
 
 ```json
 {
-  "doc_id": "GSC+_1003450",
+  "doc_id": "example_doc_1",
   "language": "en",
-  "source": "phenobert",
-  "full_text": "A syndrome of brachydactyly...",
+  "source": "example",
+  "full_text": "Exam revealed brachydactyly...",
   "metadata": {...},
   "annotations": [
     {
@@ -939,10 +939,10 @@ def setup_logging(level: str = "INFO") -> None:
 
 ```json
 {
-  "doc_id": "GSC+_1003450",
+  "doc_id": "example_doc_1",
   "language": "en",
-  "source": "phenobert",
-  "full_text": "A syndrome of brachydactyly...",
+  "source": "example",
+  "full_text": "Exam revealed brachydactyly...",
   "metadata": {...},
   "annotations": [...],
   "chunk_variants": {
@@ -966,11 +966,11 @@ def setup_logging(level: str = "INFO") -> None:
               "span": [14, 27]
             },
             "0.50": {
-              "text": "A syndrome of brachydactyly",
+              "text": "Exam revealed brachydactyly",
               "span": [0, 27]
             },
             "1.00": {
-              "text": "A syndrome of brachydactyly (absence o",
+              "text": "Exam revealed brachydactyly and not",
               "span": [0, 35]
             }
           }
@@ -1145,7 +1145,7 @@ def test_voronoi_boundaries_two_annotations():
 def test_expansion_ratios():
     """All expansion ratios generate valid chunks."""
     doc = {
-        "full_text": "A syndrome of brachydactyly and other features.",
+        "full_text": "Exam revealed brachydactyly and nothing else.",
         "annotations": [
             {
                 "hpo_id": "HP:0001156",

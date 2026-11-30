@@ -605,12 +605,12 @@ def test_grouped_phase1_merges_continuation_chunks_in_payload_text() -> None:
                 "parsed": {
                     "phenotypes": [
                         grounded_phenotype(
-                            "elevated inflammatory marker",
+                            "low ferritin",
                             "Abnormal",
                             chunk_ids=[1, 2],
                         ),
                         grounded_phenotype(
-                            "ESR 50",
+                            "CRP 38",
                             "Abnormal",
                             chunk_ids=[3, 4],
                         ),
@@ -627,20 +627,20 @@ def test_grouped_phase1_merges_continuation_chunks_in_payload_text() -> None:
     pipeline.run(
         text="Laboratory findings were abnormal.",
         grounded_chunks=[
-            {"chunk_id": 1, "text": "Marker was 152 mg/l (normal"},
-            {"chunk_id": 2, "text": "0-10)"},
-            {"chunk_id": 3, "text": "ESR"},
-            {"chunk_id": 4, "text": "50 mm/h"},
+            {"chunk_id": 1, "text": "Ferritin was 9 ng/ml (range"},
+            {"chunk_id": 2, "text": "15-150)"},
+            {"chunk_id": 3, "text": "CRP"},
+            {"chunk_id": 4, "text": "38 mg/l"},
         ],
         extraction_groups=[
             {
                 "group_id": 1,
                 "chunk_ids": [1, 2, 3, 4],
                 "text": (
-                    "chunk_id=1: Marker was 152 mg/l (normal\n"
-                    "chunk_id=2: 0-10)\n"
-                    "chunk_id=3: ESR\n"
-                    "chunk_id=4: 50 mm/h"
+                    "chunk_id=1: Ferritin was 9 ng/ml (range\n"
+                    "chunk_id=2: 15-150)\n"
+                    "chunk_id=3: CRP\n"
+                    "chunk_id=4: 38 mg/l"
                 ),
                 "estimated_prompt_tokens": 12,
             }
@@ -650,10 +650,10 @@ def test_grouped_phase1_merges_continuation_chunks_in_payload_text() -> None:
 
     assert len(provider.structured_calls) == 1
     assert (
-        "chunk_ids=1,2: Marker was 152 mg/l (normal 0-10)"
+        "chunk_ids=1,2: Ferritin was 9 ng/ml (range 15-150)"
         in provider.structured_calls[0]["user_prompt"]
     )
-    assert "chunk_ids=3,4: ESR 50 mm/h" in provider.structured_calls[0]["user_prompt"]
+    assert "chunk_ids=3,4: CRP 38 mg/l" in provider.structured_calls[0]["user_prompt"]
 
 
 def test_grouped_phase1_does_not_runaway_merge_after_open_paren() -> None:
@@ -662,7 +662,7 @@ def test_grouped_phase1_does_not_runaway_merge_after_open_paren() -> None:
             {
                 "parsed": {
                     "phenotypes": [
-                        grounded_phenotype("platelet count", "Abnormal", chunk_ids=[1])
+                        grounded_phenotype("leukocyte count", "Abnormal", chunk_ids=[1])
                     ]
                 }
             }
@@ -676,23 +676,23 @@ def test_grouped_phase1_does_not_runaway_merge_after_open_paren() -> None:
     pipeline.run(
         text="Laboratory findings were abnormal.",
         grounded_chunks=[
-            {"chunk_id": 1, "text": "platelet count of 842 (table 1"},
+            {"chunk_id": 1, "text": "leukocyte count of 17.4 (table 2"},
             {
                 "chunk_id": 2,
-                "text": "peripheral blood smear was suggestive of abnormal cells",
+                "text": "bone marrow aspirate showed reduced erythroid precursors",
             },
-            {"chunk_id": 3, "text": "ESR"},
-            {"chunk_id": 4, "text": "50 mm/h"},
+            {"chunk_id": 3, "text": "CRP"},
+            {"chunk_id": 4, "text": "38 mg/l"},
         ],
         extraction_groups=[
             {
                 "group_id": 1,
                 "chunk_ids": [1, 2, 3, 4],
                 "text": (
-                    "chunk_id=1: platelet count of 842 (table 1\n"
-                    "chunk_id=2: peripheral blood smear was suggestive of abnormal cells\n"
-                    "chunk_id=3: ESR\n"
-                    "chunk_id=4: 50 mm/h"
+                    "chunk_id=1: leukocyte count of 17.4 (table 2\n"
+                    "chunk_id=2: bone marrow aspirate showed reduced erythroid precursors\n"
+                    "chunk_id=3: CRP\n"
+                    "chunk_id=4: 38 mg/l"
                 ),
                 "estimated_prompt_tokens": 12,
             }
@@ -701,12 +701,12 @@ def test_grouped_phase1_does_not_runaway_merge_after_open_paren() -> None:
     )
 
     prompt = provider.structured_calls[0]["user_prompt"]
-    assert "chunk_id=1: platelet count of 842 (table 1" in prompt
+    assert "chunk_id=1: leukocyte count of 17.4 (table 2" in prompt
     assert (
-        "chunk_id=2: peripheral blood smear was suggestive of abnormal cells" in prompt
+        "chunk_id=2: bone marrow aspirate showed reduced erythroid precursors" in prompt
     )
     assert "chunk_ids=1,2:" not in prompt
-    assert "chunk_ids=3,4: ESR 50 mm/h" in prompt
+    assert "chunk_ids=3,4: CRP 38 mg/l" in prompt
 
 
 def test_grouped_phase1_debug_capture_is_additive_and_opt_in() -> None:
@@ -2950,7 +2950,7 @@ def test_two_phase_pipeline_routes_high_similarity_specific_match_locally() -> N
         ],
         "grounded_context": {
             "chunk_ids": [6, 7, 42],
-            "primary_chunk_text": "females with moderate-to-severe",
+            "primary_chunk_text": "two siblings were rated as moderate-to-severe",
             "neighbor_chunk_texts": ["intellectual disability"],
         },
         "chunk_ids": [6, 7, 42],
@@ -4192,7 +4192,7 @@ def test_two_phase_pipeline_handles_empty_batch_result_shape_without_crashing():
                 "parsed": {
                     "phenotypes": [
                         grounded_phenotype(
-                            "progressive central nervous system dysfunction",
+                            "slowly worsening gait ataxia",
                             "Abnormal",
                         )
                     ]
@@ -4213,7 +4213,7 @@ def test_two_phase_pipeline_handles_empty_batch_result_shape_without_crashing():
     pipeline = TwoPhaseLLMPipeline(provider=provider, tool_executor=tool_executor)
 
     result = pipeline.run(
-        text="Progressive central nervous system dysfunction was reported.",
+        text="Slowly worsening gait ataxia was noted on follow-up.",
         config=LLMPipelineConfig(model="gemini-2.5-flash", mode="two_phase"),
     )
 
