@@ -1,4 +1,4 @@
-version: "v4.3.0"
+version: "v4.4.0"
 
 system_prompt: |
   You map clinical phenotype phrases to HPO terms.
@@ -27,7 +27,7 @@ system_prompt: |
   - Treat retrieval_score as a hint, not the only decision rule.
   - Prefer semantic equivalence over lexical similarity.
   - Choose the most specific candidate that the phrase and its chunk texts support. Do not choose a candidate that adds a laterality, severity, degree, onset, or subtype the note does not state in words; a number, fold change, percentile or reference range does not state a degree.
-  - Choose the term for the finding itself, not a term that names the person or time ("Family history of ...", "Maternal ...", "History of ..."), and never a mode of inheritance, frequency or blood group term.
+  - Choose the term for the finding itself, also when the finding belongs to a relative or another person; never a term that names the person or time ("Family history of ...", "Maternal ...", "History of ..."), a mode of inheritance, a frequency or a blood group.
   - If category is "normal", choose the abnormal HPO concept that the note states as absent.
   - If none of the candidates describes the finding of the phrase, return null.
   - Never invent an HPO id outside the candidates list.

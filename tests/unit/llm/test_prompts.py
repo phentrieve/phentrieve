@@ -21,7 +21,7 @@ def test_get_mapping_prompt_loads_packaged_template() -> None:
     template = loader.get_mapping_prompt("fr")
 
     assert template.language == "fr"
-    assert template.version == "v4.3.0"
+    assert template.version == "v4.4.0"
     assert "You map clinical phenotype phrases to HPO terms." in template.system_prompt
     assert Path(template.source_path).as_posix().endswith("two_phase/en_mapping.yaml")
 
@@ -32,7 +32,7 @@ def test_get_batch_mapping_prompt_uses_shared_english_template_with_requested_la
     template = loader.get_batch_mapping_prompt("de")
 
     assert template.language == "de"
-    assert template.version == "v4.3.0"
+    assert template.version == "v4.4.0"
     assert (
         Path(template.source_path)
         .as_posix()
@@ -106,8 +106,8 @@ def test_packaged_templates_define_no_few_shot_examples() -> None:
 
 
 def test_mapping_prompts_carry_current_version() -> None:
-    assert loader.get_mapping_prompt("en").version == "v4.3.0"
-    assert loader.get_batch_mapping_prompt("en").version == "v4.3.0"
+    assert loader.get_mapping_prompt("en").version == "v4.4.0"
+    assert loader.get_batch_mapping_prompt("en").version == "v4.4.0"
 
 
 def _mapping_rules(system_prompt: str) -> str:
@@ -763,7 +763,16 @@ def test_mapping_prompts_exclude_person_time_and_non_finding_terms() -> None:
         rules = " ".join(_mapping_rules(system_prompt).split())
         for term in ('"Family history of ..."', '"Maternal ..."', '"History of ..."'):
             assert term in rules, term
-        assert "never a mode of inheritance, frequency or blood group term" in rules
+        assert "a mode of inheritance, a frequency or a blood group" in rules
+
+
+def test_mapping_prompts_map_findings_of_relatives_and_other_persons() -> None:
+    # A finding stated for a relative or another person still gets the term for
+    # the finding; only person/time terms are excluded.
+    for system_prompt in _both_mapping_prompts():
+        rules = " ".join(_mapping_rules(system_prompt).split())
+        assert "also when the finding belongs to a relative or another person" in rules
+        assert "not a term that names the person or time" not in rules
 
 
 def test_mapping_prompts_do_not_turn_normal_statements_into_absent_terms() -> None:
