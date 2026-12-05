@@ -70,9 +70,9 @@ def _try_mount_mcp(target_app: FastAPI) -> None:
 
         mount_phentrieve_mcp_facade(target_app)
         logger.info("Phentrieve MCP facade mounted at /mcp using Streamable HTTP")
-    except ImportError:
-        # fastmcp / mcp optional dependency not installed - silently skip
-        logger.debug("MCP dependencies not available - skipping /mcp mount")
+    except ImportError as exc:
+        # fastmcp / mcp optional dependency not installed or failed to import
+        logger.warning("MCP dependencies not available - skipping /mcp mount: %s", exc)
     except Exception as e:
         # Log unexpected errors but don't crash the API
         logger.warning(f"Failed to mount MCP server: {e}")

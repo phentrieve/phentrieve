@@ -50,20 +50,32 @@ def setup_environment():
     load_dotenv(project_root / ".env", override=False)
     load_dotenv(config_path, override=True)
 
-    # Get environment variables with defaults
-    data_root = os.environ.get(
-        "PHENTRIEVE_DATA_ROOT_DIR", str(Path.home() / ".phentrieve")
+    # Get environment variables with defaults (resolve relative paths against api_dir
+    # before launching uvicorn from project_root so ../data stays accurate).
+    def _resolve_dir(raw_path: str) -> str:
+        path = Path(raw_path)
+        return str((api_dir / path).resolve() if not path.is_absolute() else path)
+
+    data_root = _resolve_dir(
+        os.environ.get("PHENTRIEVE_DATA_ROOT_DIR", str(Path.home() / ".phentrieve"))
     )
-    data_dir = os.environ.get(
-        "PHENTRIEVE_DATA_DIR",
-        data_root,  # No longer appending hpo_core_data subdirectory.
+    data_dir = _resolve_dir(
+        os.environ.get(
+            "PHENTRIEVE_DATA_DIR",
+            data_root,  # No longer appending hpo_core_data subdirectory.
+        )
     )
-    index_dir = os.environ.get(
-        "PHENTRIEVE_INDEX_DIR", os.path.join(data_root, "indexes")
+    index_dir = _resolve_dir(
+        os.environ.get("PHENTRIEVE_INDEX_DIR", os.path.join(data_root, "indexes"))
     )
-    results_dir = os.environ.get(
-        "PHENTRIEVE_RESULTS_DIR", os.path.join(data_root, "results")
+    results_dir = _resolve_dir(
+        os.environ.get("PHENTRIEVE_RESULTS_DIR", os.path.join(data_root, "results"))
     )
+
+    os.environ["PHENTRIEVE_DATA_ROOT_DIR"] = data_root
+    os.environ["PHENTRIEVE_DATA_DIR"] = data_dir
+    os.environ["PHENTRIEVE_INDEX_DIR"] = index_dir
+    os.environ["PHENTRIEVE_RESULTS_DIR"] = results_dir
 
     # Ensure directories exist
     ensure_directory_exists(data_root)
@@ -102,12 +114,26 @@ def main():
     logger.info(f"Starting uvicorn on {host}:{port}")
     logger.info("Press CTRL+C to stop the server")
 
+    # Launch from project root as "api.main:app" (matching api/Dockerfile) so api/
+    # is not on sys.path and api/mcp/ never shadows the third-party `mcp` package.
+    api_dir = Path(__file__).resolve().parent
+    project_root = api_dir.parent
+    sys.path = [
+        entry
+        for entry in sys.path
+        if entry not in {"", str(api_dir)} and Path(entry).resolve() != api_dir
+    ]
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    os.chdir(project_root)
+
     # Start uvicorn server
     uvicorn.run(
-        "main:app",  # Modified to use main.py in the current directory
+        "api.main:app",
         host=host,
         port=port,
         reload=True,
+        reload_dirs=[str(api_dir)],
         log_level="info",
     )
 
