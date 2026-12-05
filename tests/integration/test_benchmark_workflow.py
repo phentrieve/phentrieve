@@ -30,7 +30,12 @@ from phentrieve.evaluation.extraction_metrics import (
     OntologyAwareCorpusMetrics,
     OntologyMetricBlock,
 )
-from phentrieve.evaluation.runner import compare_models, run_evaluation
+from phentrieve.evaluation.runner import (
+    compare_models,
+)
+from phentrieve.evaluation.runner import (
+    run_evaluation as _run_evaluation_impl,
+)
 from phentrieve.evaluation.statistics import (
     compare_models_with_significance,
 )
@@ -64,40 +69,48 @@ def mock_test_data_tiny(benchmark_data_dir):
     return benchmark_data_dir / "german" / "tiny_v1.json"
 
 
-@pytest.fixture
-def available_model() -> str:
-    """Get first available model from ChromaDB or skip."""
+def _chroma_collection_names() -> set[str]:
     import sqlite3
-    from pathlib import Path
 
     db_path = Path("data/indexes/chroma.sqlite3")
     if not db_path.exists():
-        pytest.skip("No ChromaDB database found")
-        return ""  # Never reached, but satisfies type checker
-
+        return set()
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("SELECT name FROM collections LIMIT 1")
-        row = cursor.fetchone()
-        conn.close()
+        with sqlite3.connect(db_path) as conn:
+            return {row[0] for row in conn.execute("SELECT name FROM collections")}
+    except Exception:
+        return set()
 
-        if not row:
-            pytest.skip("No collections in ChromaDB")
-            return ""  # Never reached, but satisfies type checker
 
-        # Convert collection name back to model name
-        # phentrieve_biolord_2023_m -> FremyCompany/BioLORD-2023-M
-        collection_name = row[0].replace("phentrieve_", "")
-        if collection_name == "biolord_2023_m":
-            return "FremyCompany/BioLORD-2023-M"
-        elif collection_name == "labse":
-            return "sentence-transformers/LaBSE"
-        else:
-            # Generic fallback
-            return collection_name.replace("_", "-")
-    except Exception as e:
-        pytest.skip(f"Failed to query ChromaDB: {e}")
+def run_evaluation(*args, **kwargs):
+    """Skip quickly when an integration test requests an unindexed model."""
+    from phentrieve.utils import generate_collection_name
+
+    model_name = kwargs.get("model_name") or (args[0] if args else None)
+    if isinstance(model_name, str) and kwargs.get("index_dir") is None:
+        base_name = generate_collection_name(model_name)
+        collections = _chroma_collection_names()
+        if base_name not in collections and f"{base_name}_multi" not in collections:
+            return None
+    return _run_evaluation_impl(*args, **kwargs)
+
+
+@pytest.fixture
+def available_model() -> str:
+    """Get first available model from ChromaDB or skip."""
+    collections = sorted(_chroma_collection_names())
+    if not collections:
+        pytest.skip("No collections in ChromaDB")
         return ""  # Never reached, but satisfies type checker
+
+    # Convert collection name back to model name
+    # phentrieve_biolord_2023_m[_multi] -> FremyCompany/BioLORD-2023-M
+    collection_name = collections[0].removeprefix("phentrieve_").removesuffix("_multi")
+    if collection_name == "biolord_2023_m":
+        return "FremyCompany/BioLORD-2023-M"
+    if collection_name == "labse":
+        return "sentence-transformers/LaBSE"
+    return collection_name.replace("_", "-")
 
 
 def check_results_or_skip(results):

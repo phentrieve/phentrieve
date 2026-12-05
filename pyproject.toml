@@ -151,12 +151,12 @@ include = ["phentrieve*", "api*"]
 [tool.ruff]
 line-length = 88
 target-version = "py311"
-fix = true
 exclude = [
     ".git",
     ".mypy_cache",
     ".pytest_cache",
     ".venv",
+    ".venv-py*",
     "__pycache__",
     "_build",
     "build",
@@ -225,16 +225,6 @@ allow_untyped_decorators = true
 
 [[tool.mypy.overrides]]
 module = [
-    "sentence_transformers.*",
-    "chromadb.*",
-    "spacy.*",
-    "pysbd.*",
-    "matplotlib.*",
-]
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = [
     "google",
     "google.*",
     "google.genai",
@@ -259,6 +249,10 @@ markers = [
     "benchmark: Benchmark dataset and evaluation tests",
     "e2e: End-to-end Docker tests",
     "slow: Slow tests (>5s)",
+    "real_lifespan: Opt out of unit API lifespan model-preload stubbing",
+]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
 ]
 norecursedirs = [
     ".*",

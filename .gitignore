@@ -13,6 +13,7 @@ venv/
 env/
 ENV/
 .venv/
+.venv-py*/
 
 # IDE files
 .vscode/

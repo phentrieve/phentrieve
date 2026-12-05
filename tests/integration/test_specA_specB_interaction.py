@@ -16,7 +16,7 @@ the resolution chain and CLI plumbing.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -51,6 +51,10 @@ def _yaml(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         "      quality_threshold: 0.6\n"
     )
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "phentrieve.embeddings.load_embedding_model",
+        lambda *_a, **_kw: MagicMock(),
+    )
     _clear_yaml_cache()
     yield
     _clear_yaml_cache()

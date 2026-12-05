@@ -22,11 +22,13 @@ fi
 
 versions=("$@")
 if [[ "${#versions[@]}" -eq 0 ]]; then
-  versions=(3.12 3.13)
+  versions=(3.11 3.13)
 fi
 
+workers="${PYTEST_WORKERS:-4}"
 for python_version in "${versions[@]}"; do
   echo "==> Python compatibility: ${python_version}"
-  uv sync --python "${python_version}" --locked --all-extras --dev
-  uv run --python "${python_version}" pytest tests/ -q -m "not slow and not e2e" --no-cov
+  venv_dir=".venv-py${python_version}"
+  UV_PROJECT_ENVIRONMENT="${venv_dir}" uv sync --python "${python_version}" --locked --all-extras --dev
+  UV_PROJECT_ENVIRONMENT="${venv_dir}" uv run --python "${python_version}" pytest tests/ -q -n "${workers}" --dist loadscope -m "not slow and not e2e" --no-cov
 done
