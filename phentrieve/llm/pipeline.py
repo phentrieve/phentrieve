@@ -463,10 +463,6 @@ class TwoPhaseLLMPipeline:
                     capture_phase1_debug=config.capture_phase1_debug,
                     extract_modifiers=extract_modifiers,
                 )
-                phase1_usage = _sum_usage_dicts(phase1_usage, attempt_phase1_usage)
-                phase1_request_count += attempt_phase1_request_count
-                phase1_elapsed = round(phase1_elapsed + attempt_phase1_elapsed, 6)
-                phase1_final_mode = current_phase1_mode
                 (
                     retry_grounded_chunks,
                     retry_failure_class,
@@ -488,6 +484,10 @@ class TwoPhaseLLMPipeline:
                     )
                     terminal_exc.failure_class = terminal_failure_class
                     raise terminal_exc
+                phase1_usage = _sum_usage_dicts(phase1_usage, attempt_phase1_usage)
+                phase1_request_count += attempt_phase1_request_count
+                phase1_elapsed = round(phase1_elapsed + attempt_phase1_elapsed, 6)
+                phase1_final_mode = current_phase1_mode
                 if retry_grounded_chunks:
                     if phase1_failure_class is None:
                         phase1_failure_class = retry_failure_class
@@ -1388,8 +1388,11 @@ class TwoPhaseLLMPipeline:
         extract_modifiers: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
         extracted: list[dict[str, Any]] = []
-        prompt_tokens_total = 0
-        completion_tokens_total = 0
+        grouped_usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
         total_request_count = 0
         phase1_groups_trace: list[dict[str, Any]] = []
         chunk_lookup = {chunk["chunk_id"]: chunk for chunk in grounded_chunks}
@@ -1490,12 +1493,7 @@ class TwoPhaseLLMPipeline:
             if group_error is not None:
                 if first_group_error is None:
                     first_group_error = group_error
-                prompt_tokens_total += int(
-                    (group_usage_opt or {}).get("prompt_tokens", 0) or 0
-                )
-                completion_tokens_total += int(
-                    (group_usage_opt or {}).get("completion_tokens", 0) or 0
-                )
+                grouped_usage = _sum_usage_dicts(grouped_usage, group_usage_opt or {})
                 total_request_count += group_request_count
                 logger.warning(
                     "Continuing after grouped phase 1 failure: group_id=%s chunk_ids=%s error=%s",
@@ -1528,8 +1526,7 @@ class TwoPhaseLLMPipeline:
             assert group_usage_opt is not None
             group_extracted = group_extracted_opt
             group_usage = group_usage_opt
-            prompt_tokens_total += int(group_usage.get("prompt_tokens", 0) or 0)
-            completion_tokens_total += int(group_usage.get("completion_tokens", 0) or 0)
+            grouped_usage = _sum_usage_dicts(grouped_usage, group_usage)
             total_request_count += group_request_count
             extracted.extend(group_extracted)
             group_trace_extracted = phase1_extracted_trace_items(group_extracted)
@@ -1559,11 +1556,7 @@ class TwoPhaseLLMPipeline:
             raise LLMPipelinePhaseError(
                 "phase1",
                 "Structured extraction failed for all extraction groups",
-                usage={
-                    "prompt_tokens": prompt_tokens_total,
-                    "completion_tokens": completion_tokens_total,
-                    "total_tokens": prompt_tokens_total + completion_tokens_total,
-                },
+                usage=grouped_usage,
                 request_count=total_request_count,
                 elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
                 groups_trace=phase1_groups_trace,
@@ -1573,11 +1566,7 @@ class TwoPhaseLLMPipeline:
 
         return (
             extracted,
-            {
-                "prompt_tokens": prompt_tokens_total,
-                "completion_tokens": completion_tokens_total,
-                "total_tokens": prompt_tokens_total + completion_tokens_total,
-            },
+            grouped_usage,
             total_request_count,
             round(time.perf_counter() - phase1_started, 6),
             phase1_groups_trace,
@@ -2273,6 +2262,13 @@ class TwoPhaseLLMPipeline:
             if key in seen_items:
                 if "modifiers" in item:
                     TwoPhaseLLMPipeline._merge_phase1_modifiers(seen_items[key], item)
+                if item.get("negated_qualifier") or seen_items[key].get(
+                    "negated_qualifier"
+                ):
+                    seen_items[key]["negated_qualifier"] = _prefer_richer_text(
+                        seen_items[key].get("negated_qualifier"),
+                        item.get("negated_qualifier"),
+                    )
                 continue
             merged = False
             for existing in deduplicated:
@@ -2387,6 +2383,11 @@ class TwoPhaseLLMPipeline:
             existing.get("evidence_text"),
             incoming.get("evidence_text"),
         )
+        if existing.get("negated_qualifier") or incoming.get("negated_qualifier"):
+            existing["negated_qualifier"] = _prefer_richer_text(
+                existing.get("negated_qualifier"),
+                incoming.get("negated_qualifier"),
+            )
         TwoPhaseLLMPipeline._merge_phase1_modifiers(existing, incoming)
 
     def _route_phase2_candidates(
@@ -3857,24 +3858,3 @@ class TwoPhaseLLMPipeline:
         if stats is not None:
             stats["converted_modifier_findings"] = converted
         return tuple(guarded_lists) + (dropped,)
-
-    @staticmethod
-    def _drop_non_phenotypic(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:
-        """Drop resolved terms that are KNOWN to sit outside the Phenotypic
-        abnormality (HP:0000118) subtree -- clinical modifiers / course /
-        inheritance nodes (e.g. "Mild" HP:0012825, "Spatial pattern" HP:0012836,
-        "Slowly progressive" HP:0003677). These are qualifiers, never standalone
-        phenotypes, so they are not valid annotations. Fail open: terms with
-        unknown ancestry (or when the HPO graph is unavailable) are kept, so a
-        real finding is never silently dropped."""
-        kept: list[LLMPhenotype] = []
-        for term in terms:
-            if is_non_phenotypic_abnormality(term.term_id):
-                logger.info(
-                    "ontology guard dropped non-phenotype term %s (%s)",
-                    term.term_id,
-                    term.label,
-                )
-                continue
-            kept.append(term)
-        return kept

@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-from random import SystemRandom
 from typing import Any
 
 import httpx
@@ -32,7 +31,25 @@ from phentrieve.llm.providers.base import (
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
-_retry_rng = SystemRandom()
+
+_GEMINI_BLOCK_FINISH_REASONS = frozenset(
+    {
+        "SAFETY",
+        "RECITATION",
+        "PROHIBITED_CONTENT",
+        "BLOCKLIST",
+        "SPII",
+        "IMAGE_SAFETY",
+        "IMAGE_PROHIBITED_CONTENT",
+        "IMAGE_RECITATION",
+        "MODEL_ARMOR",
+        "JAILBREAK",
+        "REFUSAL",
+    }
+)
+_GEMINI_UNSPECIFIED_BLOCK_REASONS = frozenset(
+    {"BLOCK_REASON_UNSPECIFIED", "BLOCKED_REASON_UNSPECIFIED"}
+)
 
 
 class GeminiStructuredOutputProvider(LLMProvider):
@@ -185,6 +202,7 @@ class GeminiStructuredOutputProvider(LLMProvider):
     def count_tokens(self, *, system_prompt: str, user_prompt: str) -> dict[str, int]:
         try:
             from google import genai
+            from google.genai import types
         except ImportError as exc:
             raise RuntimeError(
                 "Gemini support requires the optional llm dependencies. "
@@ -192,10 +210,14 @@ class GeminiStructuredOutputProvider(LLMProvider):
             ) from exc
 
         contents = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
+        config = types.CountTokensConfig(
+            http_options=types.HttpOptions(timeout=self.timeout_seconds * 1000),
+        )
         with genai.Client(api_key=self._api_key) as client:
             response = client.models.count_tokens(
                 model=self.model_name,
                 contents=contents,
+                config=config,
             )
         total_tokens = int(getattr(response, "total_tokens", 0) or 0)
         return {
@@ -219,12 +241,31 @@ class GeminiStructuredOutputProvider(LLMProvider):
             ),
         }
 
-    @staticmethod
+    @classmethod
+    def _extract_block_reason(cls, response: Any) -> str | None:
+        prompt_feedback = getattr(response, "prompt_feedback", None)
+        block_reason = getattr(prompt_feedback, "block_reason", None)
+        if block_reason is not None:
+            normalized = str(block_reason).strip().rsplit(".", 1)[-1].upper()
+            if normalized and normalized not in _GEMINI_UNSPECIFIED_BLOCK_REASONS:
+                return f"prompt_blocked:{normalized}"
+        finish_reason = cls._extract_finish_reason(response)
+        if finish_reason is not None:
+            normalized_finish = str(finish_reason).strip().rsplit(".", 1)[-1].upper()
+            if normalized_finish in _GEMINI_BLOCK_FINISH_REASONS:
+                return f"finish_reason:{normalized_finish}"
+        return None
+
+    @classmethod
     def _validate_structured_response(
+        cls,
         *,
         response: Any,
         response_model: type[BaseModel],
     ) -> BaseModel:
+        block_reason = cls._extract_block_reason(response)
+        if block_reason is not None:
+            raise RuntimeError(f"Gemini structured output refusal ({block_reason}).")
         parsed: Any = getattr(response, "parsed", None)
         if isinstance(parsed, response_model):
             return parsed
@@ -253,29 +294,19 @@ class GeminiStructuredOutputProvider(LLMProvider):
     @staticmethod
     def _is_retryable_structured_error(exc: Exception) -> bool:
         message = str(exc).lower()
+        if any(
+            token in message
+            for token in ("refusal", "safety", "prohibited", "blocked", "recitation")
+        ):
+            return False
         return (
             "invalid json" in message
-            or "json" in message
-            and "eof" in message
+            or ("json" in message and "eof" in message)
             or "unterminated" in message
             or "expecting value" in message
             or "extra data" in message
             or "expecting property name enclosed in double quotes" in message
             or "no structured response payload" in message
-        )
-
-    def _next_retry_output_tokens(
-        self,
-        current_output_tokens: int,
-        *,
-        max_output_tokens: int,
-        retry_token_multiplier: int,
-    ) -> int:
-        if retry_token_multiplier <= 1:
-            return current_output_tokens
-        return min(
-            current_output_tokens * retry_token_multiplier,
-            max_output_tokens,
         )
 
     def _generate_with_transient_retry(
@@ -287,42 +318,22 @@ class GeminiStructuredOutputProvider(LLMProvider):
         config: Any,
         structured: bool = False,
     ) -> tuple[Any, int]:
-        last_exception: Exception | None = None
-        request_count = 0
-        for attempt in range(1, self.transient_retries + 2):
-            try:
-                with genai_module.Client(api_key=self._api_key) as client:
-                    request_count += 1
-                    response = client.models.generate_content(
-                        model=model,
-                        contents=contents,
-                        config=config,
-                    )
-                    return response, request_count
-            except Exception as exc:
-                last_exception = exc
-                if (
-                    attempt > self.transient_retries
-                    or not self._is_retryable_provider_error(exc)
-                ):
-                    raise
-                delay_seconds = self._next_transient_retry_delay(attempt)
-                logger.warning(
-                    "Gemini request failed with transient error on attempt %d/%d "
-                    "(structured=%s model=%s status=%s); retrying in %.2fs: %s",
-                    attempt,
-                    self.transient_retries + 1,
-                    structured,
-                    self.model_name,
-                    getattr(exc, "status_code", None),
-                    delay_seconds,
-                    exc,
+        def _call() -> Any:
+            with genai_module.Client(api_key=self._api_key) as client:
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
                 )
-                time.sleep(delay_seconds)
 
-        if last_exception is not None:
-            raise last_exception
-        raise RuntimeError("Gemini request failed without returning a response.")
+        return self._run_with_transient_retry(
+            call=_call,
+            is_retryable=self._is_retryable_provider_error,
+            provider_label="Gemini",
+            delay_fn=self._next_transient_retry_delay,
+            sleep_fn=time.sleep,
+            extra_context=f"structured={structured}",
+        )
 
     def _is_retryable_provider_error(self, exc: Exception) -> bool:
         if isinstance(exc, httpx.TransportError):
@@ -342,9 +353,4 @@ class GeminiStructuredOutputProvider(LLMProvider):
         )
 
     def _next_transient_retry_delay(self, attempt: int) -> float:
-        exponential_delay = self.retry_initial_backoff_seconds * (
-            self.retry_backoff_multiplier ** (attempt - 1)
-        )
-        bounded_delay = min(exponential_delay, self.retry_max_backoff_seconds)
-        jitter = _retry_rng.uniform(0.0, self.retry_jitter_seconds)
-        return min(bounded_delay + jitter, self.retry_max_backoff_seconds)
+        return self._next_retry_delay(attempt)

@@ -1727,7 +1727,7 @@ def test_anthropic_structured_prompt_uses_output_config_json_schema(
         "completion_tokens": 9,
         "total_tokens": 23,
     }
-    assert provider.token_count_source == "estimated"  # noqa: S105
+    assert provider.token_count_source == "exact"  # noqa: S105
 
 
 def test_anthropic_structured_prompt_caps_max_tokens_for_64k_models(
@@ -2054,7 +2054,11 @@ def test_count_tokens_uses_sdk_count_tokens_api(monkeypatch) -> None:
     assert (
         fake_models.count_token_calls[0]["contents"] == "system prompt\n\nuser prompt"
     )
-    assert fake_models.count_token_calls[0]["config"] is None
+    count_config = fake_models.count_token_calls[0]["config"]
+    assert count_config is not None
+    assert (
+        count_config.kwargs["http_options"].timeout == provider.timeout_seconds * 1000
+    )
 
 
 def test_structured_prompt_retries_after_invalid_json(monkeypatch) -> None:

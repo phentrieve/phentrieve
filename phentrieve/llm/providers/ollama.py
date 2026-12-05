@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from random import SystemRandom
 from typing import Any
 
 import httpx
@@ -13,10 +12,6 @@ from phentrieve.llm.config import (
     DEFAULT_GROUNDED_PHASE1_MAX_OUTPUT_TOKENS,
     DEFAULT_OLLAMA_TIMEOUT_SECONDS,
     DEFAULT_PROVIDER_MAX_TOKENS,
-    DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER,
-    DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS,
-    DEFAULT_PROVIDER_RETRY_JITTER_SECONDS,
-    DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS,
     DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES,
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
@@ -29,7 +24,6 @@ from phentrieve.llm.providers.base import (
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
-_retry_rng = SystemRandom()
 
 
 class OllamaStructuredOutputProvider(LLMProvider):
@@ -127,13 +121,21 @@ class OllamaStructuredOutputProvider(LLMProvider):
         )
 
     @staticmethod
+    def _safe_response_json(response: Any) -> dict[str, Any]:
+        try:
+            body = response.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    @staticmethod
     def _extract_structured_usage(response: Any) -> dict[str, int]:
-        body = response.json()
+        body = OllamaStructuredOutputProvider._safe_response_json(response)
         return OllamaStructuredOutputProvider._extract_ollama_usage(body)
 
     @staticmethod
     def _extract_structured_finish_reason(response: Any) -> str | None:
-        body = response.json()
+        body = OllamaStructuredOutputProvider._safe_response_json(response)
         done_reason = body.get("done_reason")
         return str(done_reason) if done_reason is not None else None
 
@@ -178,39 +180,25 @@ class OllamaStructuredOutputProvider(LLMProvider):
         *,
         payload: dict[str, Any],
     ) -> tuple[httpx.Response, int]:
-        last_exception: Exception | None = None
-        request_count = 0
-        for attempt in range(1, self.transient_retries + 2):
-            try:
-                with httpx.Client(timeout=self.timeout_seconds) as client:
-                    request_count += 1
-                    response = client.post(f"{self.base_url}/api/chat", json=payload)
-                    response.raise_for_status()
-                    return response, request_count
-            except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
-                last_exception = exc
-                if attempt > self.transient_retries or not self._is_retryable_error(
-                    exc
-                ):
-                    raise
-                delay_seconds = self._next_retry_delay(attempt)
-                logger.warning(
-                    "Ollama request failed with transient error on attempt %d/%d "
-                    "(model=%s status=%s); retrying in %.2fs: %s",
-                    attempt,
-                    self.transient_retries + 1,
-                    self.model_name,
-                    exc.response.status_code
-                    if isinstance(exc, httpx.HTTPStatusError)
-                    else None,
-                    delay_seconds,
-                    exc,
-                )
-                time.sleep(delay_seconds)
+        def _call() -> httpx.Response:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                response = client.post(f"{self.base_url}/api/chat", json=payload)
+                response.raise_for_status()
+                return response
 
-        if last_exception is not None:
-            raise last_exception
-        raise RuntimeError("Ollama request failed without returning a response.")
+        return self._run_with_transient_retry(
+            call=_call,
+            is_retryable=self._is_retryable_error,
+            provider_label="Ollama",
+            delay_fn=self._next_retry_delay,
+            status_code_fn=lambda exc: (
+                exc.response.status_code
+                if isinstance(exc, httpx.HTTPStatusError)
+                else None
+            ),
+            sleep_fn=time.sleep,
+            catch_exceptions=(httpx.TimeoutException, httpx.HTTPStatusError),
+        )
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
@@ -220,16 +208,6 @@ class OllamaStructuredOutputProvider(LLMProvider):
             isinstance(exc, httpx.HTTPStatusError)
             and exc.response.status_code in DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES
         )
-
-    def _next_retry_delay(self, attempt: int) -> float:
-        exponential_delay = DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS * (
-            DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER ** (attempt - 1)
-        )
-        bounded_delay = min(
-            exponential_delay, DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS
-        )
-        jitter = _retry_rng.uniform(0.0, DEFAULT_PROVIDER_RETRY_JITTER_SECONDS)
-        return min(bounded_delay + jitter, DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS)
 
     def _should_disable_thinking(self) -> bool:
         normalized_name = self.model_name.strip().lower()
@@ -277,7 +255,14 @@ class OllamaStructuredOutputProvider(LLMProvider):
         response: Any,
         response_model: type[BaseModel],
     ) -> BaseModel:
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                "Ollama returned non-JSON structured response payload."
+            ) from exc
+        if not isinstance(body, dict):
+            raise RuntimeError("Ollama returned non-JSON structured response payload.")
         content = str(body.get("message", {}).get("content", "") or "")
         if not content.strip():
             raise RuntimeError("Ollama returned no structured response payload.")

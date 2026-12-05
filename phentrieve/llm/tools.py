@@ -181,11 +181,69 @@ class ToolExecutor:
         )
         if retriever is None:
             return []
+        if self.multi_vector and hasattr(retriever, "query_batch_multi_vector"):
+            supports_allowed = allowed_term_ids is not None and _supports_kwarg(
+                retriever.query_batch_multi_vector, "allowed_term_ids"
+            )
+            results: list[dict[str, Any]] = []
+            for start in range(0, len(phrases), self.retrieval_batch_size):
+                batch_phrases = phrases[start : start + self.retrieval_batch_size]
+                if allowed_term_ids is None:
+                    raw_batch = list(
+                        retriever.query_batch_multi_vector(
+                            batch_phrases,
+                            n_results=int(n_results),
+                            aggregation_strategy=self.multi_vector_aggregation_strategy,
+                        )
+                    )
+                elif supports_allowed:
+                    raw_batch = list(
+                        retriever.query_batch_multi_vector(
+                            batch_phrases,
+                            n_results=int(n_results),
+                            aggregation_strategy=self.multi_vector_aggregation_strategy,
+                            allowed_term_ids=allowed_term_ids,
+                        )
+                    )
+                else:
+                    raw_batch = [
+                        _filter_batch_result_by_allowed_ids(item, allowed_term_ids)
+                        for item in retriever.query_batch_multi_vector(
+                            batch_phrases,
+                            n_results=int(n_results),
+                            aggregation_strategy=self.multi_vector_aggregation_strategy,
+                        )
+                    ]
+                for phrase, raw_item in zip(batch_phrases, raw_batch, strict=False):
+                    metadatas = (raw_item.get("metadatas") or [[]])[0]
+                    similarities = (raw_item.get("similarities") or [[]])[0]
+                    ids = (raw_item.get("ids") or [[]])[0]
+                    candidates: list[dict[str, Any]] = []
+                    for idx, meta in enumerate(metadatas):
+                        meta_dict = meta if isinstance(meta, dict) else {}
+                        hpo_id = str(
+                            meta_dict.get("hpo_id")
+                            or (ids[idx] if idx < len(ids) else "")
+                        )
+                        score = (
+                            float(similarities[idx]) if idx < len(similarities) else 0.0
+                        )
+                        candidates.append(
+                            {
+                                "hpo_id": hpo_id,
+                                "term_name": str(meta_dict.get("label", "")),
+                                "score": score,
+                                "matched_text": meta_dict.get("matched_text"),
+                                "matched_component": meta_dict.get("matched_component"),
+                            }
+                        )
+                    results.append({"phrase": phrase, "candidates": candidates})
+            return results
         if self.multi_vector and hasattr(retriever, "query_multi_vector"):
             supports_allowed = allowed_term_ids is not None and _supports_kwarg(
                 retriever.query_multi_vector, "allowed_term_ids"
             )
-            results: list[dict[str, Any]] = []
+            results = []
             for phrase in phrases:
                 if allowed_term_ids is None:
                     multi_vector_results = retriever.query_multi_vector(
