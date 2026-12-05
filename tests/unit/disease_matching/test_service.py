@@ -234,3 +234,58 @@ def test_contradictory_duplicate_terms_reconcile_without_conflict(
     assert result.scored == ["HP:0000011"]
     assert result.excluded == []
     assert result.not_scored == []
+
+
+def test_folded_omim_row_unions_twin_only_genes(mini_index_plain: DiseaseIndex) -> None:
+    import dataclasses
+
+    orpha = mini_index_plain.disease_index["ORPHA:900001"]
+    genes = dict(mini_index_plain.gene_diseases)
+    genes["GENEE"] = [orpha]
+    ix = dataclasses.replace(mini_index_plain, gene_diseases=genes)
+    # Even when OMIM:100001 outscores ORPHA:900001, GENEE from the folded twin is kept.
+    result = rank(ix, _p(("HP:0000003", "affirmed")), level="disease")
+    row = next(d for d in result.diseases if d.disease_id == "OMIM:100001")
+    assert row.genes == ["GENEA", "GENEE"]
+
+
+def test_top_k_none_no_explanations_and_empirical_p_values(
+    mini_index: DiseaseIndex,
+) -> None:
+    import dataclasses
+
+    profile = _p(("hp:0000003", "affirmed"), ("HP:0000020", "affirmed"))
+    with_null = rank(
+        mini_index,
+        profile,
+        level="disease",
+        top_k=None,
+        include_explanations=False,
+        score_decimals=None,
+    )
+    without_null = rank(
+        dataclasses.replace(
+            mini_index, null_disease_scores=None, null_gene_scores=None
+        ),
+        profile,
+        level="disease",
+        top_k=None,
+        include_explanations=False,
+        score_decimals=None,
+    )
+    assert len(with_null.diseases) == with_null.total_candidates == 3
+    assert all(d.explanation is None for d in with_null.diseases)
+    # Display-only invariant: rank order and scores are bit-identical with/without null
+    assert [(d.disease_id, d.rank, d.score) for d in with_null.diseases] == [
+        (d.disease_id, d.rank, d.score) for d in without_null.diseases
+    ]
+    pvals = [d.p_value for d in with_null.diseases]
+    assert all(p is not None and 0.0 < p <= 1.0 for p in pvals)
+    assert pvals == sorted(pvals)  # monotone non-decreasing as score decreases
+    assert all(d.p_value is None for d in without_null.diseases)
+
+    gene_res = rank(
+        mini_index, profile, level="gene", top_k=None, include_explanations=False
+    )
+    assert all(g.p_value is not None and 0.0 < g.p_value <= 1.0 for g in gene_res.genes)
+    assert all(g.explanation is None for g in gene_res.genes)

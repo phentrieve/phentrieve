@@ -102,3 +102,76 @@ def test_avg_rank_averages_ties() -> None:
     assert scorer.avg_rank(values, 1) == 1.0
     assert scorer.avg_rank(values, 0) == 2.5
     assert scorer.avg_rank(values, 3) == 4.0
+
+
+def test_score_disease_prefixes_matches_vectorised_score(
+    mini_index: DiseaseIndex,
+) -> None:
+    # Non-redundant antichain sequence of 3 terms
+    seq = [
+        mini_index.term_index["HP:0000003"],
+        mini_index.term_index["HP:0000020"],
+        mini_index.term_index["HP:0000012"],
+    ]
+    anc_sets = {
+        int(t): set(mini_index.ancestors(int(t)).tolist())
+        for t in range(len(mini_index.term_ids))
+    }
+    with np.errstate(divide="ignore"):
+        inv_ic = np.where(mini_index.self_ic > 0, 1.0 / mini_index.self_ic, 0.0)
+    ann_inv_ic = inv_ic[mini_index.ann_term]
+    seq_ancs = [anc_sets[t] for t in seq]
+    seq_ics = [float(mini_index.self_ic[t]) for t in seq]
+
+    for d in range(mini_index.n_diseases):
+        got = scorer._score_disease_prefixes(
+            mini_index, d, seq_ancs, seq_ics, anc_sets, ann_inv_ic
+        )
+        for k in range(1, len(seq) + 1):
+            ref = scorer.score(mini_index, dict.fromkeys(seq[:k], 1.0))
+            assert ref is not None
+            assert got[k - 1] == pytest.approx(float(ref.scores[d]), abs=1e-12)
+
+
+def test_empirical_p_value_boundaries_ties_and_clamping() -> None:
+    null = np.array(
+        [
+            [0.1, 0.2, 0.2, 0.5],  # k=1
+            [0.2, 0.4, 0.6, 0.8],  # k=2
+        ],
+        dtype=np.float32,
+    )
+    # Above all null draws -> (0 + 1) / (4 + 1) = 0.2
+    assert scorer.empirical_p_value(null, 1, 0.9) == pytest.approx(1 / 5)
+    # Exact tie with two draws (0.2, 0.2) + 0.5 above -> 3 draws >= 0.2 -> 4/5
+    assert scorer.empirical_p_value(null, 1, 0.2) == pytest.approx(4 / 5)
+    # Below all draws -> (4 + 1) / (4 + 1) = 1.0
+    assert scorer.empirical_p_value(null, 1, 0.0) == pytest.approx(1.0)
+    # k > max_k clamps to last row (k=2)
+    assert scorer.empirical_p_value(null, 99, 0.5) == pytest.approx(3 / 5)
+    # None / empty / k <= 0 returns None
+    assert scorer.empirical_p_value(None, 1, 0.5) is None
+    assert scorer.empirical_p_value(null, 0, 0.5) is None
+    assert (
+        scorer.build_empirical_null(
+            mini_index_empty := DiseaseIndex(
+                term_ids=[],
+                term_labels=[],
+                aliases={},
+                ic=np.array([]),
+                self_ic=np.array([]),
+                anc_ptr=np.array([0]),
+                anc_idx=np.array([], dtype=np.int64),
+                disease_ids=[],
+                disease_labels=[],
+                dis_ptr=np.array([0]),
+                ann_term=np.array([], dtype=np.int64),
+                ann_f=np.array([]),
+                ann_source=np.array([], dtype=np.int8),
+                gene_diseases={},
+                twins={},
+            )
+        )
+        is None
+    )
+    assert mini_index_empty.n_diseases == 0

@@ -176,3 +176,38 @@ def test_mondo_latest_resolves_tag_on_fresh_build(tmp_path: Path, mocker) -> Non
         data_dir=str(tmp_path), hpo_version="latest", mondo_version="latest"
     )
     assert fetch.call_args.args[2] == "v2026-09-01"
+
+
+def test_rebuilds_when_merge_orpha_or_builder_version_differs(
+    tmp_path: Path, mocker
+) -> None:
+    import json
+
+    from phentrieve.disease_matching.index import INDEX_INFO_FILENAME
+
+    mocker.patch("phentrieve.utils.setup_logging_cli")
+    mocker.patch(
+        "phentrieve.disease_matching.index_builder.fetch_sources",
+        side_effect=_fake_sources,
+    )
+    _run(tmp_path, no_orpha_merge=False)
+
+    # Flipping --no-orpha-merge triggers rebuild without --force
+    fetch = mocker.patch(
+        "phentrieve.disease_matching.index_builder.fetch_sources",
+        side_effect=_fake_sources,
+    )
+    _run(tmp_path, no_orpha_merge=True)
+    fetch.assert_called_once()
+
+    # Older builder_version triggers rebuild without --force
+    info_path = tmp_path / "disease_index" / INDEX_INFO_FILENAME
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["builder_version"] = 1
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    fetch2 = mocker.patch(
+        "phentrieve.disease_matching.index_builder.fetch_sources",
+        side_effect=_fake_sources,
+    )
+    _run(tmp_path, no_orpha_merge=True)
+    fetch2.assert_called_once()

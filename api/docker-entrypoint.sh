@@ -270,18 +270,10 @@ prepare_disease_index() {
         return 0
     fi
     local disease_data_dir="${PHENTRIEVE_DATA_DIR:-$DATA_DIR}"
-    # With pinned versions the CLI compares them with the existing index and rebuilds
-    # on a mismatch; without pins an existing index is kept (the CLI verifies checksums
-    # and rebuilds if damaged).
-    if [ -f "$disease_data_dir/disease_index/disease_index.npz" ] \
-        && [ -f "$disease_data_dir/disease_index/disease_index.json" ] \
-        && [ -f "$disease_data_dir/disease_index/disease_index.info.json" ] \
-        && [ -z "${PHENTRIEVE_DISEASE_HPO_VERSION:-}" ] \
-        && [ -z "${PHENTRIEVE_DISEASE_MONDO_VERSION:-}" ]; then
-        log_info "Disease index found: $disease_data_dir/disease_index"
-        return 0
-    fi
-    log_info "Disease ranking enabled - preparing disease index in $disease_data_dir/disease_index..."
+    # Delegate directly to the CLI: it validates format_version, builder_version,
+    # checksums, and pinned versions, returning immediately when the index is current
+    # and rebuilding automatically across format upgrades (e.g. v1 -> v2).
+    log_info "Disease ranking enabled - checking disease index in $disease_data_dir/disease_index..."
     local args=(-m phentrieve data prepare-diseases --data-dir="$disease_data_dir")
     if [ -n "${PHENTRIEVE_DISEASE_HPO_VERSION:-}" ]; then
         args+=(--hpo-version="$PHENTRIEVE_DISEASE_HPO_VERSION")

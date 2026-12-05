@@ -1,6 +1,6 @@
 """Schemas for the disease ranking endpoint (research use, raw uncalibrated scores)."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -106,6 +106,10 @@ class RankedDiseaseAPI(BaseModel):
         ..., description="MONDO-equivalent ORPHA entries folded into this row."
     )
     explanation: ExplanationAPI
+    p_value: float | None = Field(
+        default=None,
+        description="Display-only empirical p-value against random profiles (does not alter rank order).",
+    )
 
 
 class RankedGeneAPI(BaseModel):
@@ -117,6 +121,11 @@ class RankedGeneAPI(BaseModel):
     best_disease_id: str
     best_disease_label: str
     explanation: ExplanationAPI
+    p_value: float | None = Field(
+        default=None,
+        description="Display-only empirical p-value against random profiles (does not alter rank order).",
+    )
+    ncbi_gene_id: str | None = None
 
 
 class NotScoredAPI(BaseModel):
@@ -132,6 +141,8 @@ class DiseaseIndexInfoAPI(BaseModel):
     built_at: str | None = None
     n_diseases: int | None = None
     merge_orpha: bool | None = None
+    builder_version: int | None = None
+    null_model: dict[str, Any] | None = None
 
 
 class DiseaseRankingResponseAPI(BaseModel):

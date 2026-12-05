@@ -22,7 +22,6 @@ Relation = Literal["exact", "broader", "narrower", "related"]
 # Display hint only (never changes a score): a matched pair whose relative match r(p, d)
 # stays below this is listed as not explained by the disease.
 WEAK_MATCH = 0.4
-MAX_TOP_K = 100
 
 
 @dataclass
@@ -74,7 +73,8 @@ class RankedDisease:
     score: float
     genes: list[str]
     twins: list[str]
-    explanation: Explanation
+    explanation: Explanation | None = None
+    p_value: float | None = None
 
 
 @dataclass
@@ -84,7 +84,9 @@ class RankedGene:
     score: float
     best_disease_id: str
     best_disease_label: str
-    explanation: Explanation
+    explanation: Explanation | None = None
+    p_value: float | None = None
+    ncbi_gene_id: str | None = None
 
 
 @dataclass
@@ -227,7 +229,7 @@ def _resolve_profile(
 
     for term in terms:
         assertion = canonicalize_assertion(term.assertion)
-        hpo_id = term.hpo_id.strip()
+        hpo_id = term.hpo_id.strip().upper()
         t = index.resolve_term(hpo_id)
         if t is None:
             reason: Literal["not_phenotype", "unknown_term"] = (
@@ -275,11 +277,14 @@ def rank(
     index: DiseaseIndex,
     terms: list[ProfileTerm],
     level: Level = "disease",
-    top_k: int = 20,
+    top_k: int | None = 20,
     include_uncertain: bool = False,
+    *,
+    include_explanations: bool = True,
+    score_decimals: int | None = 6,
 ) -> RankingResult:
     """Rank diseases (ORPHA twins folded into their OMIM row) or genes for ``terms``."""
-    top_k = max(1, min(int(top_k), MAX_TOP_K))
+    limit = max(1, int(top_k)) if top_k is not None else None
     present, excluded, not_scored = _resolve_profile(index, terms, include_uncertain)
     result = RankingResult(
         level=level,
@@ -293,6 +298,8 @@ def rank(
                 "built_at",
                 "n_diseases",
                 "merge_orpha",
+                "builder_version",
+                "null_model",
             )
         },
     )
@@ -300,12 +307,16 @@ def rank(
     if scored is None:
         return result
     kept = set(scored.lanes)
+    n_lanes = len(scored.lanes)
     result.scored = [index.term_ids[t] for t in present if t in kept]
     result.not_scored.extend(
         NotScored(index.term_ids[t], "redundant") for t in present if t not in kept
     )
-    explainer = _Explainer(index, scored, excluded)
+    explainer = _Explainer(index, scored, excluded) if include_explanations else None
     s = scored.scores
+
+    def _fmt_score(val: float) -> float:
+        return round(val, score_decimals) if score_decimals is not None else val
 
     if level == "disease":
         rows = np.array(
@@ -317,23 +328,35 @@ def rank(
         scored_by = rows.copy()
         for i, d in enumerate(rows.tolist()):
             for o in index.twins.get(d, ()):
-                if s[o] > row_scores[i]:
+                if round(float(s[o]), 12) > round(float(row_scores[i]), 12):
                     row_scores[i] = s[o]
                     scored_by[i] = o
         ranks = _competition_ranks(row_scores)
-        order = np.lexsort((rows, -np.round(row_scores, 12)))[:top_k]
+        order = np.lexsort((rows, -np.round(row_scores, 12)))[:limit]
         result.total_candidates = len(rows)
         for i in order.tolist():
             d = int(rows[i])
+            raw_score = float(row_scores[i])
+            twin_ids = index.twins.get(d, ())
+            row_genes = sorted(
+                {g for m in (d, *twin_ids) for g in index.disease_genes[m]}
+            )
             result.diseases.append(
                 RankedDisease(
                     rank=int(ranks[i]),
                     disease_id=index.disease_ids[d],
                     label=index.disease_labels[d],
-                    score=round(float(row_scores[i]), 6),
-                    genes=index.disease_genes[d],
-                    twins=[index.disease_ids[o] for o in index.twins.get(d, ())],
-                    explanation=explainer.explain(int(scored_by[i])),
+                    score=_fmt_score(raw_score),
+                    genes=row_genes,
+                    twins=[index.disease_ids[o] for o in twin_ids],
+                    explanation=(
+                        explainer.explain(int(scored_by[i]))
+                        if explainer is not None
+                        else None
+                    ),
+                    p_value=scorer.empirical_p_value(
+                        index.null_disease_scores, n_lanes, raw_score
+                    ),
                 )
             )
         return result
@@ -342,19 +365,24 @@ def rank(
     names = sorted(genes)
     values = np.array([genes[g][0] for g in names])
     ranks = _competition_ranks(values)
-    order = np.lexsort((np.arange(len(names)), -np.round(values, 12)))[:top_k]
+    order = np.lexsort((np.arange(len(names)), -np.round(values, 12)))[:limit]
     result.total_candidates = len(names)
     for i in order.tolist():
         gene = names[i]
         best = genes[gene][1]  # the disease that gives the gene its score
+        raw_score = float(values[i])
         result.genes.append(
             RankedGene(
                 rank=int(ranks[i]),
                 gene=gene,
-                score=round(float(values[i]), 6),
+                score=_fmt_score(raw_score),
                 best_disease_id=index.disease_ids[best],
                 best_disease_label=index.disease_labels[best],
-                explanation=explainer.explain(best),
+                explanation=explainer.explain(best) if explainer is not None else None,
+                p_value=scorer.empirical_p_value(
+                    index.null_gene_scores, n_lanes, raw_score
+                ),
+                ncbi_gene_id=index.gene_ncbi_ids.get(gene),
             )
         )
     return result
