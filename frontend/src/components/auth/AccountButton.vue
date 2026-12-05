@@ -79,9 +79,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import { logService } from '../../services/logService';
 import AuthDialog from './AuthDialog.vue';
 
 const { t } = useI18n();
@@ -111,9 +112,22 @@ function handleOpenEvent(event) {
   openDialog(event?.detail?.mode || 'login');
 }
 
+watch(
+  () => authStore.isAuthenticated,
+  (authenticated) => {
+    if (authenticated) {
+      authStore.fetchQuota();
+    }
+  },
+  { immediate: true }
+);
+
 onMounted(() => {
   window.addEventListener('phentrieve:open-auth', handleOpenEvent);
-  if (authStore.isAuthenticated) authStore.fetchQuota();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('phentrieve:open-auth', handleOpenEvent);
 });
 
 async function onAuthenticated() {
@@ -121,8 +135,13 @@ async function onAuthenticated() {
 }
 
 async function resendVerification() {
-  if (authStore.email) {
+  if (!authStore.email) return;
+  try {
     await authStore.resendVerification(authStore.email);
+  } catch (error) {
+    logService.debug('Resend verification request failed', {
+      message: error?.message,
+    });
   }
 }
 

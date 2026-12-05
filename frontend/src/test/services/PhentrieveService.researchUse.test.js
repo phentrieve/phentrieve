@@ -20,10 +20,6 @@ describe('PhentrieveService research-use guardrails', () => {
 
     await PhentrieveService.queryHpo({ text: 'Research note.', num_results: 5 });
     await PhentrieveService.processText({ text: 'Research note.' });
-    await PhentrieveService.exportPhenopacket({
-      input_text: 'Research note.',
-      phenotypes: [],
-    });
 
     expect(axios.post).toHaveBeenNthCalledWith(
       1,
@@ -37,14 +33,6 @@ describe('PhentrieveService research-use guardrails', () => {
       2,
       '/api/v1/text/process',
       expect.objectContaining({ text: 'Research note.' }),
-      expect.objectContaining({
-        headers: { 'X-Phentrieve-Research-Use-Acknowledged': 'true' },
-      })
-    );
-    expect(axios.post).toHaveBeenNthCalledWith(
-      3,
-      '/api/v1/phenopackets/export',
-      expect.objectContaining({ input_text: 'Research note.' }),
       expect.objectContaining({
         headers: { 'X-Phentrieve-Research-Use-Acknowledged': 'true' },
       })

@@ -17,6 +17,7 @@ import AuthService from '../services/AuthService';
 import apiClient, { readCookie } from '../services/apiClient';
 import { setAccessToken, clearAccessToken } from '../services/authToken';
 import { logService } from '../services/logService';
+import { useConversationStore } from './conversation';
 
 export const useAuthStore = defineStore(
   'auth',
@@ -79,6 +80,13 @@ export const useAuthStore = defineStore(
         });
       }
       clearSession();
+      // Clear clinical notes, curated annotations, phenotypes, and disease rankings
+      // so the next user on a shared workstation never sees the prior session's data.
+      try {
+        useConversationStore().resetAll();
+      } catch {
+        // Ignore if conversation store is not registered in an isolated unit test
+      }
     }
 
     async function fetchMe() {

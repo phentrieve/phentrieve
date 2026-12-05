@@ -1,7 +1,6 @@
 export const SUPPORTED_PII_LOCALES = Object.freeze(['en', 'de', 'fr', 'es', 'nl']);
 
 export const DATE_PATTERN = /\b(?:\d{1,2}([./-])\d{1,2}\1\d{2,4}|\d{4}-\d{2}-\d{2})\b/gu;
-const ID_VALUE_PATTERN = /\b[A-Z]{0,4}[- ]?\d{4,12}[A-Z0-9-]*\b/giu;
 const PERSON_NAME_TOKEN = String.raw`\p{Lu}[\p{L}\p{M}'-]+`;
 const LETTER_LEFT_BOUNDARY = String.raw`(?<![\p{L}\p{M}])`;
 const LETTER_RIGHT_BOUNDARY = String.raw`(?![\p{L}\p{M}])`;
@@ -133,7 +132,9 @@ export const LOCALE_RULES = Object.freeze({
       locales: ['de'],
       redactionToken: '[REDACTED_NATIONAL_ID]',
       enabled: true,
-      patterns: [/(?:Krankenversichertennummer|Versichertennummer|KVNR)\s*[:#-]?\s*[A-Z]\d{9}/giu],
+      patterns: [
+        /(?:Krankenversichertennummer|Versichertennummer|KVNR)\s*[:#-]?\s*([A-Z]\d{9})/giu,
+      ],
       validator: 'validateGermanKvnr',
     },
   ],
@@ -147,7 +148,8 @@ export const LOCALE_RULES = Object.freeze({
       redactionToken: '[REDACTED_NATIONAL_ID]',
       enabled: true,
       patterns: [
-        /(?:NIR|numéro de sécurité sociale|securite sociale)\s*[:#-]?\s*[12][\d .-]{12,20}/giu,
+        /(?:NIR|numéro de sécurité sociale|sécurité sociale|securite sociale)\s*[:#-]?\s*([12][ .-]?\d{2}[ .-]?\d{2}[ .-]?(?:\d{2}|2[ABab])[ .-]?\d{3}[ .-]?\d{3}[ .-]?\d{2})/giu,
+        /(?:NIR|numéro de sécurité sociale|sécurité sociale|securite sociale)\s*[:#-]?\s*([12][ .-]?\d{2}[ .-]?\d{2}[ .-]?(?:\d{2}|2[ABab])[ .-]?\d{3}[ .-]?\d{3})/giu,
       ],
       validator: 'validateFrenchNir',
     },
@@ -161,7 +163,9 @@ export const LOCALE_RULES = Object.freeze({
       locales: ['es'],
       redactionToken: '[REDACTED_NATIONAL_ID]',
       enabled: true,
-      patterns: [/(?:DNI|NIE|NIF)\s*[:#-]?\s*(?:\d{8}[A-Z]|[XYZ]\d{7}[A-Z])/giu],
+      patterns: [
+        /(?:DNI|NIE|NIF)\s*[:#-]?\s*((?:\d{8}|\d{2}\.\d{3}\.\d{3})[ -]?[A-Z]|[XYZ][ -]?\d{7}[ -]?[A-Z])/giu,
+      ],
       validator: 'validateSpanishDniNie',
     },
     {
@@ -185,7 +189,9 @@ export const LOCALE_RULES = Object.freeze({
       locales: ['nl'],
       redactionToken: '[REDACTED_NATIONAL_ID]',
       enabled: true,
-      patterns: [/(?:BSN|burgerservicenummer)\s*[:#-]?\s*\d{9}/giu],
+      patterns: [
+        /(?:BSN|burgerservicenummer)\s*[:#-]?\s*(\d{9}|\d{4}[. -]\d{2}[. -]\d{3}|\d{3}[. -]\d{3}[. -]\d{3})/giu,
+      ],
       validator: 'validateDutchBsn',
     },
   ],
@@ -201,5 +207,3 @@ export const ADDRESS_RULES = Object.freeze({
   // without "St."/"Dr.": those matched "St. p. ..." and "Dr. Meier ... 2019 ..." sentences.
   en: /\b\d{1,5}[A-Za-z]?\s+[A-Z][\w' -]{1,40}?\s(?:Street|Road|Rd\.|Avenue|Ave\.|Drive|Lane|Boulevard|Blvd\.)/gu,
 });
-
-export const MEDICAL_ID_VALUE_PATTERN = ID_VALUE_PATTERN;

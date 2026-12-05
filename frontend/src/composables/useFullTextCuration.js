@@ -12,10 +12,8 @@ import PhentrieveService from '../services/PhentrieveService';
 import { useFullTextCurationStore } from '../stores/fullTextCuration';
 import {
   seedAnnotationsFromResponse,
-  buildSegmentsFromAnnotations,
   deriveFindingsFromAnnotations,
 } from './useUserNoteAnnotations';
-import { applyMarkColours, assignMarkColours } from '../utils/markColours';
 
 export function useFullTextCuration(turnId) {
   const store = useFullTextCurationStore();
@@ -40,15 +38,14 @@ export function useFullTextCuration(turnId) {
 
   const annotations = computed(() => store.annotationsForTurn(turnId));
   const findings = computed(() => deriveFindingsFromAnnotations(annotations.value));
-  // Note segments carry a per-term `colourSlot` (#562); the findings list reads
-  // the same slots through `colourSlots` so rows match their marks.
-  const segments = computed(() =>
-    applyMarkColours(buildSegmentsFromAnnotations(noteText.value, annotations.value))
-  );
-  const colourSlots = computed(() => assignMarkColours(segments.value));
+  // Note segments carry a per-term `colourSlot` (#562); reuse the store's
+  // per-turn memoized layout so the curator and receipt compute it once.
+  const colouredLayout = computed(() => store.getColouredLayout(turnId, noteText.value));
+  const segments = computed(() => colouredLayout.value.segments);
+  const colourSlots = computed(() => colouredLayout.value.colourSlots);
   const canUndo = computed(() => store.canUndo(turnId));
 
-  async function requery(text, options = {}) {
+  async function requery(text, options = {}, requestOptions = {}) {
     const payload = {
       text,
       model_name: options.model_name,
@@ -59,7 +56,9 @@ export function useFullTextCuration(turnId) {
       detect_query_assertion: true,
       include_details: true,
     };
-    const data = await PhentrieveService.queryHpo(payload);
+    const data = requestOptions?.signal
+      ? await PhentrieveService.queryHpo(payload, { signal: requestOptions.signal })
+      : await PhentrieveService.queryHpo(payload);
     return {
       assertion: data?.query_assertion_status ?? null,
       results: Array.isArray(data?.results) ? data.results : [],

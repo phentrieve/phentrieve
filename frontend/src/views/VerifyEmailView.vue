@@ -48,14 +48,21 @@ onMounted(async () => {
     await authStore.verify(token);
     status.value = 'success';
     message.value = t('auth.verifyView.success');
-    // Refresh user state if signed in so the verified badge/quota update.
-    if (authStore.isAuthenticated) {
-      await authStore.fetchMe();
-      await authStore.fetchQuota();
-    }
   } catch {
     status.value = 'error';
     message.value = t('auth.verifyView.failed');
+    return;
+  }
+
+  // Refresh user state if signed in; server revokes pre-verification sessions
+  // on verify, so a 401 here is expected and must not turn success into error.
+  if (authStore.isAuthenticated) {
+    try {
+      await authStore.fetchMe();
+      await authStore.fetchQuota();
+    } catch {
+      authStore.clearSession();
+    }
   }
 });
 </script>

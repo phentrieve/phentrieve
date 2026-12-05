@@ -42,11 +42,14 @@ export function validateFrenchNir(value) {
   const normalized = normalizeIdentifierCandidate(value);
   const isValidLength = normalized.length === 13 || normalized.length === 15;
   if (!isValidLength || (normalized[0] !== '1' && normalized[0] !== '2')) return false;
-  if (![...normalized.slice(1)].every((character) => character >= '0' && character <= '9')) {
+  // Support Corsica department codes 2A/2B at positions 5-6 in addition to digits
+  const numericBody =
+    normalized.slice(0, 5) + normalized.slice(5, 7).replace(/2[AB]/u, '20') + normalized.slice(7);
+  if (!/^\d+$/u.test(numericBody)) {
     return false;
   }
   const month = Number(normalized.slice(3, 5));
-  return month >= 1 && month <= 12;
+  return (month >= 1 && month <= 12) || month === 62 || month === 63;
 }
 
 export const VALIDATORS = Object.freeze({

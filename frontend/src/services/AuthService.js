@@ -8,7 +8,7 @@
  * @module services/AuthService
  */
 
-import apiClient, { readCookie } from './apiClient';
+import apiClient, { readCookie, refreshAccessToken } from './apiClient';
 
 function csrfHeaders() {
   const csrf = readCookie('csrf_token');
@@ -37,10 +37,7 @@ class AuthService {
   }
 
   async refresh() {
-    const { data } = await apiClient.post('/auth/refresh', null, {
-      headers: csrfHeaders(),
-    });
-    return data;
+    return refreshAccessToken();
   }
 
   async logout() {

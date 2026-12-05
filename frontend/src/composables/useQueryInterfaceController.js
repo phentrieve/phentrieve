@@ -234,6 +234,9 @@ export function useQueryInterfaceController({
       state.queryText.value = '';
     }
 
+    if (activeRequest) {
+      activeRequest.abort();
+    }
     const abortController = new AbortController();
     activeRequest = abortController;
     const requestOptions = { signal: abortController.signal };
@@ -308,13 +311,15 @@ export function useQueryInterfaceController({
         conversationStore.updateQueryResponse(queryId, null, error);
         logService.error('Error submitting query/processing text', error);
       }
-      // Give the text back on failure so a pasted note is not lost (unless the user typed anew)
-      if (!isAutoSubmit && !state.queryText.value) {
+      // Give the text back on failure so a pasted note is not lost (unless superseded or user typed anew)
+      if (activeRequest === abortController && !isAutoSubmit && !state.queryText.value) {
         state.queryText.value = currentQuery;
       }
     } finally {
-      if (activeRequest === abortController) activeRequest = null;
-      state.isLoading.value = false;
+      if (activeRequest === abortController) {
+        activeRequest = null;
+        state.isLoading.value = false;
+      }
       clearAutoSubmitQueryParamIfNeeded(route, router, isAutoSubmit, logService);
     }
   }

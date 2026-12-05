@@ -32,104 +32,91 @@
       @mouseup="onNoteMouseUp"
     >
       <span v-for="segment in segments" :key="segment.key">
-        <v-tooltip
+        <mark
           v-if="segment.highlighted"
-          location="top"
-          :open-delay="180"
-          open-on-focus
-          max-width="280"
-          content-class="annotated-note-tooltip"
-          :aria-label="segment.tooltip"
+          data-testid="annotated-note-span"
+          class="annotated-note-span"
+          :class="[
+            markColourClass(segment.colourSlot),
+            {
+              'annotated-note-span--active':
+                activePhenotypeId && segment.termIds.includes(activePhenotypeId),
+              'annotated-note-span--manual': segment.manual,
+              'annotated-note-span--negated': segment.negated,
+            },
+          ]"
+          role="button"
+          aria-haspopup="menu"
+          tabindex="0"
+          :aria-label="`Edit annotation: ${segment.tooltip}`"
+          @mouseenter="showTooltip(segment, $event)"
+          @mouseleave="hideTooltip()"
+          @focus="showTooltip(segment, $event)"
+          @blur="hideTooltip()"
+          @click="activateSpan(segment, $event)"
+          @contextmenu.prevent="activateSpan(segment, $event)"
+          @keydown.enter.prevent="activateSpan(segment, $event)"
+          @keydown.space.prevent="activateSpan(segment, $event)"
         >
-          <template #activator="{ props }">
-            <mark
-              v-bind="props"
-              data-testid="annotated-note-span"
-              class="annotated-note-span"
-              :class="[
-                markColourClass(segment.colourSlot),
-                {
-                  'annotated-note-span--active':
-                    activePhenotypeId && segment.termIds.includes(activePhenotypeId),
-                  'annotated-note-span--manual': segment.manual,
-                  'annotated-note-span--negated': segment.negated,
-                },
-              ]"
-              role="button"
-              aria-haspopup="menu"
-              tabindex="0"
-              :aria-label="`Edit annotation: ${segment.tooltip}`"
-              @mouseenter="$emit('hover', segment.termIds)"
-              @mouseleave="$emit('clear-hover')"
-              @focus="$emit('hover', segment.termIds)"
-              @blur="$emit('clear-hover')"
-              @click="activateSpan(segment, $event)"
-              @contextmenu.prevent="activateSpan(segment, $event)"
-              @keydown.enter.prevent="activateSpan(segment, $event)"
-              @keydown.space.prevent="activateSpan(segment, $event)"
-            >
-              {{ segment.text }}
-            </mark>
-          </template>
-          <div class="annotated-note-tooltip__content">
-            <div class="annotated-note-tooltip__eyebrow">Linked phenotype</div>
-            <div class="annotated-note-tooltip__label">{{ segment.tooltip }}</div>
-            <div v-if="segment.negated" class="annotated-note-tooltip__negated">
-              {{ $t('queryInterface.phenotypeCollection.assertionStatus.negated') }}
-            </div>
-          </div>
-        </v-tooltip>
-        <v-tooltip
+          {{ segment.text }}
+        </mark>
+        <span
           v-else-if="segment.modifier"
-          location="top"
-          :open-delay="180"
-          open-on-focus
-          max-width="280"
-          content-class="annotated-note-tooltip"
-          :aria-label="segment.tooltip"
+          data-testid="annotated-note-modifier"
+          class="annotated-note-modifier"
+          :class="[
+            markColourClass(segment.colourSlot),
+            {
+              'annotated-note-modifier--active':
+                activePhenotypeId && segment.termIds.includes(activePhenotypeId),
+            },
+          ]"
+          tabindex="0"
+          :aria-description="
+            $t('annotatedDocumentPane.modifierAriaLabel', {
+              label: segment.tooltip,
+              finding: segment.findingTooltip,
+            })
+          "
+          @mouseenter="showTooltip(segment, $event)"
+          @mouseleave="hideTooltip()"
+          @focus="showTooltip(segment, $event)"
+          @blur="hideTooltip()"
+          >{{ segment.text }}</span
         >
-          <template #activator="{ props }">
-            <span
-              v-bind="props"
-              data-testid="annotated-note-modifier"
-              class="annotated-note-modifier"
-              :class="[
-                markColourClass(segment.colourSlot),
-                {
-                  'annotated-note-modifier--active':
-                    activePhenotypeId && segment.termIds.includes(activePhenotypeId),
-                },
-              ]"
-              tabindex="0"
-              :aria-description="
-                $t('annotatedDocumentPane.modifierAriaLabel', {
-                  label: segment.tooltip,
-                  finding: segment.findingTooltip,
-                })
-              "
-              @mouseenter="$emit('hover', segment.termIds)"
-              @mouseleave="$emit('clear-hover')"
-              @focus="$emit('hover', segment.termIds)"
-              @blur="$emit('clear-hover')"
-              >{{ segment.text }}</span
-            >
-          </template>
-          <div class="annotated-note-tooltip__content">
-            <div class="annotated-note-tooltip__eyebrow">
-              {{ $t('annotatedDocumentPane.modifierEyebrow') }}
-            </div>
-            <div class="annotated-note-tooltip__label">{{ segment.tooltip }}</div>
-            <div class="annotated-note-tooltip__finding">
-              {{
-                $t('annotatedDocumentPane.modifierOf', {
-                  finding: segment.findingTooltip,
-                })
-              }}
-            </div>
-          </div>
-        </v-tooltip>
         <span v-else>{{ segment.text }}</span>
       </span>
+      <v-tooltip
+        v-if="tooltipSegment"
+        v-model="tooltipVisible"
+        :activator="tooltipTarget"
+        location="top"
+        :open-delay="180"
+        max-width="280"
+        content-class="annotated-note-tooltip"
+        :aria-label="tooltipSegment.tooltip"
+      >
+        <div v-if="tooltipSegment.highlighted" class="annotated-note-tooltip__content">
+          <div class="annotated-note-tooltip__eyebrow">Linked phenotype</div>
+          <div class="annotated-note-tooltip__label">{{ tooltipSegment.tooltip }}</div>
+          <div v-if="tooltipSegment.negated" class="annotated-note-tooltip__negated">
+            {{ $t('queryInterface.phenotypeCollection.assertionStatus.negated') }}
+          </div>
+        </div>
+        <div v-else class="annotated-note-tooltip__content">
+          <div class="annotated-note-tooltip__eyebrow">
+            {{ $t('annotatedDocumentPane.modifierEyebrow') }}
+          </div>
+          <div class="annotated-note-tooltip__label">{{ tooltipSegment.tooltip }}</div>
+          <div class="annotated-note-tooltip__finding">
+            {{
+              $t('annotatedDocumentPane.modifierOf', {
+                finding: tooltipSegment.findingTooltip,
+              })
+            }}
+          </div>
+        </div>
+      </v-tooltip>
     </div>
   </div>
 </template>
@@ -163,8 +150,25 @@ export default {
     },
   },
   emits: ['toggle', 'hover', 'clear-hover', 'span-activate', 'text-select'],
+  data() {
+    return {
+      tooltipVisible: false,
+      tooltipTarget: undefined,
+      tooltipSegment: null,
+    };
+  },
   methods: {
     markColourClass,
+    showTooltip(segment, event) {
+      this.$emit('hover', segment.termIds);
+      this.tooltipSegment = segment;
+      this.tooltipTarget = event?.currentTarget || undefined;
+      this.tooltipVisible = true;
+    },
+    hideTooltip() {
+      this.$emit('clear-hover');
+      this.tooltipVisible = false;
+    },
     activateSpan(segment, event) {
       const rect = event?.currentTarget?.getBoundingClientRect?.() || null;
       this.$emit('span-activate', {

@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { logService } from './logService';
-import { getAccessToken } from './authToken';
+import { clearAccessToken, getAccessToken, isAccessTokenExpiringSoon } from './authToken';
 
 /**
  * Determine the API URL based on environment variables and deployment context
@@ -14,6 +14,34 @@ const API_URL = import.meta.env.VITE_API_URL || '/api/v1'; // Default to relativ
 const RESEARCH_USE_ACK_CONFIG = Object.freeze({
   headers: { 'X-Phentrieve-Research-Use-Acknowledged': 'true' },
 });
+
+function hasCsrfCookie() {
+  if (typeof document === 'undefined' || !document.cookie) return false;
+  return document.cookie.split(';').some((part) => {
+    const trimmed = part.trim();
+    return trimmed.startsWith('csrf_token=') && trimmed.length > 'csrf_token='.length;
+  });
+}
+
+/**
+ * Refresh an expired (or not-yet-restored) access token before sending
+ * authenticated requests so signed-in verified users do not silently drop to
+ * the anonymous quota tier after the 30-minute access JWT expires.
+ */
+async function ensureFreshAccessToken() {
+  const token = getAccessToken();
+  const needsRefresh = (token && isAccessTokenExpiringSoon(token)) || (!token && hasCsrfCookie());
+  if (!needsRefresh) return;
+  try {
+    const { refreshAccessToken } = await import('./apiClient');
+    await refreshAccessToken();
+  } catch {
+    if (token && isAccessTokenExpiringSoon(token)) {
+      clearAccessToken();
+    }
+    // Fall through with whatever auth state remains; server enforces quota.
+  }
+}
 
 /**
  * Build the request config: research-use ack header plus, when signed in, the
@@ -109,6 +137,7 @@ class PhentrieveService {
             : normalizedPayload.retrieval_model_name,
       });
 
+      await ensureFreshAccessToken();
       const response = await axios.post(
         `${API_URL}/text/process`,
         normalizedPayload,
@@ -157,19 +186,6 @@ class PhentrieveService {
         isTextProcessing: true,
         extractionBackend,
       });
-    }
-  }
-
-  async exportPhenopacket(exportData) {
-    try {
-      const response = await axios.post(
-        `${API_URL}/phenopackets/export`,
-        exportData,
-        buildRequestConfig()
-      );
-      return response.data;
-    } catch (error) {
-      throw this._createStandardizedError(error, 'exporting a phenopacket');
     }
   }
 

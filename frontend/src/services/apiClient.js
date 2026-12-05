@@ -49,6 +49,19 @@ async function performRefresh() {
   return response.data;
 }
 
+/**
+ * Single-flight refresh helper shared by apiClient's 401 interceptor,
+ * AuthService.refresh(), and PhentrieveService preflight token refresh.
+ */
+export function refreshAccessToken() {
+  if (!refreshPromise) {
+    refreshPromise = performRefresh().finally(() => {
+      refreshPromise = null;
+    });
+  }
+  return refreshPromise;
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -58,12 +71,7 @@ apiClient.interceptors.response.use(
     if (status === 401 && original && !original._retried && !isRefreshCall) {
       original._retried = true;
       try {
-        if (!refreshPromise) {
-          refreshPromise = performRefresh().finally(() => {
-            refreshPromise = null;
-          });
-        }
-        await refreshPromise;
+        await refreshAccessToken();
         return apiClient(original);
       } catch {
         clearAccessToken();

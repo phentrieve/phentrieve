@@ -10,6 +10,8 @@
 
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
+import { useFullTextCurationStore } from './fullTextCuration';
+import { useDiseaseRankingStore } from './diseaseRanking';
 
 /**
  * Storage key for persistence - must match persist.key config
@@ -55,6 +57,63 @@ function normalizeRedactedQuery(redactedQuery) {
     : REDACTED_QUERY_PLACEHOLDER;
 }
 
+function sanitizePersistedAttributions(attributions) {
+  if (!Array.isArray(attributions)) return attributions;
+  return attributions.map((attr) => {
+    if (!attr || typeof attr !== 'object') return attr;
+    const sanitized = { ...attr, matched_text_in_chunk: '' };
+    if ('chunk_text' in sanitized) sanitized.chunk_text = '';
+    if ('evidence_text' in sanitized) delete sanitized.evidence_text;
+    return sanitized;
+  });
+}
+
+function sanitizePersistedTerms(terms) {
+  if (!Array.isArray(terms)) return terms;
+  return terms.map((term) => {
+    if (!term || typeof term !== 'object') return term;
+    const sanitized = { ...term };
+    delete sanitized.evidence_text;
+    delete sanitized.qualifier_surface_text;
+    if (Array.isArray(sanitized.text_attributions)) {
+      sanitized.text_attributions = sanitizePersistedAttributions(sanitized.text_attributions);
+    }
+    if (Array.isArray(sanitized.modifiers)) {
+      sanitized.modifiers = sanitizePersistedTerms(sanitized.modifiers);
+    }
+    return sanitized;
+  });
+}
+
+function sanitizePersistedResponse(response) {
+  if (!response || typeof response !== 'object') {
+    return response;
+  }
+  const sanitized = { ...response };
+  if ('query_text_received' in sanitized) {
+    sanitized.query_text_received = REDACTED_QUERY_PLACEHOLDER;
+  }
+  delete sanitized.query_assertion_details;
+  if (Array.isArray(sanitized.processed_chunks)) {
+    sanitized.processed_chunks = sanitized.processed_chunks.map((chunk) => {
+      if (!chunk || typeof chunk !== 'object') return chunk;
+      const sanitizedChunk = { ...chunk, text: '' };
+      delete sanitizedChunk.assertion_details;
+      return sanitizedChunk;
+    });
+  }
+  if (Array.isArray(sanitized.aggregated_hpo_terms)) {
+    sanitized.aggregated_hpo_terms = sanitizePersistedTerms(sanitized.aggregated_hpo_terms);
+  }
+  if (Array.isArray(sanitized.family_history_findings)) {
+    sanitized.family_history_findings = sanitizePersistedTerms(sanitized.family_history_findings);
+  }
+  if (Array.isArray(sanitized.other_person_findings)) {
+    sanitized.other_person_findings = sanitizePersistedTerms(sanitized.other_person_findings);
+  }
+  return sanitized;
+}
+
 function stripSessionOnlyRawQueries(state) {
   if (!state || typeof state !== 'object') {
     return state;
@@ -63,7 +122,10 @@ function stripSessionOnlyRawQueries(state) {
   return {
     ...state,
     queryHistory: Array.isArray(state.queryHistory)
-      ? state.queryHistory.map(({ rawQuerySessionOnly: _rawQuerySessionOnly, ...item }) => item)
+      ? state.queryHistory.map(({ rawQuerySessionOnly: _rawQuerySessionOnly, ...item }) => ({
+          ...item,
+          response: sanitizePersistedResponse(item.response),
+        }))
       : state.queryHistory,
   };
 }
@@ -171,6 +233,18 @@ export const useConversationStore = defineStore(
      * @param {string} [queryItem.type='query'] - Query type ('query' or 'textProcess')
      * @returns {string} The generated ID for the query item
      */
+    function pruneEvictedCurationTurns(evictedItems) {
+      if (!Array.isArray(evictedItems) || evictedItems.length === 0) return;
+      try {
+        const curationStore = useFullTextCurationStore();
+        evictedItems.forEach((evicted) => {
+          if (evicted?.id) curationStore.dropTurn(evicted.id);
+        });
+      } catch {
+        // Store may not be active in isolated unit tests
+      }
+    }
+
     function addQuery(queryItem) {
       const id = generateId();
       const rawQuery = typeof queryItem.query === 'string' ? queryItem.query : '';
@@ -189,9 +263,10 @@ export const useConversationStore = defineStore(
 
       queryHistory.value.unshift(item);
 
-      // Trim history if exceeds max length
+      // Trim history if exceeds max length and drop evicted curation turns
       if (queryHistory.value.length > maxHistoryLength.value) {
-        queryHistory.value.length = maxHistoryLength.value;
+        const evicted = queryHistory.value.splice(maxHistoryLength.value);
+        pruneEvictedCurationTurns(evicted);
       }
 
       return id;
@@ -236,7 +311,14 @@ export const useConversationStore = defineStore(
      * Clear all query history
      */
     function clearConversation() {
+      const evicted = [...queryHistory.value];
       queryHistory.value = [];
+      pruneEvictedCurationTurns(evicted);
+      try {
+        useFullTextCurationStore().clearAll();
+      } catch {
+        // Store may not be active in isolated unit tests
+      }
     }
 
     // ===========================
@@ -344,6 +426,11 @@ export const useConversationStore = defineStore(
       clearConversation();
       clearPhenotypes();
       showCollectionPanel.value = false;
+      try {
+        useDiseaseRankingStore().clearCase();
+      } catch {
+        // Store may not be active in isolated unit tests
+      }
     }
 
     /**
@@ -352,10 +439,12 @@ export const useConversationStore = defineStore(
      * @param {number} value - New max length
      */
     function setMaxHistoryLength(value) {
-      maxHistoryLength.value = value;
-      // Trim if current history exceeds new limit
-      if (queryHistory.value.length > value) {
-        queryHistory.value.length = value;
+      const normalized = Math.max(1, Number(value) || 50);
+      maxHistoryLength.value = normalized;
+      // Trim if current history exceeds new limit and drop evicted curation turns
+      if (queryHistory.value.length > normalized) {
+        const evicted = queryHistory.value.splice(normalized);
+        pruneEvictedCurationTurns(evicted);
       }
     }
 
