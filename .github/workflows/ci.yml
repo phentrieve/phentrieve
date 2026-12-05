@@ -153,7 +153,13 @@ jobs:
         run: make lint
 
       - name: Validate Docker Compose config
-        run: docker compose config --quiet
+        env:
+          PHENTRIEVE_HOST_DATA_DIR: /tmp/phentrieve-data
+          VITE_API_URL_PUBLIC: /api/v1
+          NPM_SHARED_NETWORK_NAME: npm_proxy_network
+        run: |
+          docker compose --env-file /dev/null config --quiet
+          docker compose --env-file /dev/null -f docker-compose.test.yml config --quiet
 
       # mypy validates cache entries against file hashes, so a restored cache is safe.
       - name: Cache mypy
