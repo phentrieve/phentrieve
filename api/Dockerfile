@@ -177,20 +177,44 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ============================================================================
 # STAGE 3: Data Bundle - Download pre-built data OR build indexes from scratch
 # ============================================================================
-# This stage handles data preparation in three modes:
-#   Mode 1: BUNDLE_URL set (default) - Download pre-built bundle (~1-2 min)
-#   Mode 2: BUILD_INDEXES=true - Build indexes from scratch (~10-20 min)
-#   Mode 3: Neither - Placeholder for external volume mount
-#
-# Uses python-builder as base to support all modes (index building needs deps)
-# Only /data directory is copied to runtime stage - doesn't affect final image size
-FROM python-builder AS data-bundle
+# Mode 1 (BUNDLE_URL set, BUILD_INDEXES=false) and Mode 3 (neither set) run in
+# a minimal base stage with zero dependency on python-builder or phentrieve/, so
+# code and uv.lock edits never bust the multi-hundred-MB bundle download cache.
+# Mode 2 (BUILD_INDEXES=true) only materializes data-bundle-true when selected.
+FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION}@${PYTHON_DIGEST} AS data-bundle-false
 
 ARG BUNDLE_URL
-ARG BUILD_INDEXES
+
+# hadolint ignore=DL3008
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        wget \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /data
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN set -euxo pipefail && \
+    if [ -n "$BUNDLE_URL" ]; then \
+        echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
+        wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
+        tar -xzf bundle.tar.gz && \
+        rm bundle.tar.gz && \
+        ls -la /data/; \
+    else \
+        echo "MODE 3: External volume mount (no embedded data)" && \
+        mkdir -p /data/placeholder && \
+        touch /data/placeholder/.external_mount; \
+    fi
+SHELL ["/bin/sh", "-c"]
+
+FROM python-builder AS data-bundle-true
+
+ARG BUNDLE_URL
 ARG BUILD_MODEL
 
-# Install wget for downloading bundle or HPO source data
 # hadolint ignore=DL3008
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
@@ -201,78 +225,36 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-# Copy source code (needed for BUILD_INDEXES mode)
-# This is a no-op for bundle download mode but required for building
-COPY pyproject.toml ./
-COPY phentrieve/ ./phentrieve/
+RUN --mount=type=bind,target=/src,rw \
+    uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --no-cache \
+        --no-build-isolation /src
 
-# Conditionally install phentrieve CLI for index building mode
-# hadolint ignore=DL3013
-RUN --mount=type=cache,target=/root/.cache/pip \
-    if [ "$BUILD_INDEXES" = "true" ]; then \
-        echo "Installing phentrieve CLI for index building..." && \
-        pip install --no-deps . && \
-        echo "Phentrieve installed successfully"; \
-    fi
-
-# Set environment for phentrieve commands
 ENV PHENTRIEVE_DATA_ROOT_DIR=/data
-
-# Create data directory
 WORKDIR /data
 
-# Main data preparation logic - three modes
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN set -euxo pipefail && \
     if [ -n "$BUNDLE_URL" ]; then \
-        echo "========================================" && \
-        echo "MODE 1: Download pre-built bundle" && \
-        echo "========================================" && \
-        echo "Downloading from: $BUNDLE_URL" && \
+        echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
         wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
-        echo "Extracting bundle..." && \
         tar -xzf bundle.tar.gz && \
         rm bundle.tar.gz && \
-        echo "" && \
-        echo "Bundle contents:" && \
-        ls -la /data/ && \
-        echo "" && \
-        echo "SUCCESS: Pre-built data bundle ready!"; \
-    elif [ "$BUILD_INDEXES" = "true" ]; then \
-        echo "========================================" && \
-        echo "MODE 2: Build indexes from scratch" && \
-        echo "Model: $BUILD_MODEL" && \
-        echo "========================================" && \
-        echo "" && \
-        echo "Step 1/2: Downloading and preparing HPO data..." && \
-        phentrieve data prepare && \
-        echo "" && \
-        echo "Step 2/2: Building vector indexes (this may take 10-20 minutes)..." && \
-        phentrieve index build --model "$BUILD_MODEL" && \
-        echo "" && \
-        echo "Build complete! Contents:" && \
-        ls -la /data/ && \
-        echo "" && \
-        echo "SUCCESS: Indexes built from scratch!"; \
+        ls -la /data/; \
     else \
-        echo "========================================" && \
-        echo "MODE 3: External volume mount" && \
-        echo "========================================" && \
-        echo "No embedded data - mount volume at runtime:" && \
-        echo "  -v /path/to/data:/phentrieve_data_mount" && \
-        echo "" && \
-        mkdir -p /data/placeholder && \
-        touch /data/placeholder/.external_mount && \
-        echo "Placeholder created for external mount."; \
+        echo "MODE 2: Build indexes from scratch (Model: $BUILD_MODEL)" && \
+        phentrieve data prepare && \
+        phentrieve index build --model "$BUILD_MODEL" && \
+        ls -la /data/; \
     fi
 SHELL ["/bin/sh", "-c"]
+
+# hadolint ignore=DL3006
+FROM data-bundle-${BUILD_INDEXES} AS data-bundle
 
 # ============================================================================
 # STAGE 4: Runtime - Minimal production image
 # ============================================================================
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION}@${PYTHON_DIGEST} AS runtime
-
-ARG BUNDLE_URL
 
 # Metadata labels (OCI standard)
 LABEL org.opencontainers.image.title="Phentrieve API" \
@@ -360,6 +342,21 @@ RUN groupadd -r -g 10001 phentrieve && \
 # Set working directory
 WORKDIR /app
 
+# Create mount/cache directories and copy static data bundle BEFORE frequently
+# changing application source layers for optimal BuildKit layer caching.
+RUN mkdir -p /phentrieve_data_mount /app/.cache && \
+    chown -R phentrieve:phentrieve /phentrieve_data_mount /app/.cache
+
+# Copy pre-built data bundle once to /app/embedded_data/ (Issue #117, Issue #142).
+# The entrypoint script syncs embedded data to /phentrieve_data_mount when missing
+# or when manifest.json versions differ, avoiding duplicate multi-hundred-MB layers.
+#
+# Using --link for independent layer rebasing (2025 best practice)
+# NOTE: Must use numeric UID:GID (10001:10001) instead of names (phentrieve:phentrieve)
+# because --link creates independent layers that can't resolve named users.
+# See: https://github.com/docker/buildx/issues/1526
+COPY --link --from=data-bundle --chown=10001:10001 /data/ /app/embedded_data/
+
 # Copy application code with correct ownership
 COPY --chown=phentrieve:phentrieve phentrieve/ ./phentrieve/
 COPY --chown=phentrieve:phentrieve api/ ./api/
@@ -377,27 +374,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e37
         --no-build-isolation /src
 
 # Copy entrypoint script (must be executable)
-# The entrypoint handles runtime permission fixing for bind mounts
-# See: https://denibertovic.com/posts/handling-permissions-with-docker-volumes/
 COPY --chmod=755 api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-
-# Create data mount point with correct permissions
-RUN mkdir -p /phentrieve_data_mount && \
-    chown -R phentrieve:phentrieve /phentrieve_data_mount
-
-# Copy pre-built data bundle once to /app/embedded_data/ (Issue #117, Issue #142).
-# The entrypoint script syncs embedded data to /phentrieve_data_mount when missing
-# or when manifest.json versions differ, avoiding duplicate multi-hundred-MB layers.
-#
-# Using --link for independent layer rebasing (2025 best practice)
-# NOTE: Must use numeric UID:GID (10001:10001) instead of names (phentrieve:phentrieve)
-# because --link creates independent layers that can't resolve named users.
-# See: https://github.com/docker/buildx/issues/1526
-COPY --link --from=data-bundle --chown=10001:10001 /data/ /app/embedded_data/
-
-# Create cache directory for HuggingFace models
-RUN mkdir -p /app/.cache && \
-    chown -R phentrieve:phentrieve /app/.cache
 
 # Environment variables
 # Note: PHENTRIEVE_DATA_DIR defaults to PHENTRIEVE_DATA_ROOT_DIR when not set

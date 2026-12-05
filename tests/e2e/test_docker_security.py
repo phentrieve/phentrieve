@@ -176,27 +176,29 @@ class TestDockerSecurity:
         security_opt = api_container.attrs["HostConfig"]["SecurityOpt"]
         assert security_opt is not None, "SecurityOpt should be configured"
 
-        # Check for no-new-privileges setting
-        no_new_privs = any("no-new-privileges" in opt for opt in security_opt)
+        # Check for no-new-privileges enabled (not :false)
+        no_new_privs = any(
+            opt
+            in ("no-new-privileges:true", "no-new-privileges=true", "no-new-privileges")
+            for opt in security_opt
+        )
         assert no_new_privs, f"no-new-privileges should be enabled, got: {security_opt}"
 
     def test_seccomp_profile_configured(self, api_container: Container):
         """
-        Verify seccomp security profile is configured.
-
-        Security Rationale:
-            Seccomp restricts available system calls, reducing attack surface
-            and preventing exploitation of kernel vulnerabilities.
-
-        Expected:
-            SecurityOpt contains seccomp configuration
+        Verify seccomp security profile is active (not disabled via unconfined).
         """
-        security_opt = api_container.attrs["HostConfig"]["SecurityOpt"]
-        assert security_opt is not None, "SecurityOpt should be configured"
-
-        # Check for seccomp setting
-        seccomp = any("seccomp" in opt for opt in security_opt)
-        assert seccomp, f"seccomp should be configured, got: {security_opt}"
+        security_opt = api_container.attrs["HostConfig"]["SecurityOpt"] or []
+        assert not any("unconfined" in opt for opt in security_opt), (
+            f"seccomp must not be unconfined, got: {security_opt}"
+        )
+        exit_code, output = api_container.exec_run(
+            "sh -c \"grep '^Seccomp:' /proc/self/status\""
+        )
+        assert exit_code == 0, f"Failed to read /proc/self/status: {output.decode()}"
+        assert "Seccomp:\t2" in output.decode(), (
+            f"Expected seccomp filter mode 2, got: {output.decode().strip()}"
+        )
 
     def test_memory_limit_enforced(self, api_container: Container):
         """

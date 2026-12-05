@@ -7,16 +7,17 @@ on:
       - 'docs/**'
       - 'mkdocs.yml'
       - '*.md'
-      - 'plan/**'
+      - '.planning/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop]
     paths-ignore:
       - 'docs/**'
       - 'mkdocs.yml'
       - '*.md'
-      - 'plan/**'
+      - '.planning/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
   schedule:
@@ -34,6 +35,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -59,19 +59,18 @@ log_debug() {
 get_manifest_version() {
     local manifest_path="$1"
     if [ -f "$manifest_path" ]; then
-        python3 -c "
+        python3 - "$manifest_path" <<'PY' 2>/dev/null || echo "unknown"
 import json
 import sys
 try:
-    with open('$manifest_path', 'r') as f:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
         data = json.load(f)
     # Prefer hpo_version, fallback to phentrieve_version
-    version = data.get('hpo_version', data.get('phentrieve_version', 'unknown'))
-    print(version)
-except Exception as e:
-    print('unknown', file=sys.stderr)
+    print(data.get("hpo_version", data.get("phentrieve_version", "unknown")))
+except Exception:
+    print("unknown", file=sys.stderr)
     sys.exit(1)
-" 2>/dev/null || echo "unknown"
+PY
     else
         echo "missing"
     fi
@@ -81,24 +80,27 @@ except Exception as e:
 get_manifest_info() {
     local manifest_path="$1"
     if [ -f "$manifest_path" ]; then
-        python3 -c "
+        python3 - "$manifest_path" <<'PY' 2>/dev/null || echo "Unable to read manifest"
 import json
+import sys
 try:
-    with open('$manifest_path', 'r') as f:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
         data = json.load(f)
-    hpo_ver = data.get('hpo_version', 'unknown')
-    phentrieve_ver = data.get('phentrieve_version', 'unknown')
-    created = data.get('created_at', 'unknown')
-    print(f'HPO: {hpo_ver}, Phentrieve: {phentrieve_ver}, Created: {created}')
-except:
-    print('Unable to parse manifest')
-" 2>/dev/null || echo "Unable to read manifest"
+    hpo_ver = data.get("hpo_version", "unknown")
+    phentrieve_ver = data.get("phentrieve_version", "unknown")
+    created = data.get("created_at", "unknown")
+    print(f"HPO: {hpo_ver}, Phentrieve: {phentrieve_ver}, Created: {created}")
+except Exception:
+    print("Unable to parse manifest")
+PY
     else
         echo "Manifest not found"
     fi
 }
 
-# Function to sync embedded data to mounted volume
+# Function to sync embedded data to mounted volume.
+# Explicit `|| return 1` checks are required because callers invoke this inside
+# `if ! sync_embedded_data; then`, which disables bash `set -e` inside the function.
 sync_embedded_data() {
     log_info "Syncing embedded data to mounted volume..."
 
@@ -109,34 +111,40 @@ sync_embedded_data() {
     fi
 
     # Create target directory if needed
-    mkdir -p "$DATA_DIR"
+    mkdir -p "$DATA_DIR" || return 1
 
-    # Copy all embedded data to mounted volume
-    # Using cp -a to preserve permissions and timestamps
-    # Using rsync-like approach with cp for atomic updates
     log_info "Copying data files..."
 
-    # Copy manifest first
-    cp -a "$EMBEDDED_DATA_DIR/manifest.json" "$DATA_DIR/manifest.json"
+    # Remove old manifest first so a mid-sync crash always retries on next boot.
+    rm -f "$DATA_DIR/manifest.json" || return 1
 
-    # Copy HPO database if exists
+    # Stage HPO database and clear stale SQLite WAL/SHM sidecars before swapping.
     if [ -f "$EMBEDDED_DATA_DIR/hpo_data.db" ]; then
         log_info "  - Copying hpo_data.db..."
-        cp -a "$EMBEDDED_DATA_DIR/hpo_data.db" "$DATA_DIR/hpo_data.db"
+        cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/hpo_data.db" "$DATA_DIR/.hpo_data.db.tmp" || return 1
+        rm -f "$DATA_DIR/hpo_data.db-wal" "$DATA_DIR/hpo_data.db-shm" "$DATA_DIR/hpo_data.db-journal" || return 1
+        mv -f "$DATA_DIR/.hpo_data.db.tmp" "$DATA_DIR/hpo_data.db" || return 1
     fi
 
-    # Copy hp.json if exists
+    # Stage hp.json if exists
     if [ -f "$EMBEDDED_DATA_DIR/hp.json" ]; then
         log_info "  - Copying hp.json..."
-        cp -a "$EMBEDDED_DATA_DIR/hp.json" "$DATA_DIR/hp.json"
+        cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/hp.json" "$DATA_DIR/.hp.json.tmp" || return 1
+        mv -f "$DATA_DIR/.hp.json.tmp" "$DATA_DIR/hp.json" || return 1
     fi
 
-    # Copy indexes directory if exists
+    # Stage indexes directory before replacing existing indexes/
     if [ -d "$EMBEDDED_DATA_DIR/indexes" ]; then
         log_info "  - Copying indexes/..."
-        rm -rf "$DATA_DIR/indexes" 2>/dev/null || true
-        cp -a "$EMBEDDED_DATA_DIR/indexes" "$DATA_DIR/indexes"
+        rm -rf "$DATA_DIR/.indexes.tmp" || return 1
+        cp -r --no-preserve=ownership "$EMBEDDED_DATA_DIR/indexes" "$DATA_DIR/.indexes.tmp" || return 1
+        rm -rf "$DATA_DIR/indexes" || return 1
+        mv "$DATA_DIR/.indexes.tmp" "$DATA_DIR/indexes" || return 1
     fi
+
+    # Commit manifest.json LAST so partial syncs never look complete.
+    cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/manifest.json" "$DATA_DIR/.manifest.json.tmp" || return 1
+    mv -f "$DATA_DIR/.manifest.json.tmp" "$DATA_DIR/manifest.json" || return 1
 
     log_info "Data sync completed successfully!"
     return 0

@@ -307,9 +307,12 @@ PHENTRIEVE_MAX_CONCURRENT_INFERENCE: int = max(
     1, _env_int("PHENTRIEVE_MAX_CONCURRENT_INFERENCE", 2)
 )
 PHENTRIEVE_LLM_DAILY_LIMIT: int = int(os.getenv("PHENTRIEVE_LLM_DAILY_LIMIT", "5"))
+_DEFAULT_APP_DATA_DIR: str = os.path.join(
+    os.getenv("PHENTRIEVE_DATA_ROOT_DIR", "../data"), "app"
+)
 PHENTRIEVE_LLM_QUOTA_DB_PATH: str = os.getenv(
     "PHENTRIEVE_LLM_QUOTA_DB_PATH",
-    "../data/app/llm_quota.db",
+    os.path.join(_DEFAULT_APP_DATA_DIR, "llm_quota.db"),
 )
 PHENTRIEVE_PUBLIC_HOSTED_MODE: bool = _env_bool("PHENTRIEVE_PUBLIC_HOSTED_MODE", False)
 PHENTRIEVE_REQUIRE_RESEARCH_ACK: bool = _env_bool(
@@ -336,7 +339,8 @@ PHENTRIEVE_DISEASE_INDEX_DIR: str = os.getenv("PHENTRIEVE_DISEASE_INDEX_DIR", ""
 PHENTRIEVE_AUTH_ENABLED: bool = _env_bool("PHENTRIEVE_AUTH_ENABLED", False)
 PHENTRIEVE_AUTH_JWT_SECRET: str = os.getenv("PHENTRIEVE_AUTH_JWT_SECRET", "")
 PHENTRIEVE_AUTH_DB_PATH: str = os.getenv(
-    "PHENTRIEVE_AUTH_DB_PATH", "../data/app/users.db"
+    "PHENTRIEVE_AUTH_DB_PATH",
+    os.path.join(_DEFAULT_APP_DATA_DIR, "users.db"),
 )
 PHENTRIEVE_AUTH_ACCESS_TTL_SECONDS: int = _env_int(
     "PHENTRIEVE_AUTH_ACCESS_TTL_SECONDS", 1800
