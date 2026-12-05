@@ -149,8 +149,10 @@ class FinalChunkCleaner(TextChunker):
                 config_key_for_custom_file="leading_cleanup_words_file",
                 language_resources_config_section=language_resources_section,
             )
-            self.leading_words_to_strip = leading_cleanup_resources.get(
-                self.language.lower(), leading_cleanup_resources.get("en", [])
+            self.leading_words_to_strip = list(
+                leading_cleanup_resources.get(
+                    self.language.lower(), leading_cleanup_resources.get("en", [])
+                )
             )
 
         if custom_trailing_words_to_remove is not None:
@@ -164,8 +166,10 @@ class FinalChunkCleaner(TextChunker):
                 config_key_for_custom_file="trailing_cleanup_words_file",
                 language_resources_config_section=language_resources_section,
             )
-            self.trailing_words_to_strip = trailing_cleanup_resources.get(
-                self.language.lower(), trailing_cleanup_resources.get("en", [])
+            self.trailing_words_to_strip = list(
+                trailing_cleanup_resources.get(
+                    self.language.lower(), trailing_cleanup_resources.get("en", [])
+                )
             )
 
         self.trailing_punctuation_to_strip = (
@@ -564,28 +568,7 @@ class FineGrainedPunctuationChunker(TextChunker):
                 logger.debug("FineGrainedPunctuationChunker: Skipping empty segment.")
                 continue
 
-            # Split on punctuation followed by whitespace
-            # We'll use a simpler approach that doesn't rely on variable-width look-behinds
-            # First, let's define common abbreviations to preserve
-            abbreviations = [
-                r"\bDr\.",
-                r"\bMs\.",
-                r"\bMr\.",
-                r"\bMrs\.",
-                r"\bPh\.D\.",
-                r"\bed\.",
-                r"\bp\.",
-                r"\bie\.",
-                r"\beg\.",
-                r"\bcf\.",
-                r"\bvs\.",
-                r"\bSt\.",
-                r"\bJr\.",
-                r"\bSr\.",
-                r"[A-Z]\.[A-Z]\.",
-            ]
-
-            # Temporarily replace abbreviations with placeholders
+            # Temporarily replace abbreviations and decimal numbers with placeholders
             placeholders: dict[str, str] = {}
 
             def _protect(
@@ -596,19 +579,11 @@ class FineGrainedPunctuationChunker(TextChunker):
                 store[placeholder] = match.group(0)
                 return placeholder
 
-            for abbr in abbreviations:
-                segment_str = re.sub(abbr, _protect, segment_str)
-
-            # Also preserve decimal numbers
-            decimal_pattern = re.compile(r"\d+[.,]\d+")
-            decimal_matches = decimal_pattern.finditer(segment_str)
-            for i, match in enumerate(decimal_matches):
-                placeholder = f"__DECIMAL{i}__"
-                segment_str = segment_str.replace(match.group(0), placeholder)
-                placeholders[placeholder] = match.group(0)
+            segment_str = _FINE_GRAINED_ABBR_PATTERN.sub(_protect, segment_str)
+            segment_str = _FINE_GRAINED_DECIMAL_PATTERN.sub(_protect, segment_str)
 
             # Now split on punctuation followed by whitespace
-            segments = re.split(r"[.,:;?!]\s+", segment_str)
+            segments = _FINE_GRAINED_PUNCT_SPLIT_PATTERN.split(segment_str)
 
             # Restore abbreviations and decimal numbers
             for i, _segment in enumerate(segments):
@@ -737,14 +712,18 @@ class ConjunctionChunker(TextChunker):
         return all_conjunction_split_chunks
 
 
-# Language-specific constants for negation-aware merging
-NEGATION_PREFIXES = {
-    "en": ["no", "not", "non", "without", "zero"],
-    "de": ["kein", "keine", "keinen", "keiner", "keines", "ohne", "nicht"],
-    "fr": ["non", "pas", "sans", "aucun", "aucune", "jamais", "nul", "nulle"],
-    "es": ["no", "sin", "ningún", "ninguna", "nunca", "jamás", "ni"],
-    "nl": ["geen", "niet", "zonder", "nooit", "nee", "niks", "nergens"],
-}
+# Compiled patterns for FineGrainedPunctuationChunker (module-level for speed)
+_FINE_GRAINED_ABBR_PATTERN = re.compile(
+    "|".join(
+        [
+            r"\bPh\.D\.",
+            r"\b[A-Za-z]\.[A-Za-z]\.",
+            r"\b(?:Dr|Ms|Mr|Mrs|ed|p|ie|eg|cf|vs|St|Jr|Sr)\.",
+        ]
+    )
+)
+_FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"\d+[.,]\d+")
+_FINE_GRAINED_PUNCT_SPLIT_PATTERN = re.compile(r"[.,:;?!]\s+")
 
 # Dictionary of coordinating conjunctions for supported languages
 # These are used by ConjunctionChunker to split text at conjunction points
@@ -774,105 +753,6 @@ TRANSITION_MARKERS = {
     "fr": ["évoluant vers", "suivi de", "suivie de"],
     "es": ["progresando a", "seguido de", "seguida de"],
     "nl": ["overgaand in", "gevolgd door"],
-}
-
-# A small list of words that, if they are the `next_segment`, might prevent merging a negation prefix.
-# These should be words that don't typically form a tight semantic unit with a preceding standalone negation.
-AVOID_MERGE_AFTER_NEGATION_IF_NEXT_IS = {
-    "en": [
-        "and",
-        "or",
-        "but",
-        "so",
-        "yet",
-        "for",
-        "nor",
-        "is",
-        "are",
-        "was",
-        "were",
-        "if",
-        "when",
-        "then",
-        "while",
-        "although",
-        "though",
-        "however",
-    ],
-    "de": [
-        "und",
-        "oder",
-        "aber",
-        "sondern",
-        "denn",
-        "als",
-        "wenn",
-        "ist",
-        "sind",
-        "falls",
-        "dann",
-        "während",
-        "obwohl",
-        "jedoch",
-    ],
-    "fr": [
-        "et",
-        "ou",
-        "mais",
-        "donc",
-        "car",
-        "ni",
-        "est",
-        "sont",
-        "était",
-        "étaient",
-        "comme",
-        "si",
-        "quand",
-        "alors",
-        "bien que",
-        "quoique",
-        "pendant",
-        "cependant",
-    ],
-    "es": [
-        "y",
-        "o",
-        "pero",
-        "así",
-        "que",
-        "porque",
-        "ni",
-        "es",
-        "son",
-        "era",
-        "eran",
-        "como",
-        "si",
-        "cuando",
-        "entonces",
-        "mientras",
-        "aunque",
-        "sin embargo",
-    ],
-    "nl": [
-        "en",
-        "of",
-        "maar",
-        "dus",
-        "want",
-        "noch",
-        "is",
-        "zijn",
-        "was",
-        "waren",
-        "als",
-        "wanneer",
-        "dan",
-        "terwijl",
-        "hoewel",
-        "echter",
-    ],
 }
 
 
