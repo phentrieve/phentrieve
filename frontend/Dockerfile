@@ -64,10 +64,6 @@ LABEL org.opencontainers.image.title="Phentrieve Frontend" \
       org.opencontainers.image.documentation="https://github.com/phentrieve/phentrieve/blob/main/README.md" \
       org.opencontainers.image.authors="Bernt Popp <bernt.popp@gmail.com>"
 
-# Copy nginx configuration (as nginx user)
-COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
-COPY --chown=nginx:nginx nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
-
 # Remove default configs and apply security updates (need root temporarily)
 USER root
 RUN rm -f /etc/nginx/conf.d/*.conf.default && \
@@ -91,6 +87,10 @@ RUN rm -f /etc/nginx/conf.d/*.conf.default && \
     rm -f /etc/nginx/*.apk-new /etc/nginx/conf.d/*.apk-new && \
     nginx -v
 USER nginx
+
+# Copy nginx configuration after package upgrades so config edits don't bust the apk layer
+COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chown=nginx:nginx nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 
 # Copy built application (as nginx user). This must come AFTER the nginx package
 # upgrade above: reinstalling nginx from nginx.org rewrites the stock

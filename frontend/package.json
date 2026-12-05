@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint . --cache --cache-strategy content --cache-location .eslintcache",
-    "lint:fix": "eslint . --fix",
+    "lint:fix": "eslint . --fix --cache --cache-strategy content --cache-location .eslintcache",
     "format": "prettier --write --cache --cache-strategy content \"src/**/*.{js,vue,css,scss,html}\"",
     "format:check": "prettier --check --cache --cache-strategy content \"src/**/*.{js,vue,css,scss,html}\"",
     "test": "vitest",
@@ -42,8 +42,6 @@
     "@vue/test-utils": "^2.6.0",
     "autoprefixer": "^10.7.0",
     "eslint": "^10.15.0",
-    "eslint-config-prettier": "^10.1.9",
-    "eslint-plugin-prettier": "^5.5.6",
     "eslint-plugin-security": "^4.2.1",
     "eslint-plugin-vue": "^10.12.1",
     "globals": "^17.14.0",
@@ -51,11 +49,8 @@
     "postcss": "^8.5.34",
     "prettier": "^3.10.1",
     "rollup-plugin-visualizer": "^7.3.0",
-    "terser": "^5.51.4",
     "vite": "^8.4.0",
-    "vite-plugin-compression": "^0.5.1",
     "vitest": "^5.0.0",
-    "vue-eslint-parser": "^10.4.2",
     "vue-i18n-extract": "^2.0.7"
   }
 }

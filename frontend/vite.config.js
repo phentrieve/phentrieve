@@ -4,7 +4,6 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { configDefaults } from 'vitest/config'
 import { visualizer } from 'rollup-plugin-visualizer'
-import viteCompression from 'vite-plugin-compression'
 // vite-plugin-imagemin removed due to unmaintained status and 29+ security vulnerabilities
 // Images are served as-is; consider vite-imagetools for future optimization needs
 
@@ -23,19 +22,9 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     vue(),
-    // Brotli compression and bundle visualizer are deploy-time concerns.
-    // Skip in CI to save 10-30s per build; keep for local builds so the
-    // dev can inspect stats.html and see the actual deploy-ready payload.
-    !process.env.CI &&
-      viteCompression({
-        algorithm: 'brotliCompress',
-        ext: '.br',
-        threshold: 1024, // Only compress files larger than 1KB
-        compressionOptions: { level: 11 }, // Maximum compression level
-        deleteOriginFile: false, // Keep original files
-      }),
-    // viteImagemin removed - see import comment above
-    !process.env.CI &&
+    // Opt-in bundle visualizer (ANALYZE=true npm run build) so dist/stats.html
+    // is never shipped inside production Docker images.
+    process.env.ANALYZE === 'true' &&
       visualizer({
         filename: 'dist/stats.html',
         open: false,
@@ -48,13 +37,14 @@ export default defineConfig(({ mode }) => ({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
   },
-  // Drop console/debugger in production builds only to preserve the dev
-  // debugging experience.
-  ...(mode === 'production' ? { esbuild: { drop: ['console', 'debugger'] } } : {}),
   build: {
     target: 'es2015',
     rolldownOptions: {
       output: {
+        // Vite 8 uses Rolldown/Oxc; esbuild.drop is ignored.
+        ...(mode === 'production'
+          ? { minify: { compress: { dropConsole: true, dropDebugger: true } } }
+          : {}),
         codeSplitting: {
           groups: [
             {
@@ -119,11 +109,10 @@ export default defineConfig(({ mode }) => ({
         'Content-Type': 'application/javascript'
       }
     },
-    // Watch options for better HMR performance
-    // Enable polling for WSL2 with Windows mounted files (/mnt/c/)
+    // Watch options: enable polling only when requested (e.g. WSL2 /mnt/c/)
     watch: {
-      usePolling: true, // Required for WSL2 cross-filesystem watching
-      interval: 100 // Poll every 100ms for changes
+      usePolling: Boolean(process.env.CHOKIDAR_USEPOLLING),
+      ...(process.env.CHOKIDAR_USEPOLLING ? { interval: 100 } : {}),
     }
   },
   test: {
