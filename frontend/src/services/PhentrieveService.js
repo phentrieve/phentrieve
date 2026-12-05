@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { logService } from './logService';
 import { clearAccessToken, getAccessToken, isAccessTokenExpiringSoon } from './authToken';
+import { readCookie, refreshAccessToken } from './tokenRefresh';
 
 /**
  * Determine the API URL based on environment variables and deployment context
@@ -15,14 +16,6 @@ const RESEARCH_USE_ACK_CONFIG = Object.freeze({
   headers: { 'X-Phentrieve-Research-Use-Acknowledged': 'true' },
 });
 
-function hasCsrfCookie() {
-  if (typeof document === 'undefined' || !document.cookie) return false;
-  return document.cookie.split(';').some((part) => {
-    const trimmed = part.trim();
-    return trimmed.startsWith('csrf_token=') && trimmed.length > 'csrf_token='.length;
-  });
-}
-
 /**
  * Refresh an expired (or not-yet-restored) access token before sending
  * authenticated requests so signed-in verified users do not silently drop to
@@ -30,10 +23,10 @@ function hasCsrfCookie() {
  */
 async function ensureFreshAccessToken() {
   const token = getAccessToken();
-  const needsRefresh = (token && isAccessTokenExpiringSoon(token)) || (!token && hasCsrfCookie());
+  const needsRefresh =
+    (token && isAccessTokenExpiringSoon(token)) || (!token && Boolean(readCookie('csrf_token')));
   if (!needsRefresh) return;
   try {
-    const { refreshAccessToken } = await import('./apiClient');
     await refreshAccessToken();
   } catch {
     if (token && isAccessTokenExpiringSoon(token)) {

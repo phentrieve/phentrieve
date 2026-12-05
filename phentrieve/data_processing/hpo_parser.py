@@ -1159,7 +1159,9 @@ def prepare_hpo_data(
         _cleanup_sqlite_files(tmp_db_path)
         return False, f"Failed to store HPO metadata: {e}", None
 
-    # Close database connection, remove stale WAL/SHM sidecars, and atomically swap in
+    # Checkpoint WAL, close database connection, remove stale sidecars, and atomically swap in
+    with db._connection_scope() as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.close()
     for suffix in ("-wal", "-shm"):
         Path(f"{tmp_db_path}{suffix}").unlink(missing_ok=True)

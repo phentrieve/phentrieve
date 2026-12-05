@@ -478,4 +478,55 @@ describe('Audit fixes frontend regressions', () => {
     curatorWrapper.unmount();
     receiptWrapper.unmount();
   });
+
+  it('proactively refreshes an expiring JWT before processText and clears it on refresh failure', async () => {
+    const axios = (await import('axios')).default;
+    const { clearAccessToken, getAccessToken, isAccessTokenExpiringSoon, setAccessToken } =
+      await import('../services/authToken');
+    const PhentrieveService = (await import('../services/PhentrieveService')).default;
+
+    const makeJwt = (expSeconds) => {
+      const payload = btoa(JSON.stringify({ exp: expSeconds }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      return `eyJhbGciOiJIUzI1NiJ9.${payload}.sig`;
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiredJwt = makeJwt(nowSec - 10);
+    const freshJwt = makeJwt(nowSec + 600);
+
+    expect(isAccessTokenExpiringSoon(expiredJwt)).toBe(true);
+    expect(isAccessTokenExpiringSoon(freshJwt)).toBe(false);
+    expect(isAccessTokenExpiringSoon('non-jwt-dummy')).toBe(false);
+
+    // 1. Expiring JWT triggers /auth/refresh and sends the new token on /text/process.
+    setAccessToken(expiredJwt);
+    const postSpy = vi
+      .spyOn(axios, 'post')
+      .mockResolvedValueOnce({ data: { access_token: freshJwt } })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { aggregated_hpo_terms: [] } });
+
+    await PhentrieveService.processText({ text: 'Seizures.', extractionBackend: 'llm' });
+
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    expect(postSpy.mock.calls[0][0]).toContain('/auth/refresh');
+    expect(postSpy.mock.calls[1][0]).toContain('/text/process');
+    expect(postSpy.mock.calls[1][2].headers.Authorization).toBe(`Bearer ${freshJwt}`);
+    expect(getAccessToken()).toBe(freshJwt);
+
+    // 2. When refresh fails for an expired JWT, the stale token is cleared before fallback.
+    postSpy.mockReset();
+    setAccessToken(expiredJwt);
+    postSpy
+      .mockRejectedValueOnce(new Error('401 refresh failed'))
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { aggregated_hpo_terms: [] } });
+
+    await PhentrieveService.processText({ text: 'Ataxia.', extractionBackend: 'standard' });
+
+    expect(getAccessToken()).toBe(null);
+    expect(postSpy.mock.calls[1][2].headers.Authorization).toBeUndefined();
+    clearAccessToken();
+  });
 });
