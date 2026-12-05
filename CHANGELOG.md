@@ -18,6 +18,34 @@ together:
 
 ## [Unreleased]
 
+## [0.36.4] — 2026-12-05 (CLI 0.36.4 / API 0.26.4 / Frontend 0.26.4)
+
+### Security
+
+- **Hardened LLM prompt boundaries, authentication, MCP diagnostics, and Docker images (#591, #595).**
+  - Validated `language` against BCP-47/`auto` in the LLM prompt loader and API/MCP schemas, blocking YAML path traversal and Phase-2 system-prompt injection, and neutralized all `UNTRUSTED_*` / `<clinical_document>` boundary markers.
+  - Invalidated prior `verify` and `reset` tokens on unverified account re-claim and password reset to prevent pre-verification account takeover, moved SMTP delivery to background tasks with explicit socket timeouts, and forwarded `PHENTRIEVE_LLM_QUOTA_PEPPER` in `docker-compose.yml`.
+  - Sanitized MCP `get_diagnostics` recent error entries so client input and raw exception text cannot leak across users.
+  - Enforced pinned HuggingFace `revision`/`code_revision` and `trust_remote_code` from `DATA_RELEASE_MODELS`, hardened `bundle_downloader` / atomic `bundle_packager` extraction, patched Alpine/Debian OpenSSL and BusyBox CVEs in Dockerfiles, enabled `read_only: true` + `user: "10001:10001"` + `cap_drop: ALL` in `docker-compose.yml`, made `docker-entrypoint.sh` sync atomic and WAL-safe, and ensured `docker-publish.yml` scans with Trivy before pushing `:latest`.
+  - Fixed client-side PII detection for French NIR, Dutch BSN, and Spanish DNI/NIE, stripped raw clinical text and nested span/modifier excerpts from browser `localStorage` while preserving curation `seeded` state across reload, and cleared clinical stores and `AuthDialog` passwords on sign-out.
+
+### Fixed
+
+- **Clinical assertion accuracy, retrieval thresholds, DAG similarity, MCP budgets, and frontend polarity (#591).**
+  - Fixed `KeywordAssertionDetector` scanning only the first substring hit (missing `"no"`, `"normal"`, `"but"` after earlier substrings) and added word boundaries to German `-k+ein-` quick-checks (`Gelenkeinschränkung`, `Schluckeinschränkung`, etc.).
+  - Fixed `ResultsDisplay` so negated single-query HPO results (`"no seizures"`) keep `assertion_status: "negated"` when added to the phenotype collection, and excluded `family_history` findings from proband Phenopacket v2 `phenotypicFeatures`.
+  - Propagated caller `similarity_threshold` into multi-vector retrieval, fixed `adaptive_rechunker` `"no_matches"` / depth>=2 handling, fixed `connect_to_chroma` `_multi` fallback, and fixed `find_span_in_text` whitespace fallback + hyphen-rejoined LLM attribution offsets.
+  - Offloaded blocking `bcrypt`, SQLite, HPO graph, and `TextProcessingPipeline` calls off uvicorn's async event loop; fixed thread-safety races in `FinalChunkCleaner`, `resource_loader`, `HPODatabase`, `DenseRetriever._subtree_cache`, and `ontology_credit`; fixed Gemini `count_tokens()` infinite timeout, safety-block / OpenAI refusal retry storms, and local-dev `api/mcp` shadowing of PyPI `mcp`.
+  - Fixed MCP `extract_hpo_terms[_llm]` compact token budgeting wiping `aggregated_hpo_terms`, fixed negative HPO DAG path lengths and self-comparison LCA on diamond DAGs, deduplicated IR metrics, and fixed CLI nested `--profile` and `text interactive` defaults.
+  - Fixed `VerifyEmailView` false error after session revocation, proactive JWT refresh + quota mount-order race, and Vite 8 production `dropConsole`/`dropDebugger` minification (`22 -> 0` console calls, no `/stats.html` in prod images).
+
+### Performance & CI/CD
+
+- **Major runtime, build, and CI speedups (#591, #595).**
+  - Batched LLM Phase-2A multi-vector retrieval via `query_batch_multi_vector()` and added `ToolExecutor._get_retriever()` fast path, cached `CombinedAssertionDetector` / ConText rules, excluded unused spaCy `ner`, passed cached retrievers to MCP extraction, and cached direct-parent DAG maps.
+  - Removed unused `seaborn` (lazy-loaded `benchmark` CLI, ~600 ms faster CLI startup) and pruned unused frontend components and dependencies.
+  - Cut local `make test` ~3.1× (`79.8s -> 25.6s`) via unit API lifespan model-preload stubbing, fixed global Ruff `fix = true` CI bypass and Bandit `|| true`, fixed `setup-uv` cache collisions, parallelized CI lint/tests + Python 3.12 `COVERAGE_CORE=sysmon`, split `api/Dockerfile` `data-bundle` stages, and added a live `--read-only` non-root API container boot smoke test to CI.
+
 ## [0.36.3] — 2026-12-01 (CLI 0.36.3 / API 0.26.3 / Frontend 0.26.3)
 
 ### Fixed
