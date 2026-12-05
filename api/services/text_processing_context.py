@@ -175,7 +175,8 @@ async def prepare_standard_text_processing_context(
         _sanitize(actual_language),
     )
 
-    text_pipeline = TextProcessingPipeline(
+    text_pipeline = await run_in_threadpool(
+        TextProcessingPipeline,
         language=actual_language,
         chunking_pipeline_config=chunking_pipeline_cfg,
         assertion_config=assertion_cfg,

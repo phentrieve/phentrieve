@@ -38,6 +38,7 @@ class QueryRequest(BaseModel):
     )
     language: str | None = Field(
         None,
+        pattern=r"^(?:auto|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?)$",
         description="ISO 639-1 language code (e.g., 'en', 'de'). If None, language will be auto-detected.",
     )
     num_results: int = Field(
@@ -73,6 +74,7 @@ class QueryRequest(BaseModel):
     )
     custom_formula: str | None = Field(
         None,
+        max_length=256,
         description="Custom aggregation formula for 'custom' strategy. Example: '0.5 * max(label, max(synonyms)) + 0.5 * definition'",
     )
 
@@ -82,6 +84,7 @@ class QueryRequest(BaseModel):
     )
     query_assertion_language: str | None = Field(
         None,
+        pattern=r"^(?:auto|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?)$",
         description="Language for assertion detection (e.g., 'en', 'de'). If None, uses the query language.",
     )
     query_assertion_preference: AssertionPreference = Field(
@@ -101,6 +104,10 @@ class QueryRequest(BaseModel):
                 f"Requested: {self.num_results}. "
                 f"Reduce num_results or disable include_details."
             )
+        if self.custom_formula is not None:
+            from phentrieve.retrieval.aggregation import validate_custom_formula
+
+            validate_custom_formula(self.custom_formula)
         return self
 
 

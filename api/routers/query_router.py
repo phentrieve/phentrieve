@@ -12,6 +12,7 @@ from api.research_use import (
     research_ack_openapi_parameter,
 )
 from api.schemas.query_schemas import QueryRequest, QueryResponse
+from api.services.text_processing_execution import inference_slots
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
     DEFAULT_ASSERTION_PREFERENCE,
@@ -214,28 +215,29 @@ async def run_hpo_query(
         )
 
     # Call the core HPO retrieval logic
-    # Blocking model inference: keep it off the event loop.
-    query_results_dict = await run_in_threadpool(
-        execute_hpo_retrieval_for_api,
-        text=request.text,
-        # Raw request language: None lets assertion detection try all languages,
-        # since detection on short queries is unreliable.
-        language=request.language,
-        retriever=retriever,
-        num_results=request.num_results,
-        similarity_threshold=request.similarity_threshold,
-        include_details=request.include_details,
-        detect_query_assertion=request.detect_query_assertion,
-        query_assertion_language=request.query_assertion_language,
-        query_assertion_preference=request.query_assertion_preference,
-        debug=False,
-        # Multi-vector parameters (Issue #136)
-        multi_vector=request.multi_vector,
-        aggregation_strategy=request.aggregation_strategy
-        or DEFAULT_AGGREGATION_STRATEGY,
-        component_weights=request.component_weights,
-        custom_formula=request.custom_formula,
-    )
+    # Blocking model inference: keep it off the event loop and bounded by inference_slots.
+    async with inference_slots:
+        query_results_dict = await run_in_threadpool(
+            execute_hpo_retrieval_for_api,
+            text=request.text,
+            # Raw request language: None lets assertion detection try all languages,
+            # since detection on short queries is unreliable.
+            language=request.language,
+            retriever=retriever,
+            num_results=request.num_results,
+            similarity_threshold=request.similarity_threshold,
+            include_details=request.include_details,
+            detect_query_assertion=request.detect_query_assertion,
+            query_assertion_language=request.query_assertion_language,
+            query_assertion_preference=request.query_assertion_preference,
+            debug=False,
+            # Multi-vector parameters (Issue #136)
+            multi_vector=request.multi_vector,
+            aggregation_strategy=request.aggregation_strategy
+            or DEFAULT_AGGREGATION_STRATEGY,
+            component_weights=request.component_weights,
+            custom_formula=request.custom_formula,
+        )
 
     # Convert results to QueryResponse schema
     return QueryResponse(

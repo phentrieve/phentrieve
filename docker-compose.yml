@@ -64,11 +64,8 @@ services:
       cache_from:
         - ghcr.io/phentrieve/phentrieve/api:latest
 
-    # NOTE: Container starts as root to fix volume permissions, then drops to
-    # non-root user (phentrieve:10001) via entrypoint script. This follows Docker
-    # best practices for handling volume permissions with bind mounts.
-    # See: https://www.docker.com/blog/understanding-the-docker-user-instruction/
-    # user: "10001:10001"  # Handled by entrypoint script
+    # Container runs directly as non-root user (phentrieve:10001) set via USER in Dockerfile.
+    user: "10001:10001"
 
     # SECURITY: Resource limits to prevent resource exhaustion attacks
     deploy:
@@ -83,22 +80,13 @@ services:
     # SECURITY: Security options
     security_opt:
       - no-new-privileges:true  # Prevent privilege escalation
-      - seccomp:unconfined      # May need adjustment for ChromaDB operations
 
-    # SECURITY: Drop all capabilities, then add back only what's needed
+    # SECURITY: Drop all Linux capabilities (non-root container needs none)
     cap_drop:
       - ALL
-    # Add back CAP_CHOWN and CAP_FOWNER for entrypoint to fix volume permissions
-    # These are dropped immediately after permission fixes via su-exec
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - SETUID
-      - SETGID
 
-    # NOTE: read_only is disabled to allow entrypoint permission fixes
-    # The application still runs as non-root after entrypoint completes
-    # read_only: true
+    # Read-only root filesystem; writable paths use tmpfs or explicit mounts below
+    read_only: true
 
     # Writable tmpfs mounts for directories that need write access
     # Size limits prevent disk exhaustion attacks
@@ -163,6 +151,7 @@ services:
       - PHENTRIEVE_LLM_QUOTA_DB_PATH=${PHENTRIEVE_LLM_QUOTA_DB_PATH:-/phentrieve_data_mount/app/llm_quota.db}
       - PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT=${PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT:-20}
       - PHENTRIEVE_LLM_QUOTA_ENFORCE=${PHENTRIEVE_LLM_QUOTA_ENFORCE:-}
+      - PHENTRIEVE_LLM_QUOTA_PEPPER=${PHENTRIEVE_LLM_QUOTA_PEPPER:-}
       # Accounts / authentication (off by default). With PHENTRIEVE_ENV=production
       # and auth enabled, the API refuses to start unless PHENTRIEVE_AUTH_JWT_SECRET
       # is >= 32 chars and PHENTRIEVE_EMAIL_BACKEND=smtp.

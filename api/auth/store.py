@@ -12,10 +12,14 @@ lexicographically for expiry checks.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+_INITIALIZED_DB_PATHS: set[Path] = set()
+_INIT_LOCK = threading.Lock()
 
 CREATE_USERS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -93,25 +97,41 @@ class UserStore:
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
-        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("PRAGMA busy_timeout = 5000")
         connection.row_factory = sqlite3.Row
         return connection
 
     def _ensure_schema(self) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(CREATE_USERS_TABLE_SQL)
-            connection.execute(CREATE_AUTH_TOKENS_TABLE_SQL)
-            connection.execute(CREATE_REFRESH_SESSIONS_TABLE_SQL)
-            columns = {
-                row["name"] for row in connection.execute("PRAGMA table_info(users)")
-            }
-            if "password_changed_at" not in columns:  # pre-existing DBs
+        resolved = self.db_path.resolve()
+        if resolved in _INITIALIZED_DB_PATHS and self.db_path.exists():
+            return
+        with _INIT_LOCK:
+            if resolved in _INITIALIZED_DB_PATHS and self.db_path.exists():
+                return
+            with closing(self._connect()) as connection:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute(CREATE_USERS_TABLE_SQL)
+                connection.execute(CREATE_AUTH_TOKENS_TABLE_SQL)
+                connection.execute(CREATE_REFRESH_SESSIONS_TABLE_SQL)
                 connection.execute(
-                    "ALTER TABLE users ADD COLUMN password_changed_at TEXT"
+                    "CREATE INDEX IF NOT EXISTS idx_refresh_sessions_user_id "
+                    "ON refresh_sessions(user_id)"
                 )
-            connection.commit()
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_id "
+                    "ON auth_tokens(user_id)"
+                )
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(users)")
+                }
+                if "password_changed_at" not in columns:  # pre-existing DBs
+                    connection.execute(
+                        "ALTER TABLE users ADD COLUMN password_changed_at TEXT"
+                    )
+                connection.commit()
+            _INITIALIZED_DB_PATHS.add(resolved)
 
     # ------------------------------------------------------------------ users
     @staticmethod
@@ -252,7 +272,12 @@ class UserStore:
         user_id: int,
         expires_at: datetime,
     ) -> None:
+        now = _now_iso()
         with closing(self._connect()) as connection:
+            connection.execute(
+                "DELETE FROM auth_tokens WHERE expires_at <= ?",
+                (now,),
+            )
             connection.execute(
                 """
                 INSERT OR REPLACE INTO auth_tokens (
@@ -264,9 +289,35 @@ class UserStore:
                     purpose,
                     user_id,
                     expires_at.isoformat(),
-                    _now_iso(),
+                    now,
                 ),
             )
+            connection.commit()
+
+    def revoke_tokens_for_user(
+        self, user_id: int, *, purpose: str | None = None
+    ) -> None:
+        """Invalidate all unconsumed auth tokens belonging to ``user_id``."""
+        now = _now_iso()
+        with closing(self._connect()) as connection:
+            if purpose is None:
+                connection.execute(
+                    """
+                    UPDATE auth_tokens
+                    SET consumed_at = ?
+                    WHERE user_id = ? AND consumed_at IS NULL
+                    """,
+                    (now, user_id),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE auth_tokens
+                    SET consumed_at = ?
+                    WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
+                    """,
+                    (now, user_id, purpose),
+                )
             connection.commit()
 
     def consume_token(self, token_hash: str, *, purpose: str) -> int | None:
@@ -309,14 +360,19 @@ class UserStore:
     def create_refresh_session(
         self, token_hash: str, *, user_id: int, expires_at: datetime
     ) -> None:
+        now = _now_iso()
         with closing(self._connect()) as connection:
+            connection.execute(
+                "DELETE FROM refresh_sessions WHERE expires_at <= ?",
+                (now,),
+            )
             connection.execute(
                 """
                 INSERT OR REPLACE INTO refresh_sessions (
                     token_hash, user_id, expires_at, revoked_at, created_at
                 ) VALUES (?, ?, ?, NULL, ?)
                 """,
-                (token_hash, user_id, expires_at.isoformat(), _now_iso()),
+                (token_hash, user_id, expires_at.isoformat(), now),
             )
             connection.commit()
 

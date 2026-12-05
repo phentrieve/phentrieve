@@ -35,6 +35,7 @@ LOADED_RETRIEVERS: dict[str, DenseRetriever] = {}
 ModelLoadStatus = Literal["not_loaded", "loading", "loaded", "failed"]
 MODEL_LOADING_STATUS: dict[str, ModelLoadStatus] = {}
 MODEL_LOAD_LOCKS: dict[str, asyncio.Lock] = {}
+RETRIEVER_LOAD_LOCKS: dict[str, asyncio.Lock] = {}
 # Monotonic time of the last failed load per model. A failure blocks new load
 # attempts only for MODEL_LOAD_RETRY_COOLDOWN_SECONDS, so one transient error
 # (e.g. a download hiccup) does not disable the model until restart.
@@ -58,8 +59,26 @@ def _get_lock_for_model(model_name: str) -> asyncio.Lock:
         return new_lock
 
 
+def _get_lock_for_retriever(cache_key: str) -> asyncio.Lock:
+    """Get or create a lock for a given retriever cache key."""
+    existing = RETRIEVER_LOAD_LOCKS.get(cache_key)
+    if existing is not None:
+        return existing
+    with _cache_lock:
+        existing = RETRIEVER_LOAD_LOCKS.get(cache_key)
+        if existing is not None:
+            return existing
+        new_lock = asyncio.Lock()
+        RETRIEVER_LOAD_LOCKS[cache_key] = new_lock
+        return new_lock
+
+
 async def _load_model_in_background(
-    model_name: str, trust_remote_code: bool, device: str | None
+    model_name: str,
+    trust_remote_code: bool,
+    device: str | None,
+    revision: str | None = None,
+    code_revision: str | None = None,
 ):
     """Load the specified SBERT model in background using run_in_threadpool.
 
@@ -77,6 +96,8 @@ async def _load_model_in_background(
             model_name=model_name,
             trust_remote_code=trust_remote_code,
             device=actual_device,
+            revision=revision,
+            code_revision=code_revision,
         )
         with _cache_lock:
             LOADED_SBERT_MODELS[model_name] = model_instance
@@ -207,9 +228,24 @@ async def get_sbert_model_dependency(
         with _cache_lock:
             MODEL_LOADING_STATUS[model_name] = "loading"
 
+        # Resolve pinned HF revisions from release policy when model is allowlisted.
+        try:
+            resolved_policy = resolve_retrieval_model_policy(model_name)
+            model_revision = resolved_policy.revision
+            model_code_revision = resolved_policy.code_revision
+        except ValueError:
+            model_revision = None
+            model_code_revision = None
+
         # Create task and store it for awaiting
         task = asyncio.create_task(
-            _load_model_in_background(model_name, trust_remote_code, device)
+            _load_model_in_background(
+                model_name,
+                trust_remote_code,
+                device,
+                revision=model_revision,
+                code_revision=model_code_revision,
+            )
         )
         MODEL_LOADING_TASKS[model_name] = task
 
@@ -270,50 +306,59 @@ async def get_dense_retriever_dependency(
         )
         return cached_retriever
 
-    logger.info(
-        "API: Initializing DenseRetriever for model: %s (multi_vector=%s)",
-        _sanitize(sbert_model_name_for_retriever),
-        multi_vector,
-    )
-    sbert_instance = await get_sbert_model_dependency(
-        model_name_requested=sbert_model_name_for_retriever,
-        trust_remote_code=model_policy.trust_remote_code,
-    )
+    retriever_lock = _get_lock_for_retriever(retriever_cache_key)
+    async with retriever_lock:
+        cached_retriever = LOADED_RETRIEVERS.get(retriever_cache_key)
+        if cached_retriever is not None:
+            logger.debug(
+                "API: Using cached DenseRetriever (post-lock) for %s",
+                _sanitize(sbert_model_name_for_retriever),
+            )
+            return cached_retriever
 
-    # Uses internal logic (resolve_data_path -> get_default_index_dir)
-    # to find the index based on environment variables.
-    retriever = await run_in_threadpool(
-        lambda: DenseRetriever.from_model_name(
-            model=sbert_instance,
-            model_name=sbert_model_name_for_retriever,
-            multi_vector=multi_vector,  # Pass multi_vector flag to retriever
-            # No index_dir is passed here.
-        )
-    )
-
-    if not retriever:
-        logger.error(
-            "API: Failed to init DenseRetriever for %s. "
-            "Ensure index is built and env vars are set correctly.",
+        logger.info(
+            "API: Initializing DenseRetriever for model: %s (multi_vector=%s)",
             _sanitize(sbert_model_name_for_retriever),
+            multi_vector,
         )
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Retriever for model '{sbert_model_name_for_retriever}' "
-                "is unavailable. Check environment variables and indexes."
-            ),
+        sbert_instance = await get_sbert_model_dependency(
+            model_name_requested=sbert_model_name_for_retriever,
+            trust_remote_code=model_policy.trust_remote_code,
         )
 
-    index_path = getattr(retriever, "index_base_path", "Path not set")
-    logger.info(
-        "API: DenseRetriever initialized for %s. Index: %s",
-        _sanitize(sbert_model_name_for_retriever),
-        _sanitize(index_path),
-    )
-    with _cache_lock:
-        # Keep the first instance if a concurrent request cached one meanwhile.
-        return LOADED_RETRIEVERS.setdefault(retriever_cache_key, retriever)
+        # Uses internal logic (resolve_data_path -> get_default_index_dir)
+        # to find the index based on environment variables.
+        retriever = await run_in_threadpool(
+            lambda: DenseRetriever.from_model_name(
+                model=sbert_instance,
+                model_name=sbert_model_name_for_retriever,
+                multi_vector=multi_vector,  # Pass multi_vector flag to retriever
+                # No index_dir is passed here.
+            )
+        )
+
+        if not retriever:
+            logger.error(
+                "API: Failed to init DenseRetriever for %s. "
+                "Ensure index is built and env vars are set correctly.",
+                _sanitize(sbert_model_name_for_retriever),
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Retriever for model '{sbert_model_name_for_retriever}' "
+                    "is unavailable. Check environment variables and indexes."
+                ),
+            )
+
+        index_path = getattr(retriever, "index_base_path", "Path not set")
+        logger.info(
+            "API: DenseRetriever initialized for %s. Index: %s",
+            _sanitize(sbert_model_name_for_retriever),
+            _sanitize(index_path),
+        )
+        with _cache_lock:
+            return LOADED_RETRIEVERS.setdefault(retriever_cache_key, retriever)
 
 
 def retriever_cache_key_for(model_name: str, multi_vector: bool) -> str:
@@ -343,6 +388,7 @@ async def cleanup_model_caches() -> None:
     MODEL_LOADING_STATUS.clear()
     MODEL_LOAD_FAILED_AT.clear()
     MODEL_LOAD_LOCKS.clear()
+    RETRIEVER_LOAD_LOCKS.clear()
     LOADED_SBERT_MODELS.clear()
     LOADED_RETRIEVERS.clear()
     # load_embedding_model keeps its own registry; without this the models

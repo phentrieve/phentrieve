@@ -6,6 +6,7 @@ import ipaddress
 import logging
 import secrets
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -223,6 +224,10 @@ def resolve_subject_ip(
     return subject_ip.compressed
 
 
+_INITIALIZED_QUOTA_DB_PATHS: set[Path] = set()
+_QUOTA_INIT_LOCK = threading.Lock()
+
+
 class DailyQuotaStore:
     def __init__(self, db_path: Path, daily_limit: int) -> None:
         self.db_path = Path(db_path)
@@ -232,14 +237,22 @@ class DailyQuotaStore:
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
-        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("PRAGMA busy_timeout = 5000")
         return connection
 
     def _ensure_schema(self) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(CREATE_LLM_DAILY_QUOTA_TABLE_SQL)
+        resolved = self.db_path.resolve()
+        if resolved in _INITIALIZED_QUOTA_DB_PATHS and self.db_path.exists():
+            return
+        with _QUOTA_INIT_LOCK:
+            if resolved in _INITIALIZED_QUOTA_DB_PATHS and self.db_path.exists():
+                return
+            with closing(self._connect()) as connection:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute(CREATE_LLM_DAILY_QUOTA_TABLE_SQL)
+                connection.commit()
+            _INITIALIZED_QUOTA_DB_PATHS.add(resolved)
 
     def _read_success_count(
         self,

@@ -186,18 +186,20 @@ class ExportPhenotypeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     hpo_id: str = Field(pattern=r"^HP:\d{7}$")
-    label: str = Field(min_length=1)
+    label: str = Field(min_length=1, max_length=512)
     # "uncertain" is accepted so a hedged finding can be handed over as-is; it
     # is left out of the packet instead of exporting as observed (#399).
     assertion_status: Literal["affirmed", "negated", "uncertain"] = "affirmed"
-    temporality: str | None = None
-    certainty: str | None = None
+    temporality: str | None = Field(default=None, max_length=128)
+    certainty: str | None = Field(default=None, max_length=128)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
-    evidence_text: str | None = None
-    source_mode: str | None = None
-    match_method: str | None = None
-    source_chunk_ids: list[int] = Field(default_factory=list)
-    text_attributions: list[ExportTextAttributionRequest] = Field(default_factory=list)
+    evidence_text: str | None = Field(default=None, max_length=2000)
+    source_mode: str | None = Field(default=None, max_length=128)
+    match_method: str | None = Field(default=None, max_length=128)
+    source_chunk_ids: list[int] = Field(default_factory=list, max_length=500)
+    text_attributions: list[ExportTextAttributionRequest] = Field(
+        default_factory=list, max_length=500
+    )
     modifiers: list[ExportModifierRequest] = Field(default_factory=list, max_length=64)
 
     @field_validator("label", mode="before")
@@ -213,9 +215,9 @@ class ExportPhenotypeRequest(BaseModel):
 class PhenopacketExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    case_id: str = Field(min_length=1)
-    case_label: str | None = None
-    input_text: str | None = None
+    case_id: str = Field(min_length=1, max_length=256)
+    case_label: str | None = Field(default=None, max_length=512)
+    input_text: str | None = Field(default=None, max_length=50000)
     subject: ExportSubjectRequest | None = None
     include_annotation_sidecar: bool = False
     phenotypes: list[ExportPhenotypeRequest] = Field(

@@ -248,6 +248,31 @@ def _resolve_allowed_origins() -> list[str]:
         extra_origins = [
             origin.strip() for origin in extra_origins_env.split(",") if origin.strip()
         ]
+        # In production, when explicit external origins are configured via
+        # CORS_EXTRA_ORIGINS without ALLOWED_ORIGINS, drop localhost defaults
+        # so allow_credentials=True does not trust local processes.
+        env_name = (
+            (os.getenv("PHENTRIEVE_ENV") or os.getenv("ENV") or "development")
+            .strip()
+            .lower()
+        )
+        if (
+            env_name == "production"
+            and not os.getenv("ALLOWED_ORIGINS")
+            and extra_origins
+        ):
+            base_origins = [
+                origin
+                for origin in base_origins
+                if not origin.startswith(
+                    (
+                        "http://localhost",
+                        "https://localhost",
+                        "http://127.0.0.1",
+                        "https://127.0.0.1",
+                    )
+                )
+            ]
         # Use set to deduplicate while preserving order
         seen = set(base_origins)
         for origin in extra_origins:

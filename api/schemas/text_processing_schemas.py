@@ -52,6 +52,7 @@ class TextProcessingRequest(BaseModel):
     )
     language: str | None = Field(
         default=DEFAULT_LANGUAGE,
+        pattern=r"^(?:auto|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?)$",
         description="ISO 639-1 language code of the text (e.g., 'en', 'de'). If None, language detection might be attempted.",
     )
 
@@ -110,6 +111,7 @@ class TextProcessingRequest(BaseModel):
     num_results_per_chunk: int | None = Field(
         default=DEFAULT_NUM_RESULTS,
         ge=1,
+        le=50,
         description="Max HPO terms to consider from each chunk.",
     )
     # Assertion Detection

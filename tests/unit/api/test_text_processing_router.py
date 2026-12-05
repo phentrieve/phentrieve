@@ -932,6 +932,8 @@ class TestTextProcessingModelValidation:
                     mock_pipeline_cls.return_value = mock_pipeline
 
                     async def fake_run_in_threadpool(func, *args, **kwargs):
+                        if func is mock_pipeline_cls:
+                            return func(*args, **kwargs)
                         raise AssertionError(f"Unexpected callable: {func!r}")
 
                     with patch(
@@ -942,7 +944,7 @@ class TestTextProcessingModelValidation:
 
         mock_get_model.assert_called_once_with(
             model_name_requested=DEFAULT_MODEL,
-            trust_remote_code=True,
+            trust_remote_code=False,
         )
 
     @pytest.mark.asyncio
@@ -975,6 +977,8 @@ class TestTextProcessingModelValidation:
                     mock_pipeline_cls.return_value = mock_pipeline
 
                     async def fake_run_in_threadpool(func, *args, **kwargs):
+                        if func is mock_pipeline_cls:
+                            return func(*args, **kwargs)
                         raise AssertionError(f"Unexpected callable: {func!r}")
 
                     with patch(
@@ -1021,6 +1025,8 @@ class TestTextProcessingModelValidation:
                     mock_pipeline_cls.return_value = mock_pipeline
 
                     async def fake_run_in_threadpool(func, *args, **kwargs):
+                        if func is mock_pipeline_cls:
+                            return func(*args, **kwargs)
                         raise AssertionError(f"Unexpected callable: {func!r}")
 
                     with patch(
