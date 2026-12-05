@@ -48,6 +48,8 @@ class ArgValidationMiddleware(Middleware):
             if fctx is None:
                 raise RuntimeError("no fastmcp context")
             tool = await fctx.fastmcp.get_tool(name)
+            if tool is None:
+                raise KeyError(f"Unknown MCP tool: {name}")
             self._schema_cache[name] = dict(getattr(tool, "parameters", None) or {})
         return self._schema_cache[name]
 

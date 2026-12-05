@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
@@ -88,6 +89,25 @@ def validate_hpo_graph_available() -> None:
         )
 
 
+_PARENTS_CACHE_LOCK = threading.Lock()
+_PARENTS_CACHE_SOURCE: dict[str, set[str]] | None = None
+_SHARED_PARENTS_CACHE: dict[str, set[str]] = {}
+_SHARED_PARENTS_SNAPSHOT: dict[str, frozenset[str]] = {}
+
+
+def get_shared_parents_cache(
+    ancestors: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """Return a shared direct-parents cache bound to the given ancestors dict."""
+    global _PARENTS_CACHE_SOURCE, _SHARED_PARENTS_CACHE, _SHARED_PARENTS_SNAPSHOT
+    with _PARENTS_CACHE_LOCK:
+        if _PARENTS_CACHE_SOURCE is not ancestors:
+            _PARENTS_CACHE_SOURCE = ancestors
+            _SHARED_PARENTS_CACHE = {}
+            _SHARED_PARENTS_SNAPSHOT = {}
+        return _SHARED_PARENTS_CACHE
+
+
 def calculate_pair_credit(
     predicted_id: str,
     gold_id: str,
@@ -98,7 +118,7 @@ def calculate_pair_credit(
     if predicted_id == gold_id:
         return PairCredit(predicted_id, gold_id, 1.0, MatchKind.EXACT, 1.0, 0)
 
-    parents_cache: dict[str, set[str]] = {}
+    parents_cache = get_shared_parents_cache(ancestors)
     distance = _ontology_distance(
         predicted_id, gold_id, ancestors, depths, parents_cache
     )
@@ -210,27 +230,38 @@ def _parents_of(
     ancestors: dict[str, set[str]],
     parents_cache: dict[str, set[str]] | None = None,
 ) -> set[str]:
-    if parents_cache is not None and term_id in parents_cache:
-        return parents_cache[term_id]
-
     proper_ancestors = ancestors.get(term_id, set()) - {term_id}
+    if parents_cache is not None:
+        with _PARENTS_CACHE_LOCK:
+            if parents_cache is _SHARED_PARENTS_CACHE:
+                if (
+                    term_id in parents_cache
+                    and _SHARED_PARENTS_SNAPSHOT.get(term_id) == proper_ancestors
+                ):
+                    return parents_cache[term_id]
+            elif term_id in parents_cache:
+                return parents_cache[term_id]
+
     if not proper_ancestors:
         parents: set[str] = set()
-        if parents_cache is not None:
-            parents_cache[term_id] = parents
-        return parents
+    else:
+        parents = {
+            ancestor
+            for ancestor in proper_ancestors
+            if not any(
+                ancestor in ancestors.get(other_ancestor, set())
+                for other_ancestor in proper_ancestors
+                if other_ancestor != ancestor
+            )
+        }
 
-    parents = {
-        ancestor
-        for ancestor in proper_ancestors
-        if not any(
-            ancestor in ancestors.get(other_ancestor, set())
-            for other_ancestor in proper_ancestors
-            if other_ancestor != ancestor
-        )
-    }
     if parents_cache is not None:
-        parents_cache[term_id] = parents
+        with _PARENTS_CACHE_LOCK:
+            if parents_cache is _SHARED_PARENTS_CACHE:
+                _SHARED_PARENTS_SNAPSHOT[term_id] = frozenset(proper_ancestors)
+                parents_cache[term_id] = parents
+            else:
+                parents_cache[term_id] = parents
     return parents
 
 

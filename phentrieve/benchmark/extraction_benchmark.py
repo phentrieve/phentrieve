@@ -128,7 +128,7 @@ class HPOExtractor:
             chunking_pipeline_config=get_sliding_window_punct_conj_cleaned_config(),
             assertion_config={
                 "disable": not self.config.include_assertions,
-                "strategy_preference": "dependency",
+                "preference": "dependency",
             },
             sbert_model_for_semantic_chunking=self._sbert_model,
         )
@@ -919,10 +919,16 @@ class ExtractionBenchmark:
                 for term in details.get("aggregated_results", [])
             }
             pipeline_predicted_ids = set(aggregated)
+            strict_assertions = (
+                config.scoring_mode == "strict" and config.include_assertions
+            )
             for hpo_id in sorted(
                 gold_ids | predicted_ids | pipeline_predicted_ids | set(raw_by_id)
             ):
-                if hpo_id in gold_ids and hpo_id in predicted_ids:
+                assertion_matches = (not strict_assertions) or gold.get(
+                    hpo_id
+                ) == predicted.get(hpo_id)
+                if hpo_id in gold_ids and hpo_id in predicted_ids and assertion_matches:
                     outcome = "tp"
                 elif hpo_id in predicted_ids:
                     outcome = "fp"
@@ -986,9 +992,16 @@ class ExtractionBenchmark:
                     }
                 )
 
-            tp = len(predicted_ids & gold_ids)
-            fp = len(predicted_ids - gold_ids)
-            fn = len(gold_ids - predicted_ids)
+            if strict_assertions:
+                predicted_pairs = set(predicted.items())
+                gold_pairs = set(gold.items())
+                tp = len(predicted_pairs & gold_pairs)
+                fp = len(predicted_pairs - gold_pairs)
+                fn = len(gold_pairs - predicted_pairs)
+            else:
+                tp = len(predicted_ids & gold_ids)
+                fp = len(predicted_ids - gold_ids)
+                fn = len(gold_ids - predicted_ids)
             cases.append(
                 {
                     "doc_id": result.doc_id,

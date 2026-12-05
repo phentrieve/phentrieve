@@ -127,7 +127,7 @@ def compute_term_similarity(
     lca_depth: int | None = None
     if with_lca:
         found_id, found_depth = find_lowest_common_ancestor(
-            t1, t2, ancestors_dict=ancestors
+            t1, t2, ancestors_dict=ancestors, depths_dict=depths
         )
         if found_id is not None and found_depth != -1:
             lca_id, lca_depth = found_id, int(found_depth)

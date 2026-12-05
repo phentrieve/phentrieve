@@ -64,7 +64,8 @@ TextArg = Annotated[
 LanguageArg = Annotated[
     str | None,
     Field(
-        description="ISO 639-1 language code (en, de, es, fr, nl). Null = autodetect."
+        pattern=r"^(?:auto|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?)$",
+        description="ISO 639-1 language code (en, de, es, fr, nl). Null = autodetect.",
     ),
 ]
 

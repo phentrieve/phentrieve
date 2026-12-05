@@ -21,6 +21,7 @@ from phentrieve.benchmark.data_loader import (
     parse_gold_terms,
 )
 from phentrieve.benchmark.run_identity import RetrievalAssetIdentity
+from phentrieve.config import DEFAULT_MODEL
 from phentrieve.evaluation.extraction_metrics import (
     CorpusExtractionMetrics,
     ExtractionResult,
@@ -510,12 +511,17 @@ def run_llm_benchmark(
             try:
                 if llm_internal_mode == "whole_document_grounded":
                     try:
+                        grounded_retrieval_model = (
+                            _retrieval_asset_identity.embedding_model
+                            if _retrieval_asset_identity is not None
+                            else DEFAULT_MODEL
+                        )
                         grounded_chunks = _build_grounded_chunks(
                             text=document["text"],
                             language=language,
                             chunking_pipeline_config=None,
                             assertion_config={"disable": True},
-                            retrieval_model_name="FremyCompany/BioLORD-2023-M",
+                            retrieval_model_name=grounded_retrieval_model,
                         )
                         token_count_fn = getattr(provider, "count_tokens", None)
                         if callable(token_count_fn):
@@ -1041,13 +1047,20 @@ def _build_terms_and_cases(
         for hpo_id in sorted(gold_ids | predicted_ids):
             is_gold = hpo_id in gold_ids
             is_predicted = hpo_id in predicted_ids
-            if is_gold and is_predicted:
+            predicted_term = predicted_by_id.get(hpo_id, {})
+            gold_assertion = gold_assertions.get(hpo_id)
+            predicted_assertion = predicted_term.get("assertion")
+            assertion_matches = (
+                gold_assertion is None
+                or predicted_assertion is None
+                or str(gold_assertion).lower() == str(predicted_assertion).lower()
+            )
+            if is_gold and is_predicted and assertion_matches:
                 outcome = "tp"
             elif is_predicted:
                 outcome = "fp"
             else:
                 outcome = "fn"
-            predicted_term = predicted_by_id.get(hpo_id, {})
             terms.append(
                 {
                     "doc_id": doc_id,
@@ -1055,8 +1068,8 @@ def _build_terms_and_cases(
                     "label": gold_labels.get(hpo_id) or predicted_term.get("label", ""),
                     "is_gold": is_gold,
                     "is_predicted": is_predicted,
-                    "gold_assertion": gold_assertions.get(hpo_id),
-                    "predicted_assertion": predicted_term.get("assertion"),
+                    "gold_assertion": gold_assertion,
+                    "predicted_assertion": predicted_assertion,
                     "outcome": outcome,
                     "evidence": predicted_term.get("evidence"),
                     "category": predicted_term.get("category"),

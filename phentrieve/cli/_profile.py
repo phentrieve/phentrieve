@@ -27,6 +27,34 @@ from phentrieve.profiles import (
 
 logger = logging.getLogger(__name__)
 
+# Map Profile field names to CLI parameter names when they differ.
+_PROFILE_FIELD_PARAM_ALIASES: dict[str, str] = {
+    "chunking_strategy": "strategy",
+}
+
+
+def _find_parent_applied_profile(ctx: click.Context) -> str | None:
+    """Walk ancestor Click contexts to find an explicit --profile set higher up."""
+    parent = ctx.parent
+    while parent is not None:
+        parent_obj = parent.obj if isinstance(parent.obj, dict) else None
+        if parent_obj is not None:
+            applied = parent_obj.get("_profile_applied")
+            if applied not in (None, ""):
+                return str(applied)
+        parent = parent.parent
+    return None
+
+
+def _is_default_source(ctx: click.Context, param: click.Parameter) -> bool:
+    try:
+        from click.core import ParameterSource
+
+        source = ctx.get_parameter_source(param.name) if param.name else None
+        return source is not None and source == ParameterSource.DEFAULT
+    except Exception:  # noqa: BLE001 - defensive: older click variants
+        return False
+
 
 # Map from Profile field name to (yaml_path, fallback_constant_name).
 # Used to walk the layered precedence stack: profile -> YAML -> constant.
@@ -194,40 +222,26 @@ def apply_profile_callback(
     if "resolved_sources" not in ctx.obj:
         ctx.obj["resolved_sources"] = {}
 
-    # Idempotence guard: bail if already populated for this exact value.
-    if ctx.obj.get("_profile_applied") == value:
-        return value
-
-    # Placement precedence: when the root callback has already applied an
-    # explicit --profile (root --profile X), and this subcommand-level
-    # callback is firing with the option's built-in default (i.e. no
-    # subcommand-level --profile and no PHENTRIEVA_PROFILE env), do not
-    # overwrite the root's resolved defaults. The subcommand value only
-    # wins when the user (or env) supplied it explicitly.
-    parent_obj = ctx.parent.obj if ctx.parent is not None else None
-    parent_applied = (
-        parent_obj.get("_profile_applied") if isinstance(parent_obj, dict) else None
-    )
-    if parent_applied not in (None, ""):
-        try:
-            from click.core import ParameterSource
-
-            source = ctx.get_parameter_source(param.name) if param.name else None
-        except Exception:  # noqa: BLE001 - defensive: older click variants
-            source = None
-        if source is not None and source == ParameterSource.DEFAULT:
-            # Inherit the parent's resolved sources/defaults; bail.
-            ctx.obj["_profile_applied"] = parent_applied
-            return value
-
-    ctx.obj["_profile_applied"] = value
-
-    # Reconstruct command path. For the root-callback case where the
-    # subcommand context hasn't been entered yet, ctx.invoked_subcommand
-    # gives the next leg.
     command_path = _command_path_from_ctx(ctx)
     if not command_path and ctx.invoked_subcommand:
         command_path = (ctx.invoked_subcommand,)
+
+    # Placement precedence: when an ancestor (root --profile X) already applied
+    # an explicit profile, and this subcommand callback is firing with its
+    # built-in default, inherit and re-apply that profile for this leaf
+    # command's own default_map (nested subcommands like `text process` do not
+    # receive flat root default_map entries).
+    parent_applied = _find_parent_applied_profile(ctx)
+    if parent_applied not in (None, "") and _is_default_source(ctx, param):
+        value = parent_applied
+
+    # Idempotence guard per command path: bail if already populated for this
+    # exact (command_path, value) pair.
+    if ctx.obj.get("_profile_applied_path") == (command_path, value):
+        return value
+
+    ctx.obj["_profile_applied"] = value
+    ctx.obj["_profile_applied_path"] = (command_path, value)
 
     raw_accepted_keys = _accepted_option_keys(ctx)
 
@@ -240,6 +254,11 @@ def apply_profile_callback(
     is_root = ctx.parent is None
     accepted_keys = set() if is_root else raw_accepted_keys
 
+    effective_accepted_keys = set(accepted_keys)
+    for field_name, alias_name in _PROFILE_FIELD_PARAM_ALIASES.items():
+        if alias_name in effective_accepted_keys:
+            effective_accepted_keys.add(field_name)
+
     profiles = merged_profiles()
     # At the root callback Click has not yet selected the subcommand, so the
     # command-binding check in resolve_profile_for_command would always reject
@@ -249,9 +268,9 @@ def apply_profile_callback(
     profile, profile_kwargs = resolve_profile_for_command(
         value if value not in (None, "") else None,
         command_path,
-        accepted_keys,
+        effective_accepted_keys,
         all_profiles=profiles,
-        skip_binding_check=is_root and not command_path,
+        skip_binding_check=is_root,
     )
 
     # Lazy import - phentrieve.config has its own initialization side effects
@@ -265,8 +284,13 @@ def apply_profile_callback(
     for field_name in Profile.model_fields:
         if field_name in {"description", "command", "adaptive_rechunking"}:
             continue
+        target_param = field_name
         if accepted_keys and field_name not in accepted_keys:
-            continue
+            alias = _PROFILE_FIELD_PARAM_ALIASES.get(field_name)
+            if alias and alias in accepted_keys:
+                target_param = alias
+            else:
+                continue
         resolved = _resolve_option_value(
             field_name, profile_kwargs, yaml_data, command_path=command_path
         )
@@ -275,8 +299,12 @@ def apply_profile_callback(
         resolved_value, label = resolved
         if label == "<profile-set>":
             label = profile_label
-        new_defaults[field_name] = resolved_value
-        ctx.obj["resolved_sources"][field_name] = label
+        new_defaults[target_param] = resolved_value
+        ctx.obj["resolved_sources"][target_param] = label
+        if is_root and field_name in _PROFILE_FIELD_PARAM_ALIASES:
+            alias = _PROFILE_FIELD_PARAM_ALIASES[field_name]
+            new_defaults.setdefault(alias, resolved_value)
+            ctx.obj["resolved_sources"].setdefault(alias, label)
 
     if ctx.default_map is None:
         ctx.default_map = {}

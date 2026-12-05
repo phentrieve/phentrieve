@@ -14,7 +14,7 @@ from api.mcp.resources import recommended_citation
 from api.mcp.schemas import PHENOPACKET_SCHEMA
 from api.mcp.service_adapters import export_phenopacket_service
 from api.mcp.shaping import apply_response_mode, resolve_mode
-from api.mcp.tools._common import ResponseMode
+from api.mcp.tools._common import MAX_TEXT_CHARS, ResponseMode
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -23,6 +23,7 @@ _Phenotypes = Annotated[
     list[dict[str, Any]],
     Field(
         min_length=1,
+        max_length=500,
         examples=[
             [{"hpo_id": "HP:0001250", "label": "Seizure", "assertion": "affirmed"}]
         ],
@@ -62,15 +63,24 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
     async def export_phenopacket(
         case_id: Annotated[
             str,
-            Field(min_length=1, description="Case identifier.", examples=["case-001"]),
+            Field(
+                min_length=1,
+                max_length=256,
+                description="Case identifier.",
+                examples=["case-001"],
+            ),
         ],
         phenotypes: _Phenotypes,
         case_label: Annotated[
-            str | None, Field(description="Optional human-readable case label.")
+            str | None,
+            Field(max_length=512, description="Optional human-readable case label."),
         ] = None,
         input_text: Annotated[
             str | None,
-            Field(description="Optional source text the annotations came from."),
+            Field(
+                max_length=MAX_TEXT_CHARS,
+                description="Optional source text the annotations came from.",
+            ),
         ] = None,
         subject: _Subject = None,
         include_annotation_sidecar: Annotated[

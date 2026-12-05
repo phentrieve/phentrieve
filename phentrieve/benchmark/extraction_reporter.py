@@ -1,12 +1,8 @@
-import seaborn as sns
-
-
 class ExtractionReporter:
     """Generate reports and visualizations for extraction benchmarks."""
 
     def __init__(self, output_format: str = "markdown"):
         self.output_format = output_format
-        sns.set_theme(style="whitegrid")
 
     def generate_report(self, results: list[dict]) -> str:
         """Generate comprehensive benchmark report."""

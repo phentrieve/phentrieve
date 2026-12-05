@@ -46,7 +46,10 @@ from phentrieve.evaluation.term_similarity import (
 from phentrieve.llm.security_policy import resolve_public_llm_target
 from phentrieve.retrieval.api_helpers import execute_hpo_retrieval_for_api
 from phentrieve.text_processing.config_resolver import resolve_chunking_config
-from phentrieve.text_processing.full_text_service import run_full_text_service
+from phentrieve.text_processing.full_text_service import (
+    LLMCancelToken,
+    run_full_text_service,
+)
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from phentrieve.utils import detect_language, normalize_id
 
@@ -112,6 +115,25 @@ async def search_hpo_terms_service(
     return {"results": results}
 
 
+def _cached_default_retriever() -> Any | None:
+    """Return the process-wide cached default retriever if already loaded."""
+    from api.dependencies import LOADED_RETRIEVERS, retriever_cache_key_for
+
+    cache_key = retriever_cache_key_for(DEFAULT_MODEL, DEFAULT_MULTI_VECTOR)
+    return LOADED_RETRIEVERS.get(cache_key)
+
+
+def _cached_retriever_kwargs() -> dict[str, Any]:
+    retriever = _cached_default_retriever()
+    if retriever is None:
+        return {}
+    kwargs: dict[str, Any] = {"retriever": retriever}
+    model = getattr(retriever, "model", None)
+    if model is not None:
+        kwargs["sbert_model_for_semantic_chunking"] = model
+    return kwargs
+
+
 def extract_hpo_terms_service(
     *,
     text: str,
@@ -122,6 +144,9 @@ def extract_hpo_terms_service(
     chunk_retrieval_threshold: float,
     service: Any = run_full_text_service,
 ) -> McpResult:
+    extra_kwargs = (
+        _cached_retriever_kwargs() if service is run_full_text_service else {}
+    )
     result: McpResult = service(
         text=text,
         extraction_backend="standard",
@@ -132,6 +157,7 @@ def extract_hpo_terms_service(
         include_positions=include_chunk_positions,
         num_results_per_chunk=num_results_per_chunk,
         chunk_retrieval_threshold=chunk_retrieval_threshold,
+        **extra_kwargs,
     )
     return result
 
@@ -147,6 +173,9 @@ def _standard_fallback_result(
     fallback_meta: dict[str, Any],
     service: Any,
 ) -> McpResult:
+    extra_kwargs = (
+        _cached_retriever_kwargs() if service is run_full_text_service else {}
+    )
     result: McpResult = service(
         text=text,
         extraction_backend="standard",
@@ -155,6 +184,7 @@ def _standard_fallback_result(
         include_positions=include_chunk_positions,
         num_results_per_chunk=num_results_per_chunk,
         chunk_retrieval_threshold=chunk_retrieval_threshold,
+        **extra_kwargs,
     )
     result.setdefault("meta", {})
     result["meta"].update(fallback_meta)
@@ -172,10 +202,15 @@ def extract_hpo_terms_llm_service(
     llm_mode: str,
     llm_internal_mode: str,
     allow_standard_fallback: bool,
+    cancel_event: LLMCancelToken | None = None,
     service: Any = run_full_text_service,
 ) -> McpResult:
     target = resolve_public_llm_target()
     actual_language = language or detect_language(text, default_lang=DEFAULT_LANGUAGE)
+    active_cancel_event = cancel_event or LLMCancelToken()
+    extra_kwargs = (
+        _cached_retriever_kwargs() if service is run_full_text_service else {}
+    )
     fallback_kwargs = {
         "text": text,
         "language": actual_language,
@@ -205,6 +240,8 @@ def extract_hpo_terms_llm_service(
             "language": actual_language,
         },
         "retrieval_model_name": DEFAULT_MODEL,
+        "cancel_event": active_cancel_event,
+        **extra_kwargs,
     }
 
     quota_status: QuotaStatus | None = None
@@ -231,15 +268,15 @@ def extract_hpo_terms_llm_service(
 
     try:
         result: McpResult = service(**llm_kwargs)
-    except Exception as exc:
-        if quota_status is not None:
+    except Exception:
+        # Only refund if no paid provider call started; after spend, keep the reservation.
+        if quota_status is not None and active_cancel_event.llm_calls_started == 0:
             release_llm_quota(quota_status)
         if not allow_standard_fallback:
             raise
         return _standard_fallback_result(
             fallback_meta={
                 "fallback_reason": "llm_backend_error",
-                "fallback_error": str(exc),
             },
             **fallback_kwargs,
         )
@@ -278,9 +315,33 @@ def _build_lca_details(result: TermSimilarityResult) -> dict[str, Any]:
 
     path_length: int | None = None
     if lca_depth is not None:
-        path_length = int(
-            (result.term1_depth - lca_depth) + (result.term2_depth - lca_depth)
-        )
+        if result.term1_id == result.term2_id:
+            path_length = 0
+        else:
+            computed_path: int | None = None
+            try:
+                from phentrieve.analysis.ontology_fidelity import graph_shortest_path
+                from phentrieve.evaluation.metrics import load_hpo_graph_data
+
+                ancestors, depths = load_hpo_graph_data()
+                if result.term1_id in ancestors and result.term2_id in ancestors:
+                    computed_path = int(
+                        graph_shortest_path(
+                            result.term1_id, result.term2_id, ancestors, depths
+                        )
+                    )
+            except Exception:
+                computed_path = None
+            if computed_path is not None:
+                path_length = computed_path
+            else:
+                path_length = max(
+                    1,
+                    int(
+                        (result.term1_depth - lca_depth)
+                        + (result.term2_depth - lca_depth)
+                    ),
+                )
 
     return {
         "mica": {
@@ -572,7 +633,10 @@ def _probe_embedding_model() -> str:
         from api.dependencies import LOADED_SBERT_MODELS, MODEL_LOADING_STATUS
         from phentrieve.embeddings import _MODEL_REGISTRY
 
-        if DEFAULT_MODEL in LOADED_SBERT_MODELS or DEFAULT_MODEL in _MODEL_REGISTRY:
+        if DEFAULT_MODEL in LOADED_SBERT_MODELS or any(
+            key == DEFAULT_MODEL or key.startswith(f"{DEFAULT_MODEL}@")
+            for key in list(_MODEL_REGISTRY)
+        ):
             return "loaded"
         status = MODEL_LOADING_STATUS.get(DEFAULT_MODEL)
         if status == "loading":

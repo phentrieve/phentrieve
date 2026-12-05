@@ -155,6 +155,9 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
 
         async def call() -> dict[str, Any]:
             require_research_ack(research_use_acknowledged)
+            timeout_seconds = (
+                30.0 if len(text) < 500 else (60.0 if len(text) < 2000 else 120.0)
+            )
             raw = await text_processing_execution.run_inference_in_thread(
                 lambda: extract_hpo_terms_service(
                     text=text,
@@ -163,7 +166,8 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                     include_chunk_positions=include_chunk_positions,
                     num_results_per_chunk=num_results_per_chunk,
                     chunk_retrieval_threshold=chunk_retrieval_threshold,
-                )
+                ),
+                timeout_seconds=timeout_seconds,
             )
             raw = project_extract_payload(
                 raw, include_unmatched_chunks=include_unmatched_chunks
@@ -173,15 +177,17 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             )
             # Trim in reverse clinical priority toward the SAME total-payload
             # char budget (enforce_budget measures the whole payload each call):
-            # other-person findings first, then family history, and the
-            # patient's own aggregated terms only if still over budget. A large
-            # secondary list must never push the patient's findings out (#396).
-            # Every list stays budgeted and disclosed, never exempted (B2).
+            # other-person findings first, then family history, then processed
+            # chunks, and the patient's own aggregated terms only if still over
+            # budget. A large chunk list must never wipe aggregated_hpo_terms.
             shaped, other_trunc = enforce_budget(
                 shaped, mode, list_field="other_person_findings"
             )
             shaped, family_trunc = enforce_budget(
                 shaped, mode, list_field="family_history_findings"
+            )
+            shaped, chunks_trunc = enforce_budget(
+                shaped, mode, list_field="processed_chunks"
             )
             shaped, trunc = enforce_budget(
                 shaped, mode, list_field="aggregated_hpo_terms"
@@ -193,6 +199,8 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             }
             if trunc:
                 meta["truncated"] = trunc
+            if chunks_trunc:
+                meta["processed_chunks_truncated"] = chunks_trunc
             if family_trunc:
                 meta["family_history_findings_truncated"] = family_trunc
             if other_trunc:
@@ -256,6 +264,10 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
 
         async def call() -> dict[str, Any]:
             require_research_ack(research_use_acknowledged)
+            from phentrieve.text_processing.full_text_service import LLMCancelToken
+
+            timeout_seconds = 180.0 if len(text) < 5000 else 270.0
+            cancel_event = LLMCancelToken()
             raw = await text_processing_execution.run_inference_in_thread(
                 lambda: extract_hpo_terms_llm_service(
                     text=text,
@@ -267,7 +279,10 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                     llm_mode="two_phase",
                     llm_internal_mode=llm_internal_mode,
                     allow_standard_fallback=allow_standard_fallback,
-                )
+                    cancel_event=cancel_event,
+                ),
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
             )
             raw = project_extract_payload(
                 raw, include_unmatched_chunks=include_unmatched_chunks
@@ -276,16 +291,16 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                 raw, mode, keep_detail_fields=_detail_keep(include_details)
             )
             # Trim in reverse clinical priority toward the SAME total-payload
-            # char budget (enforce_budget measures the whole payload each call):
-            # other-person findings first, then family history, and the
-            # patient's own aggregated terms only if still over budget. A large
-            # secondary list must never push the patient's findings out (#396).
-            # Every list stays budgeted and disclosed, never exempted (B2).
+            # char budget: other-person findings first, then family history,
+            # then processed chunks, and aggregated_hpo_terms last.
             shaped, other_trunc = enforce_budget(
                 shaped, mode, list_field="other_person_findings"
             )
             shaped, family_trunc = enforce_budget(
                 shaped, mode, list_field="family_history_findings"
+            )
+            shaped, chunks_trunc = enforce_budget(
+                shaped, mode, list_field="processed_chunks"
             )
             shaped, trunc = enforce_budget(
                 shaped, mode, list_field="aggregated_hpo_terms"
@@ -297,6 +312,8 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             }
             if trunc:
                 meta["truncated"] = trunc
+            if chunks_trunc:
+                meta["processed_chunks_truncated"] = chunks_trunc
             if family_trunc:
                 meta["family_history_findings_truncated"] = family_trunc
             if other_trunc:

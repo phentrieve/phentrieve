@@ -57,6 +57,15 @@ _RECOVERY = {
 
 _RECENT_ERRORS: deque[dict[str, Any]] = deque(maxlen=50)
 _SAFE_INTERNAL_MESSAGE = "An internal error occurred. The request was not completed."
+_SAFE_TIMEOUT_MESSAGE = "The request timed out before completion."
+_SAFE_DIAGNOSTIC_MESSAGES: dict[str, str] = {
+    "invalid_input": "Request failed input validation.",
+    "not_found": "Requested resource was not found.",
+    "ambiguous_query": "Query was ambiguous.",
+    "rate_limited": "Request was rate limited.",
+    "upstream_unavailable": "Upstream service unavailable or timed out.",
+    "internal": _SAFE_INTERNAL_MESSAGE,
+}
 
 
 @dataclass
@@ -95,6 +104,8 @@ def error_code_for_exception(exc: BaseException) -> str:
         return exc.error_code
     if isinstance(exc, QuotaExceededError):
         return "rate_limited"
+    if isinstance(exc, TimeoutError):
+        return "upstream_unavailable"
     if isinstance(exc, (PydanticValidationError, ValueError, KeyError)):
         return "invalid_input"
     return "internal"
@@ -109,6 +120,8 @@ def _classify(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
     code = error_code_for_exception(exc)
     if isinstance(exc, McpToolError):
         return code, exc.message, dict(exc.details)
+    if isinstance(exc, TimeoutError):
+        return code, _SAFE_TIMEOUT_MESSAGE, {}
     if isinstance(exc, PydanticValidationError):
         first = exc.errors()[0]
         loc = ".".join(str(p) for p in first.get("loc", ())) or "input"
@@ -238,7 +251,8 @@ async def run_mcp_tool(
 
         elapsed = (time.perf_counter() - start) * 1000.0
         code, message, extra = _classify(exc)
-        record_error(tool_name, code, str(exc))
+        diagnostic_message = _SAFE_DIAGNOSTIC_MESSAGES.get(code, _SAFE_INTERNAL_MESSAGE)
+        record_error(tool_name, code, diagnostic_message)
         logger.warning(
             "mcp_tool_failed",
             extra={
