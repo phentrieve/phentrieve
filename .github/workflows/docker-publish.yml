@@ -10,7 +10,8 @@ on:
       - 'docs/**'
       - 'mkdocs.yml'
       - '*.md'
-      - 'plan/**'
+      - '.planning/**'
+      - 'tests/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
@@ -34,6 +35,7 @@ jobs:
   lint-dockerfiles:
     name: Lint Dockerfiles (Hadolint)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,22 +108,20 @@ jobs:
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push API image
+      - name: Build API image (scan before push)
         id: build-api
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./api/Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Registry cache is more reliable than gha for large ML images (PyTorch ~2GB)
           # See: https://docs.docker.com/build/cache/backends/registry/
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:buildcache
-          # Only write cache on push (PRs skip registry login, can only read cache)
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, env.IMAGE_NAME_API) || '' }}
           platforms: linux/amd64
-          load: ${{ github.event_name == 'pull_request' }}  # Load for scanning on PRs
           # Pre-built HPO data bundle configuration (Issue #117, #133)
           # Mode 1 (default): Download BioLORD bundle from GitHub Releases
           # This embeds HPO data + vector indexes for instant cold starts
@@ -130,6 +130,7 @@ jobs:
             BUILD_INDEXES=false
 
       - name: Scan API image with Trivy
+        id: trivy-api
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:${{ steps.meta.outputs.version }}
@@ -138,19 +139,34 @@ jobs:
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           trivyignores: .trivyignore
-          # Fail the run on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
+          # Fail before push on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
           exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: always()
+        if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('trivy-api-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-api-results.sarif'
           category: 'trivy-api'
 
+      - name: Push verified API image & buildcache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./api/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:buildcache,mode=max
+          platforms: linux/amd64
+          build-args: |
+            BUNDLE_URL=https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz
+            BUILD_INDEXES=false
+
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on API image
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build-api.outcome == 'success' }}
         uses: erzz/dockle-action@e8a7c41f36f1236ca3282b298d425ffbfdb2e922 # v1.4.1
         with:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:${{ steps.meta.outputs.version }}
@@ -163,7 +179,7 @@ jobs:
           # CIS-DI-0010: Do not store secrets - we use env vars at runtime
 
       - name: Filter accepted Dockle API findings
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('dockle-api-results.sarif') != '' }}
         run: |
           jq '(.runs[]?.results) |= map(select((.ruleId // .rule.id // "") != "DKL-DI-0005"))' \
             dockle-api-results.sarif > dockle-api-results.filtered.sarif
@@ -172,7 +188,7 @@ jobs:
 
       - name: Upload Dockle API results to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: always()
+        if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('dockle-api-results.sarif') != '' }}
         with:
           sarif_file: dockle-api-results.sarif
           category: 'dockle-api'
@@ -217,25 +233,24 @@ jobs:
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push Frontend image
+      - name: Build Frontend image (scan before push)
         id: build-frontend
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Registry cache for consistency with API image caching strategy
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:buildcache
-          # Only write cache on push (PRs skip registry login, can only read cache)
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, env.IMAGE_NAME_FRONTEND) || '' }}
           platforms: linux/amd64
-          load: ${{ github.event_name == 'pull_request' }}  # Load for scanning on PRs
           build-args: |
             VITE_API_URL=/api/v1
 
       - name: Scan Frontend image with Trivy
+        id: trivy-frontend
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:${{ steps.meta.outputs.version }}
@@ -244,19 +259,33 @@ jobs:
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           trivyignores: .trivyignore
-          # Fail the run on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
+          # Fail before push on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
           exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: always()
+        if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('trivy-frontend-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-frontend-results.sarif'
           category: 'trivy-frontend'
 
+      - name: Push verified Frontend image & buildcache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:buildcache,mode=max
+          platforms: linux/amd64
+          build-args: |
+            VITE_API_URL=/api/v1
+
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on Frontend image
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' }}
         uses: erzz/dockle-action@e8a7c41f36f1236ca3282b298d425ffbfdb2e922 # v1.4.1
         with:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:${{ steps.meta.outputs.version }}
@@ -267,7 +296,7 @@ jobs:
 
       - name: Upload Dockle Frontend results to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: always()
+        if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('dockle-frontend-results.sarif') != '' }}
         with:
           sarif_file: dockle-frontend-results.sarif
           category: 'dockle-frontend'
