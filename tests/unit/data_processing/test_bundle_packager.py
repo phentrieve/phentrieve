@@ -13,7 +13,6 @@ import tarfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pytest
 
 from phentrieve.data_processing.bundle_manifest import (
@@ -21,7 +20,6 @@ from phentrieve.data_processing.bundle_manifest import (
     compute_directory_checksum,
 )
 from phentrieve.data_processing.bundle_packager import (
-    _get_index_dimension,
     _open_collection,
     _populate_manifest_from_db,
     _validate_collection_provenance,
@@ -420,105 +418,6 @@ class TestVerifyBundleChecksumsChromaStable:
 
         with pytest.raises(ValueError, match="Checksum verification failed.*indexes/"):
             _verify_bundle_checksums(manifest, tmp_path)
-
-
-# =============================================================================
-# Tests for _get_index_dimension()
-# =============================================================================
-
-
-class TestGetIndexDimension:
-    """Tests for _get_index_dimension() function."""
-
-    def test_returns_default_on_error(self, tmp_path):
-        """Test that default dimension is returned on error."""
-        # Arrange
-        index_dir = tmp_path / "nonexistent"
-
-        # Act
-        dimension = _get_index_dimension(index_dir)
-
-        # Assert
-        assert dimension == 768  # Default
-
-    def test_returns_default_when_no_collections(self, tmp_path):
-        """Test that default is returned when no collections exist."""
-        # Arrange
-        index_dir = tmp_path / "index"
-        index_dir.mkdir()
-
-        with patch("chromadb.PersistentClient") as mock_client_class:
-            mock_client = MagicMock()
-            mock_client.list_collections.return_value = []
-            mock_client_class.return_value = mock_client
-
-            # Act
-            dimension = _get_index_dimension(index_dir)
-
-        # Assert
-        assert dimension == 768
-
-    def test_uses_telemetry_disabled_chromadb_settings(self, tmp_path):
-        """Test dimension lookup uses the project's ChromaDB settings."""
-        # Arrange
-        index_dir = tmp_path / "index"
-        index_dir.mkdir()
-
-        with patch("chromadb.PersistentClient") as mock_client_class:
-            mock_client = MagicMock()
-            mock_client.list_collections.return_value = []
-            mock_client_class.return_value = mock_client
-
-            # Act
-            _get_index_dimension(index_dir)
-
-        # Assert
-        settings = mock_client_class.call_args.kwargs["settings"]
-        assert settings.anonymized_telemetry is False
-        assert settings.is_persistent is True
-
-    def test_resolves_chromadb_0_6_collection_name_before_peek(self, tmp_path):
-        """Test dimension lookup with ChromaDB 0.6 collection name lists."""
-        # Arrange
-        index_dir = tmp_path / "index"
-        index_dir.mkdir()
-
-        mock_collection = MagicMock()
-        mock_collection.peek.return_value = {"embeddings": [[0.1, 0.2, 0.3]]}
-
-        with patch("chromadb.PersistentClient") as mock_client_class:
-            mock_client = MagicMock()
-            mock_client.list_collections.return_value = ["test_collection"]
-            mock_client.get_collection.return_value = mock_collection
-            mock_client_class.return_value = mock_client
-
-            # Act
-            dimension = _get_index_dimension(index_dir)
-
-        # Assert
-        assert dimension == 3
-        mock_client.get_collection.assert_called_once_with("test_collection")
-
-    def test_handles_numpy_embeddings_from_chromadb_peek(self, tmp_path):
-        """Test dimension lookup handles ChromaDB 0.6 numpy embedding payloads."""
-        # Arrange
-        index_dir = tmp_path / "index"
-        index_dir.mkdir()
-
-        mock_collection = MagicMock()
-        mock_collection.peek.return_value = {"embeddings": np.array([[0.1, 0.2, 0.3]])}
-
-        with patch("chromadb.PersistentClient") as mock_client_class:
-            mock_client = MagicMock()
-            mock_client.list_collections.return_value = ["test_collection"]
-            mock_client.get_collection.return_value = mock_collection
-            mock_client_class.return_value = mock_client
-
-            # Act
-            dimension = _get_index_dimension(index_dir)
-
-        # Assert
-        assert dimension == 3
 
 
 # =============================================================================

@@ -183,14 +183,87 @@ _SAFE_OPERATORS: dict[type, Callable[[Any, Any], Any]] = {
 }
 
 
+MAX_CUSTOM_FORMULA_LENGTH = 256
+MAX_CUSTOM_FORMULA_AST_DEPTH = 32
+MAX_CUSTOM_FORMULA_AST_NODES = 128
+
+_ALLOWED_FORMULA_VARIABLES = frozenset({"label", "synonyms", "definition"})
+
+
+def _validate_formula_ast(node: ast.AST, depth: int = 0) -> int:
+    """Validate AST depth, node count, and allowed node types/identifiers."""
+    if depth > MAX_CUSTOM_FORMULA_AST_DEPTH:
+        raise ValueError(
+            f"Custom formula exceeds maximum nesting depth ({MAX_CUSTOM_FORMULA_AST_DEPTH})"
+        )
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ValueError(f"Invalid constant type: {type(node.value)}")
+        return 1
+    if isinstance(node, ast.Name):
+        if node.id not in _ALLOWED_FORMULA_VARIABLES:
+            raise ValueError(f"Unknown variable: {node.id}")
+        return 1
+    if isinstance(node, ast.BinOp):
+        if type(node.op) not in _SAFE_OPERATORS:
+            raise ValueError(f"Unsupported operator: {type(node.op).__name__}")
+        return (
+            1
+            + _validate_formula_ast(node.left, depth + 1)
+            + _validate_formula_ast(node.right, depth + 1)
+        )
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name):
+            raise ValueError("Only simple function calls allowed")
+        if node.func.id not in _SAFE_FUNCTIONS:
+            raise ValueError(
+                f"Unknown function: {node.func.id}. Allowed: {list(_SAFE_FUNCTIONS.keys())}"
+            )
+        if node.keywords:
+            raise ValueError("Keyword arguments are not supported in custom formulas")
+        if not node.args:
+            raise ValueError(
+                f"Function '{node.func.id}' requires at least one argument"
+            )
+        return 1 + sum(_validate_formula_ast(arg, depth + 1) for arg in node.args)
+    if isinstance(node, ast.IfExp):
+        return (
+            1
+            + _validate_formula_ast(node.test, depth + 1)
+            + _validate_formula_ast(node.body, depth + 1)
+            + _validate_formula_ast(node.orelse, depth + 1)
+        )
+    if isinstance(node, ast.BoolOp):
+        if not isinstance(node.op, ast.Or):
+            raise ValueError(f"Unsupported boolean operator: {type(node.op).__name__}")
+        return 1 + sum(_validate_formula_ast(v, depth + 1) for v in node.values)
+    raise ValueError(f"Unsupported expression type: {type(node).__name__}")
+
+
 @lru_cache(maxsize=32)
 def _parse_formula(formula: str) -> ast.Expression:
-    """Parse and cache a custom formula AST."""
+    """Parse, validate, and cache a custom formula AST."""
+    if not isinstance(formula, str) or not formula.strip():
+        raise ValueError("Custom formula must be a non-empty string")
+    if len(formula) > MAX_CUSTOM_FORMULA_LENGTH:
+        raise ValueError(
+            f"Custom formula exceeds maximum length of {MAX_CUSTOM_FORMULA_LENGTH} characters"
+        )
     try:
         tree = ast.parse(formula, mode="eval")
-        return tree
-    except SyntaxError as e:
-        raise ValueError(f"Invalid formula syntax: {e}")
+    except (SyntaxError, RecursionError) as e:
+        raise ValueError(f"Invalid formula syntax: {e}") from e
+    node_count = _validate_formula_ast(tree.body)
+    if node_count > MAX_CUSTOM_FORMULA_AST_NODES:
+        raise ValueError(
+            f"Custom formula exceeds maximum complexity ({MAX_CUSTOM_FORMULA_AST_NODES} nodes)"
+        )
+    return tree
+
+
+def validate_custom_formula(formula: str) -> None:
+    """Validate a custom aggregation formula string without evaluating against real scores."""
+    _parse_formula(formula)
 
 
 def _evaluate_custom_formula(

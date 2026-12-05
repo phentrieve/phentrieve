@@ -12,6 +12,8 @@ class RetrievalModelPolicy:
 
     model_name: str
     trust_remote_code: bool
+    revision: str | None = None
+    code_revision: str | None = None
 
 
 def allowed_retrieval_model_names() -> tuple[str, ...]:
@@ -30,13 +32,17 @@ def resolve_retrieval_model_policy(model_name: str | None) -> RetrievalModelPoli
             f"Allowed values: {allowed}."
         )
 
+    release_spec = next(
+        (model for model in DATA_RELEASE_MODELS if model.name == resolved_model_name),
+        None,
+    )
     return RetrievalModelPolicy(
         model_name=resolved_model_name,
         trust_remote_code=(
-            resolved_model_name == DEFAULT_MODEL
-            or any(
-                model.name == resolved_model_name and model.trust_remote_code
-                for model in DATA_RELEASE_MODELS
-            )
+            release_spec.trust_remote_code if release_spec is not None else False
+        ),
+        revision=release_spec.revision if release_spec is not None else None,
+        code_revision=(
+            release_spec.code_revision if release_spec is not None else None
         ),
     )

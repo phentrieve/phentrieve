@@ -469,14 +469,20 @@ def run_adaptive_rechunking(
     )
 
     any_kept = False
+    reverted_mask: list[bool] = [False] * len(current_chunks)
     for depth in range(1, config.max_depth + 1):
         # Identify chunks still flagged as poor at this depth, against the
-        # raw scores attached to the *current* flat list.
+        # raw scores attached to the *current* flat list, excluding parents
+        # already reverted in an earlier pass.
         depth_quality = [
             assess_chunk_quality(raw, idx, chunk_retrieval_threshold, config)
             for idx, raw in enumerate(current_raw)
         ]
-        depth_poor = {s.chunk_idx for s in depth_quality if s.is_poor}
+        depth_poor = {
+            s.chunk_idx
+            for s in depth_quality
+            if s.is_poor and not reverted_mask[s.chunk_idx]
+        }
         if not depth_poor:
             break
 
@@ -485,6 +491,7 @@ def run_adaptive_rechunking(
         new_chunks: list[dict[str, Any]] = []
         new_assertions: list[str | None] = []
         new_raw: list[dict[str, Any]] = []
+        new_reverted: list[bool] = []
         children_texts: list[str] = []
         # Maps original-index-in-current_chunks -> new-flat-list slots.
         child_slots: dict[int, list[int]] = {}
@@ -494,6 +501,7 @@ def run_adaptive_rechunking(
                 new_chunks.append(parent)
                 new_assertions.append(current_assertions[idx])
                 new_raw.append(current_raw[idx])
+                new_reverted.append(reverted_mask[idx])
                 continue
             children = subdivide_parent_chunk(parent, language, config, depth)
             if not children:
@@ -501,6 +509,7 @@ def run_adaptive_rechunking(
                 new_chunks.append(parent)
                 new_assertions.append(current_assertions[idx])
                 new_raw.append(current_raw[idx])
+                new_reverted.append(True)
                 continue
             slot_indices: list[int] = []
             for child in children:
@@ -508,6 +517,7 @@ def run_adaptive_rechunking(
                 new_chunks.append(child)
                 new_assertions.append(child.get("status"))
                 new_raw.append(_placeholder_raw())
+                new_reverted.append(False)
                 children_texts.append(child["text"])
             child_slots[idx] = slot_indices
 
@@ -534,13 +544,13 @@ def run_adaptive_rechunking(
                 ci += 1
 
         # Score-improvement gate decides per parent: keep children, or
-        # revert to the original parent.
+        # revert to the original parent. Treat an empty parent result list as
+        # top_1 = 0.0 so a child recovering a real match passes the gate.
         parent_top_1: dict[int, float] = {}
         for parent_idx in child_slots:
             sims_outer = current_raw[parent_idx].get("similarities") or []
             sims = sims_outer[0] if sims_outer else []
-            if sims:
-                parent_top_1[parent_idx] = sims[0]
+            parent_top_1[parent_idx] = sims[0] if sims else 0.0
 
         # Re-key child top_1 onto the parent_idx -> child slot mapping
         # used by ``apply_score_improvement_gate``.
@@ -565,27 +575,33 @@ def run_adaptive_rechunking(
             keep_chunks: list[dict[str, Any]] = []
             keep_assertions: list[str | None] = []
             keep_raw: list[dict[str, Any]] = []
+            keep_reverted: list[bool] = []
             for idx, parent in enumerate(current_chunks):
                 if idx in child_slots and idx in revert:
-                    # Flagged + subdivided + reverted: restore parent.
+                    # Flagged + subdivided + reverted: restore parent and mark
+                    # it reverted so deeper passes do not re-subdivide it.
                     keep_chunks.append(parent)
                     keep_assertions.append(current_assertions[idx])
                     keep_raw.append(current_raw[idx])
+                    keep_reverted.append(True)
                 elif idx in child_slots:
                     # Flagged + subdivided + kept: append children.
                     for slot in child_slots[idx]:
                         keep_chunks.append(new_chunks[slot])
                         keep_assertions.append(new_assertions[slot])
                         keep_raw.append(new_raw[slot])
+                        keep_reverted.append(False)
                 else:
                     # Not flagged or subdivision failed: copy parent.
                     keep_chunks.append(parent)
                     keep_assertions.append(current_assertions[idx])
                     keep_raw.append(current_raw[idx])
-            new_chunks, new_assertions, new_raw = (
+                    keep_reverted.append(reverted_mask[idx] or idx in depth_poor)
+            new_chunks, new_assertions, new_raw, new_reverted = (
                 keep_chunks,
                 keep_assertions,
                 keep_raw,
+                keep_reverted,
             )
 
         meta["subdivided_count"] += len(keep)
@@ -596,6 +612,7 @@ def run_adaptive_rechunking(
         current_chunks = new_chunks
         current_assertions = new_assertions
         current_raw = new_raw
+        reverted_mask = new_reverted
 
         if not keep:
             # All subdivisions reverted - no point recursing further.

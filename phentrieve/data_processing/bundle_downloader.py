@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from phentrieve.config import DEFAULT_DATA_RELEASE_REPOSITORY
@@ -294,9 +295,26 @@ def download_bundle(
     if not bundle.download_url:
         raise ValueError("Bundle has no download URL")
 
+    parsed_url = urlparse(bundle.download_url)
+    if parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise ValueError(
+            f"Bundle download URL must use HTTPS with a valid host: {bundle.download_url!r}"
+        )
+
+    if (
+        not bundle.name
+        or Path(bundle.name).name != bundle.name
+        or bundle.name in {".", ".."}
+        or "/" in bundle.name
+        or "\\" in bundle.name
+    ):
+        raise ValueError(f"Unsafe bundle filename: {bundle.name!r}")
+
     target_dir = target_dir or Path(tempfile.mkdtemp())
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / bundle.name
+    if not target_path.resolve().is_relative_to(target_dir.resolve()):
+        raise ValueError(f"Bundle path escapes target directory: {bundle.name!r}")
 
     logger.info(f"Downloading {bundle.name} ({bundle.size / 1024 / 1024:.1f} MB)...")
 

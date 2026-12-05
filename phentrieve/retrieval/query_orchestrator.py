@@ -40,14 +40,15 @@ from phentrieve.utils import (
 class _InteractiveState:
     """Container for interactive mode state across query sessions."""
 
-    model: Any | None = None
-    retriever: DenseRetriever | None = None
-    query_assertion_detector: Any | None = None  # CombinedAssertionDetector
-    # Multi-vector settings
-    multi_vector: bool = False
-    aggregation_strategy: str = "label_synonyms_max"
-    component_weights: dict[str, float] | None = None
-    custom_formula: str | None = None
+    def __init__(self) -> None:
+        self.model: Any | None = None
+        self.retriever: DenseRetriever | None = None
+        self.query_assertion_detector: Any | None = None  # CombinedAssertionDetector
+        # Multi-vector settings
+        self.multi_vector: bool = False
+        self.aggregation_strategy: str = "label_synonyms_max"
+        self.component_weights: dict[str, float] | None = None
+        self.custom_formula: str | None = None
 
 
 # Singleton instance for interactive mode state
@@ -103,11 +104,7 @@ def segment_text(text: str, lang: str | None = None) -> list[str]:
     """
     # Use detected language or default to English if not specified
     if lang is None:
-        # Try to detect language from text content
-        if len(text) > 20 and text[:20].strip().isascii():
-            lang = "en"  # Default to English for ASCII text
-        else:
-            lang = "en"  # Fallback to English
+        lang = "en"
 
     segmenter = pysbd.Segmenter(language=lang, clean=False)
     return list(segmenter.segment(text))

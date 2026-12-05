@@ -7,6 +7,7 @@ relevant HPO terms based on semantic similarity with input text.
 
 import logging
 import os
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -145,8 +146,10 @@ def connect_to_chroma(
                 collection_list = ", ".join(collection_names)
                 logging.info("Available collections: %s", _sanitize(collection_list))
 
-                # If model_name is provided, check if we need to create a new format
-                if model_name:
+                # If model_name is provided, check if we need to create a new format.
+                # Never silently fall back from a missing multi-vector (*_multi)
+                # collection to a single-vector collection.
+                if model_name and not collection_name.endswith("_multi"):
                     alternate_name = generate_collection_name(model_name)
                     if (
                         alternate_name != collection_name
@@ -199,6 +202,7 @@ class DenseRetriever:
         self.index_base_path: Path | None = None
         self._index_type: str | None = None  # Cached index type
         self._subtree_cache: OrderedDict[frozenset[str], dict[str, Any]] = OrderedDict()
+        self._subtree_cache_lock = threading.Lock()
 
     def get_index_roots(self) -> tuple[str, ...]:
         """Return the canonical index_roots stored on the ChromaDB collection.
@@ -404,17 +408,19 @@ class DenseRetriever:
     def _cache_subtree_entry(
         self, cache_key: frozenset[str], entry: dict[str, Any]
     ) -> dict[str, Any]:
-        self._subtree_cache[cache_key] = entry
-        self._subtree_cache.move_to_end(cache_key)
-        while len(self._subtree_cache) > MAX_SUBTREE_CACHE_ENTRIES:
-            self._subtree_cache.popitem(last=False)
-        return entry
+        with self._subtree_cache_lock:
+            self._subtree_cache[cache_key] = entry
+            self._subtree_cache.move_to_end(cache_key)
+            while len(self._subtree_cache) > MAX_SUBTREE_CACHE_ENTRIES:
+                self._subtree_cache.popitem(last=False)
+            return entry
 
     def _load_allowed_term_cache(self, cache_key: frozenset[str]) -> dict[str, Any]:
         """Fetch and L2-normalize all collection vectors for ``cache_key``."""
-        if cache_key in self._subtree_cache:
-            self._subtree_cache.move_to_end(cache_key)
-            return self._subtree_cache[cache_key]
+        with self._subtree_cache_lock:
+            if cache_key in self._subtree_cache:
+                self._subtree_cache.move_to_end(cache_key)
+                return self._subtree_cache[cache_key]
 
         import numpy as np
 
@@ -507,7 +513,16 @@ class DenseRetriever:
                 return [_empty_result() for _ in texts]
 
             device = next(self.model.parameters()).device
-            device_name = "cuda" if device.type == "cuda" else "cpu"
+            raw_device_type = getattr(device, "type", None)
+            raw_device_index = getattr(device, "index", None)
+            if raw_device_type in {"cuda", "mps", "cpu"}:
+                device_name = (
+                    f"{raw_device_type}:{raw_device_index}"
+                    if isinstance(raw_device_index, int)
+                    else raw_device_type
+                )
+            else:
+                device_name = "cpu"
             query_embeddings = self.model.encode(texts, device=device_name)
             query_matrix = np.asarray(query_embeddings, dtype=np.float32)
             if query_matrix.ndim == 1:
@@ -609,7 +624,16 @@ class DenseRetriever:
             # Generate embeddings for all query texts at once (more efficient)
             # Get the device the model is on
             device = next(self.model.parameters()).device
-            device_name = "cuda" if device.type == "cuda" else "cpu"
+            raw_device_type = getattr(device, "type", None)
+            raw_device_index = getattr(device, "index", None)
+            if raw_device_type in {"cuda", "mps", "cpu"}:
+                device_name = (
+                    f"{raw_device_type}:{raw_device_index}"
+                    if isinstance(raw_device_index, int)
+                    else raw_device_type
+                )
+            else:
+                device_name = "cpu"
 
             # Encode all texts in one batch - this is much faster than encoding one at a time
             query_embeddings = self.model.encode(texts, device=device_name)
@@ -882,13 +906,14 @@ class DenseRetriever:
                 include_similarities=True,
             )[0]
 
-        # Aggregate results by HPO ID
+        # Aggregate results by HPO ID without prematurely dropping low-scoring
+        # candidates; callers apply their own threshold (matches query/query_batch).
         aggregated = aggregate_multi_vector_results(
             results=raw_results,
             strategy=aggregation_strategy,
             weights=component_weights,
             custom_formula=custom_formula,
-            min_similarity=self.min_similarity,
+            min_similarity=0.0,
         )
 
         # Return top n_results
@@ -946,7 +971,7 @@ class DenseRetriever:
                 strategy=aggregation_strategy,
                 weights=component_weights,
                 custom_formula=custom_formula,
-                min_similarity=self.min_similarity,
+                min_similarity=0.0,
             )[:n_results]
             converted_results.append(
                 convert_multi_vector_to_chromadb_format(
