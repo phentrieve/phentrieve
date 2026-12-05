@@ -41,7 +41,8 @@ jobs:
           version: '0.11.28'
           enable-cache: true
           cache-dependency-glob: uv.lock
-          python-version: '3.11'
+          cache-suffix: dev
+          python-version: '3.12'
 
       - name: Install MkDocs and dependencies
         run: uv sync --locked --only-group dev

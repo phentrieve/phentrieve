@@ -29,10 +29,21 @@ def _standard_context() -> dict[str, object]:
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    from unittest.mock import AsyncMock
+
     from fastapi.testclient import TestClient
 
     from api.main import app
+
+    monkeypatch.setattr(
+        "api.main.get_sbert_model_dependency",
+        AsyncMock(return_value=MagicMock()),
+    )
+    monkeypatch.setattr(
+        "api.main.get_dense_retriever_dependency",
+        AsyncMock(return_value=MagicMock()),
+    )
 
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client

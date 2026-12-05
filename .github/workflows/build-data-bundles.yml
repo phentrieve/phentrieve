@@ -69,6 +69,7 @@ jobs:
           version: '0.11.28'
           enable-cache: true
           cache-dependency-glob: phentrieve/uv.lock
+          cache-suffix: gpu-self-hosted
 
       - name: Install pinned dependencies
         working-directory: phentrieve

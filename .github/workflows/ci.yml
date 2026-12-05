@@ -9,7 +9,7 @@ on:
       - 'docs/**'
       - 'mkdocs.yml'
       - '*.md'
-      - 'plan/**'
+      - '.planning/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
   # Draft PRs run nothing; marking the PR ready (ready_for_review) runs the full gate,
@@ -50,8 +50,9 @@ jobs:
     outputs:
       python: ${{ steps.full.outputs.run == 'true' || steps.filter.outputs.python == 'true' }}
       frontend: ${{ steps.full.outputs.run == 'true' || steps.filter.outputs.frontend == 'true' }}
-      # Dependency changes also get the full matrix: a lock bump can break 3.12/3.13 only.
-      python-versions: ${{ (steps.full.outputs.run == 'true' || steps.filter.outputs.deps == 'true') && '["3.11", "3.12", "3.13"]' || '["3.11"]' }}
+      # Dependency changes also get the full matrix: a lock bump can break 3.11/3.13 only.
+      # PRs run on 3.12 so PEP 669 COVERAGE_CORE=sysmon activates (mypy still targets py311).
+      python-versions: ${{ (steps.full.outputs.run == 'true' || steps.filter.outputs.deps == 'true') && '["3.11", "3.12", "3.13"]' || '["3.12"]' }}
       images: ${{ steps.images.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +80,13 @@ jobs:
               - 'tests/**'
               - 'pyproject.toml'
               - 'uv.lock'
-              - '.github/workflows/ci.yml'
+              - 'Makefile'
+              - '.trivyignore'
+              - '.github/dependabot.yml'
+              - '.github/workflows/*.yml'
+              - 'api/Dockerfile'
+              - 'frontend/Dockerfile'
+              - 'docker-compose*.yml'
             deps:
               - 'pyproject.toml'
               - 'uv.lock'
@@ -92,7 +99,6 @@ jobs:
               - '.dockerignore'
               - 'pyproject.toml'
               - 'uv.lock'
-              - 'docker-compose*.yml'
               - '.github/workflows/ci.yml'
             frontend-image:
               - 'frontend/Dockerfile'
@@ -101,7 +107,6 @@ jobs:
               - 'frontend/nginx-security-headers.conf'
               - 'frontend/package.json'
               - 'frontend/package-lock.json'
-              - 'docker-compose*.yml'
               - '.github/workflows/ci.yml'
 
       # Images are built and scanned on PRs only; on push docker-publish.yml builds them.
@@ -118,7 +123,7 @@ jobs:
           fi
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
-  # Fail fast: format, lint and typecheck gate the test matrix.
+  # Runs in parallel with python-test to cut PR wall-clock latency; both gate docker-build-test.
   python-lint:
     name: Python Lint & Typecheck
     needs: changes
@@ -135,7 +140,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          python-version: '3.11'
+          cache-suffix: full-py3.12
+          python-version: '3.12'
 
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
@@ -145,6 +151,15 @@ jobs:
 
       - name: Run Ruff linting
         run: make lint
+
+      - name: Validate Docker Compose config
+        env:
+          PHENTRIEVE_HOST_DATA_DIR: /tmp/phentrieve-data
+          VITE_API_URL_PUBLIC: /api/v1
+          NPM_SHARED_NETWORK_NAME: npm_proxy_network
+        run: |
+          docker compose --env-file /dev/null config --quiet
+          docker compose --env-file /dev/null -f docker-compose.test.yml config --quiet
 
       # mypy validates cache entries against file hashes, so a restored cache is safe.
       - name: Cache mypy
@@ -160,7 +175,7 @@ jobs:
 
   python-test:
     name: Python Tests (${{ matrix.python-version }})
-    needs: [changes, python-lint]
+    needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -170,7 +185,7 @@ jobs:
       fail-fast: false
       matrix:
         # Version-specific failures have not occurred in practice: every recent Python
-        # failure hit all three versions alike. The full matrix runs weekly and on demand.
+        # failure hit all three versions alike. The full matrix runs on dep bumps, weekly, and on demand.
         python-version: ${{ fromJSON(needs.changes.outputs.python-versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,29 +197,32 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
+          cache-suffix: full-py${{ matrix.python-version }}
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
 
-      # 3.11 is the coverage-gated reference run; newer versions run the compat suite.
+      # 3.12 is the coverage-gated reference run (PEP 669 sysmon requires 3.12+);
+      # 3.11 and 3.13 run the parallel compat suite without coverage overhead.
       - name: Run pytest with coverage
-        if: matrix.python-version == '3.11'
+        if: matrix.python-version == '3.12'
         env:
           COVERAGE_CORE: sysmon
+          PYTEST_CI_WORKERS: '4'
         run: make test-ci
 
       - name: Run pytest compatibility suite
-        if: matrix.python-version != '3.11'
-        run: uv run pytest tests/ -q -m "not slow and not e2e" --no-cov
+        if: matrix.python-version != '3.12'
+        run: uv run pytest tests/ -q -n 4 --dist loadscope -m "not slow and not e2e" --no-cov
 
       - name: Upload coverage to Codecov
-        if: matrix.python-version == '3.11'
+        if: matrix.python-version == '3.12'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: ./coverage.xml
           flags: python
-          name: python-3.11
+          name: python-3.12
         continue-on-error: true
 
   frontend-ci:
@@ -231,13 +249,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Cache ESLint
+      - name: Cache frontend tool caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: frontend/.eslintcache
-          key: eslint-${{ hashFiles('frontend/package-lock.json', 'frontend/eslint.config.*') }}
+          path: |
+            frontend/.eslintcache
+            frontend/node_modules/.vitest-cache
+            frontend/node_modules/.cache/prettier
+          key: frontend-tools-${{ hashFiles('frontend/package-lock.json', 'frontend/eslint.config.*', 'frontend/vite.config.js', 'frontend/.prettierrc') }}-${{ github.sha }}
           restore-keys: |
-            eslint-
+            frontend-tools-${{ hashFiles('frontend/package-lock.json', 'frontend/eslint.config.*', 'frontend/vite.config.js', 'frontend/.prettierrc') }}-
 
       - name: Run ESLint
         run: npm run lint
@@ -273,7 +294,7 @@ jobs:
   # registry build cache that docker-publish.yml writes on main.
   docker-build-test:
     name: Docker Build & Scan (${{ matrix.service }})
-    needs: [changes, python-test, frontend-ci]
+    needs: [changes, python-lint, python-test, frontend-ci]
     if: >-
       ${{ always() && needs.changes.outputs.images != '[]' && needs.changes.outputs.images != ''
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
@@ -313,13 +334,51 @@ jobs:
           trivyignores: .trivyignore
           exit-code: '1'
 
-      # Building is not enough: v0.28.4 built and scanned clean but shipped without the CLI.
+      # Building is not enough: verify CLI/imports, CPU-only torch, and a live
+      # read-only non-root container boot (entrypoint data sync + /health + /info + MCP).
       - name: Smoke-test api image
         if: matrix.service == 'api'
         run: |
+          set -euo pipefail
           docker run --rm --entrypoint sh phentrieve-api:ci -c \
             'phentrieve --version && python -c "import api.main, langdetect, de_core_news_sm, en_core_web_sm" &&
              python -c "import importlib.util as u, torch; assert torch.__version__.endswith(\"+cpu\"), torch.__version__; assert not (u.find_spec(\"nvidia\") or u.find_spec(\"triton\")), \"CUDA wheels in image\""'
+
+          cname="phentrieve-api-smoke-$$"
+          trap 'docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$cname" \
+            --read-only \
+            --user 10001:10001 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:uid=10001,gid=10001,mode=1777,size=256M \
+            --tmpfs /app/.cache:uid=10001,gid=10001,mode=0755,size=256M \
+            --tmpfs /phentrieve_data_mount:uid=10001,gid=10001,mode=0755,size=1G \
+            -e HF_HUB_OFFLINE=1 \
+            -e ENABLE_MCP_HTTP=true \
+            -p 127.0.0.1:18000:8000 \
+            phentrieve-api:ci
+
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/api/v1/health | grep -q '"healthy"'; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "::error::API container failed read-only boot health check"
+            docker logs "$cname" || true
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18000/api/v1/info | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          count = data.get("hpo_data_status", {}).get("term_count") or 0
+          assert count > 10000, f"Unexpected HPO term_count: {count}"
+          print(f"Live read-only boot verified: term_count={count}")
+          '
 
   dependency-review:
     name: Dependency Review

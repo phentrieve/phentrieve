@@ -53,10 +53,9 @@ services:
           cpus: '0.5'
           memory: 2G
 
-    # SECURITY: Same security settings as production
+    # SECURITY: Same security settings as production (default seccomp profile active)
     security_opt:
       - no-new-privileges:true
-      - seccomp:unconfined
 
     cap_drop:
       - ALL

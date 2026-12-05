@@ -131,7 +131,9 @@ def api_service(docker_ip: str, docker_services) -> str:
 
 @pytest.fixture(scope="session")
 def api_container(
-    docker_client: DockerClient, docker_compose_project_name: str
+    api_service: str,
+    docker_client: DockerClient,
+    docker_compose_project_name: str,
 ) -> Container:
     """
     Get API container object for inspection and security tests.
@@ -217,7 +219,7 @@ def api_query_endpoint(api_service: str) -> str:
     Returns:
         str: Query endpoint URL
     """
-    return f"{api_service}/api/v1/query"
+    return f"{api_service}/api/v1/query/"
 
 
 @pytest.fixture(scope="session")

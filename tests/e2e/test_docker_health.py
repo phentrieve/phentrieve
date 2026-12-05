@@ -83,24 +83,19 @@ class TestDockerHealth:
             f"Health response should report service status, got: {data}"
         )
 
-    def test_health_endpoint_reports_uptime(self, api_health_endpoint: str):
-        """
-        Verify health endpoint reports service uptime.
-
-        Expected:
-            Response contains uptime in seconds
-            Uptime > 0 (service has been running)
-        """
+    def test_health_endpoint_reports_service_metadata(self, api_health_endpoint: str):
+        """Verify health endpoint reports service metadata and ISO timestamp."""
         response = requests.get(api_health_endpoint, timeout=5)
+        assert response.status_code == 200
         data = response.json()
 
-        # Uptime field may vary
-        uptime_fields = ["uptime_seconds", "uptime", "running_time"]
-        uptime_field = next((field for field in uptime_fields if field in data), None)
-
-        if uptime_field:
-            uptime = data[uptime_field]
-            assert float(uptime) > 0, f"Uptime should be positive, got: {uptime}"
+        assert data.get("service") == "phentrieve-api", f"Unexpected service: {data}"
+        assert isinstance(data.get("version"), str) and data["version"], (
+            f"Missing version in health payload: {data}"
+        )
+        assert isinstance(data.get("timestamp"), str) and "T" in data["timestamp"], (
+            f"Missing ISO timestamp in health payload: {data}"
+        )
 
     def test_container_health_check_configured(self, api_container: Container):
         """
