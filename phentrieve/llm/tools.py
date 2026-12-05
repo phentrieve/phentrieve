@@ -96,13 +96,22 @@ class ToolExecutor:
     def warmup(self, *, language: str) -> None:
         self._get_phentrieve_components(language)
 
+    def _get_retriever(self, language: str = "en") -> Any:
+        if self._cached_retriever is not None:
+            return self._cached_retriever
+        if self._retriever is not None:
+            self._cached_retriever = self._retriever
+            return self._cached_retriever
+        _, _, retriever = self._get_phentrieve_components(language)
+        return retriever
+
     def query_hpo_terms(
         self,
         *,
         query: str,
         num_results: int = DEFAULT_TOOL_QUERY_RESULTS,
     ) -> list[dict[str, Any]]:
-        _embedding_model, _pipeline, retriever = self._get_phentrieve_components("en")
+        retriever = self._get_retriever("en")
         if retriever is None:
             return []
 
@@ -149,12 +158,7 @@ class ToolExecutor:
         strict: bool = False,
     ) -> list[str]:
         """Delegate index_roots compatibility validation to the cached retriever."""
-        retriever = self._cached_retriever
-        if retriever is None:
-            if self._retriever is not None:
-                retriever = self._retriever
-            else:
-                _, _, retriever = self._get_phentrieve_components(language)
+        retriever = self._get_retriever(language)
         if retriever is None or not hasattr(
             retriever, "check_index_roots_compatibility"
         ):
@@ -176,9 +180,7 @@ class ToolExecutor:
         n_results: int,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
-        _embedding_model, _pipeline, retriever = self._get_phentrieve_components(
-            language
-        )
+        retriever = self._get_retriever(language)
         if retriever is None:
             return []
         if self.multi_vector and hasattr(retriever, "query_batch_multi_vector"):

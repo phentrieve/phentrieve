@@ -1,4 +1,4 @@
-.PHONY: help format format-check lint typecheck typecheck-fast typecheck-daemon-stop typecheck-fresh check ci-local precommit ci ci-python-quality ci-python-quality-clean ci-python-compat ci-python-compat-all ci-python ci-frontend ci-frontend-clean ci-quick test test-cov test-ci test-scripts test-all clean all install install-dev install-text-processing install-editable python-install-ci python-deps lock upgrade add remove clean-venv frontend-install frontend-install-ci frontend-deps frontend-lint frontend-format frontend-format-check frontend-dev frontend-build frontend-build-ci frontend-test frontend-test-ci frontend-test-ui frontend-test-cov frontend-i18n-check frontend-i18n-report docker-build docker-up docker-down docker-logs docker-dev dev-api dev-frontend dev-all test-api test-api-cov test-e2e test-e2e-security test-e2e-health test-e2e-api test-e2e-fast test-e2e-clean test-e2e-logs test-e2e-shell cov-package cov-api cov-frontend cov-all security security-python security-frontend security-audit security-report version version-cli version-api version-frontend bump-cli-patch bump-cli-minor bump-cli-major bump-api-patch bump-api-minor bump-api-major bump-frontend-patch bump-frontend-minor bump-frontend-major benchmark-compare-vectors benchmark-single benchmark-multi mcp-serve mcp-serve-http mcp-info mcp-install
+.PHONY: help format format-check lint typecheck typecheck-fast typecheck-fresh check ci-local precommit ci ci-python-quality ci-python-quality-clean ci-python-compat ci-python-compat-all ci-python ci-frontend ci-frontend-clean ci-quick test test-cov test-ci test-scripts test-all clean all install install-dev install-text-processing install-editable python-install-ci python-deps lock upgrade add remove clean-venv frontend-install frontend-install-ci frontend-deps frontend-lint frontend-lint-fix frontend-format frontend-format-check frontend-dev frontend-build frontend-build-ci frontend-test frontend-test-ci frontend-test-ui frontend-test-cov frontend-i18n-check frontend-i18n-report docker-build docker-up docker-down docker-logs docker-dev dev-api dev-frontend dev-all test-api test-api-cov test-e2e test-e2e-security test-e2e-health test-e2e-api test-e2e-fast test-e2e-clean test-e2e-logs test-e2e-shell cov-package cov-api cov-frontend cov-all security security-python security-frontend security-audit security-report version version-cli version-api version-frontend bump-cli-patch bump-cli-minor bump-cli-major bump-api-patch bump-api-minor bump-api-major bump-frontend-patch bump-frontend-minor bump-frontend-major benchmark-compare-vectors benchmark-single benchmark-multi mcp-serve mcp-serve-http mcp-info mcp-install
 
 # Docker Compose command detection (supports both v1 and v2)
 # Prefer v2 (docker compose) over v1 (docker-compose)
@@ -7,7 +7,7 @@ DOCKER_COMPOSE := $(shell if command -v docker >/dev/null 2>&1 && docker compose
 # Keep pytest parallelism explicit and bounded. Override locally with
 # `PYTEST_WORKERS=8 make test` or `PYTEST_CI_WORKERS=4 make test-ci`.
 PYTEST_WORKERS ?= 4
-PYTEST_CI_WORKERS ?= 2
+PYTEST_CI_WORKERS ?= 4
 PYTEST_DIST ?= loadscope
 PYTEST_PATHS ?= tests/
 PYTEST_OUTPUT ?= -q
@@ -67,9 +67,6 @@ typecheck: ## Type check with mypy (incremental with SQLite cache)
 typecheck-fast: ## Fast local type check using incremental mypy cache
 	uv run mypy phentrieve/ api/
 
-typecheck-daemon-stop: ## Stop mypy daemon
-	uv run dmypy stop
-
 typecheck-fresh: ## Type check from scratch (clear cache first)
 	rm -rf .mypy_cache/
 	uv run mypy phentrieve/ api/
@@ -125,6 +122,9 @@ frontend-deps: ## Ensure frontend dependencies exist without deleting node_modul
 
 frontend-lint: ## Lint frontend code
 	cd frontend && npm run lint
+
+frontend-lint-fix: ## Lint and auto-fix frontend code
+	cd frontend && npm run lint:fix
 
 frontend-format: ## Format frontend code with Prettier
 	cd frontend && npm run format
@@ -327,7 +327,7 @@ ci-python-quality-clean: ## Clean-sync Python deps, then run local Python qualit
 	@$(MAKE) python-install-ci
 	@$(MAKE) ci-python-quality
 
-ci-python-compat: ## Run Python compatibility tests; set PYTHON=3.12 or PYTHON=3.13 to mirror CI
+ci-python-compat: ## Run Python compatibility tests; set PYTHON=3.11 or PYTHON=3.13 to mirror CI
 	@if [ -n "$${PYTHON:-}" ]; then \
 		scripts/ci-python-compat.sh "$${PYTHON}"; \
 	else \
@@ -335,7 +335,7 @@ ci-python-compat: ## Run Python compatibility tests; set PYTHON=3.12 or PYTHON=3
 	fi
 
 ci-python-compat-all: ## Run Python compatibility tests for the same versions as GitHub Actions
-	@scripts/ci-python-compat.sh 3.12 3.13
+	@scripts/ci-python-compat.sh 3.11 3.13
 
 ci-python: ci-python-quality ## Alias for the Python pull request quality checks
 
@@ -351,7 +351,7 @@ ci-frontend: ## Run Frontend CI checks (matches GitHub Actions)
 	@echo "✅ Dependencies ready"
 	@echo ""
 	@echo "[2/5] ESLint check..."
-	@cd frontend && npm run lint || (echo "❌ ESLint failed. Run: make frontend-lint" && exit 1)
+	@cd frontend && npm run lint || (echo "❌ ESLint failed. Run: make frontend-lint-fix" && exit 1)
 	@echo "✅ ESLint passed"
 	@echo ""
 	@echo "[3/5] Prettier format check..."
@@ -448,16 +448,16 @@ security-report: ## Generate detailed security report (JSON)
 
 check-all: check frontend-lint frontend-test ## Check and test both Python and frontend code
 
-all: clean check test ## Clean, check, and test Python code
+all: check test ## Check and test Python code
 
-# API Testing (requires PYTHONPATH for api module imports)
+# API Testing
 .PHONY: test-api
 test-api:  ## Run API unit tests
-	PYTHONPATH=$(PWD) python3 -m pytest tests/unit/api/ -v
+	uv run pytest tests/unit/api/ -v
 
 .PHONY: test-api-cov
 test-api-cov:  ## Run API tests with coverage
-	PYTHONPATH=$(PWD) python3 -m pytest tests/unit/api/ --cov=api --cov-report=term-missing -v
+	uv run pytest tests/unit/api/ --cov=api --cov-report=term-missing -v
 
 ##@ E2E Testing (Docker)
 
@@ -470,7 +470,6 @@ test-e2e:  ## Run all E2E tests (requires Docker)
 	@echo "Prerequisites:"
 	@echo "  • Docker Engine running"
 	@echo "  • Docker Compose (v1 or v2) installed"
-	@echo "  • HPO data prepared (data/hpo_core_data/)"
 	@echo "  • ~6GB free disk space"
 	@echo "  • ~4GB RAM available"
 	@echo ""
@@ -483,27 +482,27 @@ test-e2e:  ## Run all E2E tests (requires Docker)
 	@echo "Starting tests..."
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 	@echo ""
-	pytest tests/e2e/ -v -m e2e
+	uv run pytest tests/e2e/ -v -m e2e
 
 .PHONY: test-e2e-security
 test-e2e-security:  ## Run E2E security tests only
 	@echo "Running E2E Security Tests..."
-	pytest tests/e2e/test_docker_security.py -v -m e2e
+	uv run pytest tests/e2e/test_docker_security.py -v -m e2e
 
 .PHONY: test-e2e-health
 test-e2e-health:  ## Run E2E health check tests only
 	@echo "Running E2E Health Tests..."
-	pytest tests/e2e/test_docker_health.py -v -m e2e
+	uv run pytest tests/e2e/test_docker_health.py -v -m e2e
 
 .PHONY: test-e2e-api
 test-e2e-api:  ## Run E2E API workflow tests only
 	@echo "Running E2E API Workflow Tests..."
-	pytest tests/e2e/test_api_e2e.py -v -m e2e
+	uv run pytest tests/e2e/test_api_e2e.py -v -m e2e
 
 .PHONY: test-e2e-fast
-test-e2e-fast:  ## Run E2E tests with existing containers (no rebuild)
-	@echo "Running E2E tests with existing containers..."
-	pytest tests/e2e/ -v -m e2e --reuse-containers
+test-e2e-fast:  ## Run E2E tests with existing Docker image (no rebuild)
+	@echo "Running E2E tests..."
+	uv run pytest tests/e2e/ -v -m e2e
 
 .PHONY: test-e2e-clean
 test-e2e-clean:  ## Clean up E2E test Docker resources

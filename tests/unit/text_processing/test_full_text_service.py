@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,6 +19,15 @@ from phentrieve.text_processing.full_text_service import (
     run_llm_backend,
     run_standard_backend,
 )
+
+
+@pytest.fixture(autouse=True)
+def _stub_embedding_model_load(monkeypatch):
+    """Avoid loading real BioLORD weights during mocked full-text unit tests."""
+    monkeypatch.setattr(
+        "phentrieve.embeddings.load_embedding_model",
+        lambda *_args, **_kwargs: MagicMock(),
+    )
 
 
 def test_full_text_service_uses_standard_backend(mocker):
