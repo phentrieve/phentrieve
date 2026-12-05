@@ -13,10 +13,40 @@
       "metadata": {"source": "phentrieve-existing", "language": "fr"}
     },
     {
-      "literal": "ne ... pas",
+      "literal": "pas d'",
       "category": "NEGATED_EXISTENCE",
-      "direction": "BIDIRECTIONAL",
-      "metadata": {"source": "phentrieve-existing", "language": "fr", "note": "Discontinuous negation"}
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
+    },
+    {
+      "literal": "absence d'",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
+    },
+    {
+      "literal": "n'a pas",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
+    },
+    {
+      "literal": "n'est pas",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
+    },
+    {
+      "literal": "ne présente pas",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
+    },
+    {
+      "literal": "nie",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "fr"}
     },
     {
       "literal": "sans",

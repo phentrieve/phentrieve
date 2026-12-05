@@ -27,10 +27,14 @@ from phentrieve.disease_matching.index import (
     DiseaseIndex,
     f32,
 )
+from phentrieve.disease_matching.scorer import build_empirical_null
 
 logger = logging.getLogger(__name__)
 
-BUILDER_VERSION = 1
+BUILDER_VERSION = 2
+DEFAULT_NULL_DRAWS = 2000
+DEFAULT_NULL_MAX_K = 20
+DEFAULT_NULL_SEED = 20261205
 ROOT = "HP:0000118"  # Phenotypic abnormality
 FRACTION_PRIOR = (0.8, 1.2)  # Beta prior for n/m frequencies
 FREQUENCY_TERMS = {
@@ -144,7 +148,7 @@ def parse_hpoa(
 ) -> tuple[dict[str, dict[str, float]], dict[str, str]]:
     """Disease -> {term: frequency} for positive phenotype rows, and disease labels."""
     labels: dict[str, str] = {}
-    # per (disease, term): [n_observed, n_total, other_frequency | None, absent]
+    # per (disease, term): [n_obs, n_total, quantified_other | None, has_unquantified, absent]
     pairs: dict[str, dict[str, list[Any]]] = defaultdict(dict)
     seen: set[tuple[str, ...]] = set()
     cols: list[str] | None = None
@@ -159,6 +163,7 @@ def parse_hpoa(
         if row["aspect"] != "P":
             continue
         term = aliases.get(row["hpo_id"], row["hpo_id"])
+        freq = row["frequency"].strip()
         key = (
             row["database_id"],
             row["qualifier"],
@@ -166,52 +171,74 @@ def parse_hpoa(
             row["reference"],
             row["evidence"],
             row["onset"],
-            row["frequency"],
+            freq,
             row["sex"],
             row["modifier"],
         )
         if key in seen:
             continue
         seen.add(key)
-        labels.setdefault(row["database_id"], row["disease_name"])
-        ev = pairs[row["database_id"]].setdefault(term, [0, 0, None, False])
-        freq = row["frequency"]
-        frac = re.fullmatch(r"(\d+)/(\d+)", freq)
-        if row["qualifier"] == "NOT":
-            ev[3] = True
-        elif frac and int(frac.group(2)) > 0:
-            ev[0] += min(int(frac.group(1)), int(frac.group(2)))
-            ev[1] += int(frac.group(2))
+        if row["disease_name"] and not labels.get(row["database_id"]):
+            labels[row["database_id"]] = row["disease_name"]
         else:
-            other: float | str
-            if freq in ("", "-"):
-                other = MISSING_F
-            elif freq in FREQUENCY_TERMS:
-                other = FREQUENCY_TERMS[freq]
-            elif freq == EXCLUDED_FREQUENCY:
-                other = "absent"
-            elif pct := re.fullmatch(r"(\d+(?:\.\d+)?)%", freq):
-                f = min(1.0, float(pct.group(1)) / 100)
-                other = f if f > 0 else "absent"
-            else:
-                other = MISSING_F
-            if other == "absent":
-                ev[3] = True
-            elif ev[2] is None or float(other) > ev[2]:
-                ev[2] = other
+            labels.setdefault(row["database_id"], row["disease_name"])
+        ev = pairs[row["database_id"]].setdefault(term, [0, 0, None, False])
+        frac = re.fullmatch(r"(\d+)/(\d+)", freq)
+        if row["qualifier"] == "NOT" or freq == EXCLUDED_FREQUENCY:
+            continue
+        if frac:
+            denom = int(frac.group(2))
+            if denom > 0:
+                ev[0] += min(int(frac.group(1)), denom)
+                ev[1] += denom
+        elif freq in ("", "-"):
+            ev[3] = True
+        elif freq in FREQUENCY_TERMS:
+            f = FREQUENCY_TERMS[freq]
+            if ev[2] is None or f > ev[2]:
+                ev[2] = f
+        elif pct := re.fullmatch(r"(\d+(?:\.\d+)?)%", freq):
+            f = min(1.0, float(pct.group(1)) / 100)
+            if f > 0 and (ev[2] is None or f > ev[2]):
+                ev[2] = f
+        else:
+            ev[3] = True
     a, b = FRACTION_PRIOR
     terms: dict[str, dict[str, float]] = {}
     for disease, by_term in pairs.items():
-        for term, (m, n, other, _absent) in by_term.items():
-            value = (m + a) / (n + a + b) if m > 0 else other
-            if isinstance(value, float | int):
+        for term, (
+            m,
+            n,
+            quantified_other,
+            has_unquantified,
+        ) in by_term.items():
+            value: float | None
+            if n > 0:
+                if m > 0:
+                    value = (m + a) / (n + a + b)
+                elif quantified_other is not None:
+                    # 0/n combined with explicit positive categorical/% frequency
+                    value = float(quantified_other)
+                else:
+                    # Pure 0/n or 0/n + unquantified row: do not fall back to MISSING_F
+                    value = None
+            elif quantified_other is not None:
+                value = float(quantified_other)
+            elif has_unquantified:
+                value = MISSING_F
+            else:
+                value = None
+            if value is not None:
                 terms.setdefault(disease, {})[term] = value
     return terms, labels
 
 
-def parse_genes_to_phenotype(path: Path, hpoa: dict[str, Any]) -> dict[str, set[str]]:
-    """Gene symbol -> diseases with a positive HPOA annotation."""
+def _parse_genes_to_phenotype_with_ids(
+    path: Path, hpoa: dict[str, Any]
+) -> tuple[dict[str, set[str]], dict[str, str]]:
+    """Gene symbol -> diseases with a positive HPOA annotation, plus gene -> NCBI ID."""
     gene_dis: dict[str, set[str]] = defaultdict(set)
+    gene_ncbi: dict[str, str] = {}
     cols: list[str] | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
@@ -220,10 +247,24 @@ def parse_genes_to_phenotype(path: Path, hpoa: dict[str, Any]) -> dict[str, set[
         if cols is None:
             cols = fields
             continue
-        row = dict(zip(cols, fields, strict=False))
-        if row["gene_symbol"] and row["disease_id"] in hpoa:
-            gene_dis[row["gene_symbol"]].add(row["disease_id"])
+        row = dict(zip(cols, fields + [""] * (len(cols) - len(fields)), strict=False))
+        sym = row.get("gene_symbol", "").strip()
+        dis = row.get("disease_id", "").strip()
+        if sym and dis in hpoa:
+            gene_dis[sym].add(dis)
+            ncbi = row.get("ncbi_gene_id", "").strip()
+            if ncbi and ncbi != "-" and sym not in gene_ncbi:
+                gene_ncbi[sym] = ncbi
+    return gene_dis, gene_ncbi
+
+
+def parse_genes_to_phenotype(path: Path, hpoa: dict[str, Any]) -> dict[str, set[str]]:
+    """Gene symbol -> diseases with a positive HPOA annotation."""
+    gene_dis, _ = _parse_genes_to_phenotype_with_ids(path, hpoa)
     return gene_dis
+
+
+_MONDO_EQUIV_RE = re.compile(r"\bMONDO:equivalentTo\b")
 
 
 def parse_mondo_equivalences(path: Path) -> dict[str, set[str]]:
@@ -244,8 +285,8 @@ def parse_mondo_equivalences(path: Path) -> dict[str, set[str]]:
             omim, orpha, obsolete = [], [], False
         elif line.startswith("is_obsolete: true"):
             obsolete = True
-        elif line.startswith("xref: ") and "MONDO:equivalentTo" in line:
-            ref = line[6:].split(" ", 1)[0]
+        elif line.startswith("xref: ") and _MONDO_EQUIV_RE.search(line):
+            ref = line[6:].split(None, 1)[0]
             if ref.startswith("OMIM:") and ref[5:].isdigit():
                 omim.append(ref)
             elif ref.startswith("Orphanet:") and ref[9:].isdigit():
@@ -264,6 +305,9 @@ def build_index(
     mondo_obo: Path | None = None,
     *,
     merge_orpha: bool = True,
+    null_draws: int = DEFAULT_NULL_DRAWS,
+    null_max_k: int = DEFAULT_NULL_MAX_K,
+    null_seed: int = DEFAULT_NULL_SEED,
     meta: dict[str, Any] | None = None,
 ) -> DiseaseIndex:
     """Build the index; with ``merge_orpha`` OMIM diseases also get their ORPHA twins' rows."""
@@ -272,21 +316,37 @@ def build_index(
     labels, parents, aliases = parse_hp_json(hp_json)
     closure = phenotype_closure(labels, parents, aliases)
     hpoa, hpoa_labels = parse_hpoa(hpoa_path, aliases)
+    equivalents = parse_mondo_equivalences(mondo_obo) if mondo_obo is not None else {}
 
     # IC(t) = -ln(n(t)/N) over diseases with >= 1 positive phenotype-subtree term.
+    # When merge_orpha is enabled, deduplicate ORPHA twins that fold into an OMIM entry in hpoa.
+    folded_orphas: set[str] = set()
+    if merge_orpha:
+        for omim_id, orpha_ids in equivalents.items():
+            if omim_id in hpoa:
+                folded_orphas.update(orpha_ids)
+
     counts: dict[str, int] = defaultdict(int)
     total = 0
-    for terms in hpoa.values():
+    for dis_id, terms in hpoa.items():
+        if merge_orpha and dis_id in folded_orphas:
+            continue
         reached: set[str] = set()
         for t in terms:
             reached |= closure.get(t, set())
+        if merge_orpha and dis_id in equivalents:
+            for orpha_id in equivalents[dis_id]:
+                for t in hpoa.get(orpha_id, ()):
+                    reached |= closure.get(t, set())
         if reached:
             total += 1
             for anc in reached:
                 counts[anc] += 1
     ic_of = {t: -math.log(n / total) for t, n in counts.items()}
 
-    gene_dis = parse_genes_to_phenotype(genes_to_phenotype, hpoa)
+    gene_dis, gene_ncbi_ids = _parse_genes_to_phenotype_with_ids(
+        genes_to_phenotype, hpoa
+    )
     linked: dict[str, dict[str, float]] = {}
     for diseases in gene_dis.values():
         for d in diseases:
@@ -336,7 +396,6 @@ def build_index(
                 rows[ti] = f
         return rows
 
-    equivalents = parse_mondo_equivalences(mondo_obo) if mondo_obo is not None else {}
     twins: dict[int, list[int]] = {}
     ann_term: list[int] = []
     ann_f: list[float] = []
@@ -367,7 +426,7 @@ def build_index(
                         rows[ti] = (f, SOURCE_ORPHA)
                         gained = True
             n_enriched += gained
-        for ti, (f, src) in rows.items():
+        for ti, (f, src) in sorted(rows.items()):
             ann_term.append(ti)
             ann_f.append(f)
             ann_source.append(src)
@@ -379,6 +438,22 @@ def build_index(
         if any(d in d_index for d in ds)
     }
     info = dict(meta or {})
+    sources_info: dict[str, dict[str, str]] = {
+        k: dict(v)
+        for k, v in (info.get("sources") or {}).items()
+        if isinstance(v, dict)
+    }
+    input_files: list[tuple[str, Path]] = [
+        ("hp.json", hp_json),
+        ("phenotype.hpoa", hpoa_path),
+        ("genes_to_phenotype.txt", genes_to_phenotype),
+    ]
+    if mondo_obo is not None:
+        input_files.append(("mondo.obo", mondo_obo))
+    for name, fpath in input_files:
+        entry = sources_info.setdefault(name, {})
+        entry["sha256"] = sha256_file(fpath)
+
     info.update(
         {
             "builder_version": BUILDER_VERSION,
@@ -389,10 +464,11 @@ def build_index(
             "n_genes": len(gene_diseases),
             "n_omim_enriched": n_enriched,
             "n_twin_groups": len(twins),
+            "sources": sources_info,
             "licences": LICENCE_NOTES,
         }
     )
-    return DiseaseIndex(
+    built = DiseaseIndex(
         term_ids=ids,
         term_labels=[labels[t] for t in ids],
         aliases={a: t for a, t in aliases.items() if t in index},
@@ -402,11 +478,14 @@ def build_index(
         anc_idx=anc_idx,
         disease_ids=disease_ids,
         disease_labels=[hpoa_labels.get(d, d) for d in disease_ids],
-        dis_ptr=np.asarray(ptr),
+        dis_ptr=np.asarray(ptr, dtype=np.int64),
         ann_term=np.asarray(ann_term, dtype=np.int64),
         ann_f=f32(ann_f),
         ann_source=np.asarray(ann_source, dtype=np.int8),
         gene_diseases=gene_diseases,
+        gene_ncbi_ids={
+            g: gene_ncbi_ids[g] for g in gene_diseases if g in gene_ncbi_ids
+        },
         twins=twins,
         other_terms=sorted(
             {t for t in labels if t not in index}
@@ -414,6 +493,19 @@ def build_index(
         ),
         meta=info,
     )
+    if null_draws > 0:
+        null_pair = build_empirical_null(
+            built, max_k=null_max_k, n_draws=null_draws, seed=null_seed
+        )
+        if null_pair is not None:
+            built.null_disease_scores, built.null_gene_scores = null_pair
+            built.meta["null_model"] = {
+                "method": "pooled_antichain_empirical",
+                "seed": null_seed,
+                "n_draws": int(built.null_disease_scores.shape[1]),
+                "max_k": int(built.null_disease_scores.shape[0]),
+            }
+    return built
 
 
 # --- Sources ------------------------------------------------------------------

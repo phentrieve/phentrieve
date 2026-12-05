@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import time
 from typing import Any
 
@@ -26,6 +28,30 @@ from phentrieve.llm.types import LLMResponse
 logger = logging.getLogger(__name__)
 
 
+_GEMMA4_RE = re.compile(r"(?:^|[:/_-])gemma-?4(?:$|[:/_-])")
+
+
+def _parse_env_num_ctx() -> int | None:
+    raw = os.getenv("PHENTRIEVE_OLLAMA_NUM_CTX")
+    if not raw or not raw.strip():
+        return None
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid PHENTRIEVE_OLLAMA_NUM_CTX=%r (expected positive integer)",
+            raw,
+        )
+        return None
+    if val <= 0:
+        logger.warning(
+            "Ignoring non-positive PHENTRIEVE_OLLAMA_NUM_CTX=%r (expected positive integer)",
+            raw,
+        )
+        return None
+    return val
+
+
 class OllamaStructuredOutputProvider(LLMProvider):
     provider_name = "ollama"
 
@@ -38,6 +64,7 @@ class OllamaStructuredOutputProvider(LLMProvider):
         temperature: float = DEFAULT_PROVIDER_TEMPERATURE,
         timeout_seconds: int = DEFAULT_OLLAMA_TIMEOUT_SECONDS,
         transient_retries: int = DEFAULT_PROVIDER_TRANSIENT_RETRIES,
+        num_ctx: int | None = None,
     ) -> None:
         super().__init__()
         self.model_name = model_name
@@ -50,6 +77,7 @@ class OllamaStructuredOutputProvider(LLMProvider):
         self.max_tokens = DEFAULT_PROVIDER_MAX_TOKENS
         self.timeout_seconds = timeout_seconds
         self.transient_retries = transient_retries
+        self.num_ctx = num_ctx if num_ctx is not None else _parse_env_num_ctx()
         self._counting_mode = "estimated"
 
     @property
@@ -71,6 +99,8 @@ class OllamaStructuredOutputProvider(LLMProvider):
         }
         if self.seed is not None:
             options["seed"] = self.seed
+        if self.num_ctx is not None:
+            options["num_ctx"] = self.num_ctx
 
         response, request_count = self._post_with_transient_retry(payload=payload)
 
@@ -197,12 +227,12 @@ class OllamaStructuredOutputProvider(LLMProvider):
                 else None
             ),
             sleep_fn=time.sleep,
-            catch_exceptions=(httpx.TimeoutException, httpx.HTTPStatusError),
+            catch_exceptions=(httpx.TransportError, httpx.HTTPStatusError),
         )
 
     @staticmethod
     def _is_retryable_error(exc: Exception) -> bool:
-        if isinstance(exc, httpx.TimeoutException):
+        if isinstance(exc, httpx.TransportError):
             return True
         return (
             isinstance(exc, httpx.HTTPStatusError)
@@ -210,9 +240,7 @@ class OllamaStructuredOutputProvider(LLMProvider):
         )
 
     def _should_disable_thinking(self) -> bool:
-        normalized_name = self.model_name.strip().lower()
-        base_name = normalized_name.split(":", 1)[0]
-        return base_name == "gemma4"
+        return bool(_GEMMA4_RE.search(self.model_name.strip().lower()))
 
     def _post_structured_with_transient_retry(
         self,
@@ -246,6 +274,8 @@ class OllamaStructuredOutputProvider(LLMProvider):
             payload["think"] = False
         if self.seed is not None:
             options["seed"] = self.seed
+        if self.num_ctx is not None:
+            options["num_ctx"] = self.num_ctx
 
         return self._post_with_transient_retry(payload=payload)
 

@@ -43,6 +43,13 @@ def test_roundtrip_keeps_tables_and_scores(
     assert loaded.twins == mini_index.twins
     assert loaded.aliases == mini_index.aliases
     assert loaded.other_terms == mini_index.other_terms
+    assert loaded.gene_ncbi_ids == mini_index.gene_ncbi_ids
+    assert loaded.null_disease_scores is not None
+    assert loaded.null_gene_scores is not None
+    np.testing.assert_array_equal(
+        loaded.null_disease_scores, mini_index.null_disease_scores
+    )
+    np.testing.assert_array_equal(loaded.null_gene_scores, mini_index.null_gene_scores)
     assert loaded.meta["hpo_version"] == "v2026-09-01"
     profile = [
         ProfileTerm("HP:0000003", "affirmed"),

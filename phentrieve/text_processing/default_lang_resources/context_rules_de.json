@@ -51,6 +51,26 @@
       }
     },
     {
+      "literal": "keinem",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve-issue-597",
+        "language": "de",
+        "type": "negation"
+      }
+    },
+    {
+      "literal": "verneint",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve-issue-597",
+        "language": "de",
+        "type": "negation"
+      }
+    },
+    {
       "literal": "nicht",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",

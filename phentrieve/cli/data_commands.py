@@ -139,6 +139,7 @@ def prepare_disease_index(
         read_index_info,
     )
     from phentrieve.disease_matching.index_builder import (
+        BUILDER_VERSION,
         build_index,
         fetch_sources,
         resolve_mondo_version,
@@ -147,6 +148,7 @@ def prepare_disease_index(
 
     setup_logging_cli(debug=debug)
     index_dir = default_index_dir(data_dir)
+    want_merge = not no_orpha_merge
     # An incomplete or damaged index (interrupted save) is rebuilt without --force.
     if index_is_valid(index_dir) and not force:
         built = read_index_info(index_dir) or {}
@@ -159,12 +161,16 @@ def prepare_disease_index(
             # "latest" is not a pin: keep the existing index
             if wanted and wanted.lower() != "latest" and built.get(key) != wanted
         ]
+        if built.get("builder_version") != BUILDER_VERSION:
+            stale.append(f"builder {built.get('builder_version')} -> {BUILDER_VERSION}")
+        if built.get("merge_orpha") != want_merge:
+            stale.append(f"merge_orpha {built.get('merge_orpha')} -> {want_merge}")
         if not stale:
             typer.echo(
                 f"Disease index already present in {index_dir} (use --force to rebuild)."
             )
             return
-        typer.echo(f"Disease index versions differ ({', '.join(stale)}); rebuilding.")
+        typer.echo(f"Disease index settings differ ({', '.join(stale)}); rebuilding.")
     try:
         hpo_tag = resolve_hpo_version(hpo_version)
         mondo_tag = resolve_mondo_version(mondo_version)

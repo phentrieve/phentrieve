@@ -79,6 +79,13 @@ class _LazyRootGroup(TyperGroup):
             ),
         ),
         (
+            "disease",
+            _LazyTyperProxy(
+                import_path="phentrieve.cli.disease_commands:app",
+                help_text="Rank rare diseases or genes from HPO profiles or Phenopackets.",
+            ),
+        ),
+        (
             "text",
             _LazyTyperProxy(
                 import_path="phentrieve.cli.text_commands:app",
@@ -240,6 +247,11 @@ def main_callback(
 
 # Register command groups (lazy groups are placeholders swapped by _LazyRootGroup)
 app.add_typer(typer.Typer(), name="data", help="Manage HPO data.")
+app.add_typer(
+    typer.Typer(),
+    name="disease",
+    help="Rank rare diseases or genes from HPO profiles or Phenopackets.",
+)
 app.add_typer(typer.Typer(), name="index", help="Manage vector indexes.")
 app.add_typer(
     typer.Typer(), name="text", help="Process and analyze research phenotype text."

@@ -172,7 +172,14 @@ class TestCliAppConfiguration:
         command_names = {cmd.name for cmd in app.registered_groups}
 
         # Assert all expected groups are registered
-        expected_groups = {"data", "index", "text", "benchmark", "similarity"}
+        expected_groups = {
+            "data",
+            "disease",
+            "index",
+            "text",
+            "benchmark",
+            "similarity",
+        }
         assert expected_groups.issubset(command_names)
 
     def test_query_command_registered(self):

@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-INDEX_FORMAT_VERSION = 1
+INDEX_FORMAT_VERSION = 2
 INDEX_DIRNAME = "disease_index"
 INDEX_ARRAYS_FILENAME = "disease_index.npz"
 INDEX_META_FILENAME = "disease_index.json"
@@ -61,6 +61,9 @@ class DiseaseIndex:
     other_terms: list[str] = field(
         default_factory=list
     )  # HPO ids outside the phenotype subtree
+    gene_ncbi_ids: dict[str, str] = field(default_factory=dict)
+    null_disease_scores: np.ndarray | None = None
+    null_gene_scores: np.ndarray | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
     term_index: dict[str, int] = field(init=False, repr=False)
@@ -69,7 +72,7 @@ class DiseaseIndex:
     ann_factor: np.ndarray = field(init=False, repr=False)
     freq_sum: np.ndarray = field(init=False, repr=False)
     disease_genes: list[list[str]] = field(init=False, repr=False)
-    twin_of: dict[int, int] = field(init=False, repr=False)
+    twin_of: dict[int, list[int]] = field(init=False, repr=False)
     other_term_set: frozenset[str] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -87,7 +90,11 @@ class DiseaseIndex:
             for d in ds:
                 genes[d].append(gene)
         self.disease_genes = genes
-        self.twin_of = {o: d for d, orphas in self.twins.items() for o in orphas}
+        twin_of: dict[int, list[int]] = {}
+        for d, orphas in sorted(self.twins.items()):
+            for o in orphas:
+                twin_of.setdefault(o, []).append(d)
+        self.twin_of = twin_of
         self.other_term_set = frozenset(self.other_terms)
 
     @property
@@ -116,18 +123,22 @@ class DiseaseIndex:
         tmp = arrays_path.with_name(arrays_path.name + ".part")
         part_files: list[Path] = [tmp]
         try:
+            arrays_out: dict[str, Any] = {
+                "ic": self.ic,
+                "self_ic": self.self_ic,
+                "anc_ptr": self.anc_ptr,
+                "anc_idx": self.anc_idx,
+                "dis_ptr": self.dis_ptr,
+                "ann_term": self.ann_term,
+                "ann_f": self.ann_f,
+                "ann_source": self.ann_source,
+            }
+            if self.null_disease_scores is not None:
+                arrays_out["null_disease_scores"] = self.null_disease_scores
+            if self.null_gene_scores is not None:
+                arrays_out["null_gene_scores"] = self.null_gene_scores
             with tmp.open("wb") as fh:
-                np.savez_compressed(
-                    fh,
-                    ic=self.ic,
-                    self_ic=self.self_ic,
-                    anc_ptr=self.anc_ptr,
-                    anc_idx=self.anc_idx,
-                    dis_ptr=self.dis_ptr,
-                    ann_term=self.ann_term,
-                    ann_f=self.ann_f,
-                    ann_source=self.ann_source,
-                )
+                np.savez_compressed(fh, **arrays_out)
             meta = dict(self.meta)
             meta["format_version"] = INDEX_FORMAT_VERSION
             meta["arrays_sha256"] = _sha256(tmp)
@@ -139,6 +150,7 @@ class DiseaseIndex:
                 "disease_ids": self.disease_ids,
                 "disease_labels": self.disease_labels,
                 "gene_diseases": self.gene_diseases,
+                "gene_ncbi_ids": self.gene_ncbi_ids,
                 "twins": {str(k): v for k, v in self.twins.items()},
                 "other_terms": self.other_terms,
             }
@@ -268,8 +280,11 @@ def load_index(index_dir: Path) -> DiseaseIndex:
             ann_f=data["ann_f"],
             ann_source=data["ann_source"],
             gene_diseases={g: list(v) for g, v in payload["gene_diseases"].items()},
+            gene_ncbi_ids=dict(payload.get("gene_ncbi_ids", {})),
             twins={int(k): list(v) for k, v in payload["twins"].items()},
             other_terms=payload.get("other_terms", []),
+            null_disease_scores=data.get("null_disease_scores"),
+            null_gene_scores=data.get("null_gene_scores"),
             meta=meta,
         )
     except Exception as error:  # noqa: BLE001 - any damage means "not available"
