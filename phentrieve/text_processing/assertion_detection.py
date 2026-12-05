@@ -250,6 +250,8 @@ def _is_cue_match(text_lower: str, cue_lower: str, index: int) -> bool:
     Returns:
         True if cue matches with proper word boundaries
     """
+    if not cue_lower:
+        return False
     # Check character before the cue (must be start of string or non-alphanumeric)
     if index > 0:
         char_before = text_lower[index - 1]
@@ -257,9 +259,10 @@ def _is_cue_match(text_lower: str, cue_lower: str, index: int) -> bool:
         if char_before.isalnum() or char_before == "-":
             return False
 
-    # Check character after the cue (must be end of string or non-alphanumeric)
+    # Check character after the cue (only when cue ends with an alphanumeric char;
+    # cues ending in punctuation like French elision "pas d'" already end on a boundary)
     cue_end = index + len(cue_lower)
-    if cue_end < len(text_lower):
+    if cue_end < len(text_lower) and cue_lower[-1].isalnum():
         char_after = text_lower[cue_end]
         # "non-progressive" is a compound adjective, not the negation cue "non"
         if char_after.isalnum() or char_after == "-":
@@ -369,6 +372,7 @@ def load_context_cues(
                 for rule in context_data.get("context_rules", [])
                 if rule.get("category") == category
                 and direction in (None, rule.get("direction"))
+                and str(rule.get("literal", "")).strip()
             )
         except (FileNotFoundError, AttributeError, KeyError):
             continue
@@ -831,7 +835,9 @@ class KeywordAssertionDetector(AssertionDetector):
         )
 
         for cue in lang_normality_cues:
-            cue_lower = cue.lower()
+            cue_lower = cue.strip().lower()
+            if not cue_lower:
+                continue
             span = _find_cue_span(text_lower, cue_lower)
 
             if span is not None:

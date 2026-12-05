@@ -193,11 +193,11 @@ class TestPhenopacketUtils:
         assert "phentrieve" in meta["createdBy"]
         assert meta["phenopacketSchemaVersion"] == "2.0"
 
-        # Check HPO resource
+        # Check HPO and ECO resources (ECO:0007636 is emitted in evidence)
         resources = meta["resources"]
-        assert len(resources) == 1
-        assert resources[0]["id"] == "hp"
-        assert resources[0]["namespacePrefix"] == "HP"
+        assert len(resources) == 2
+        assert {r["id"] for r in resources} == {"hp", "eco"}
+        assert {r["namespacePrefix"] for r in resources} == {"HP", "ECO"}
 
     def test_format_as_phenopacket_v2_with_metadata_parameters(self):
         """Test phenopacket with embedding model metadata."""

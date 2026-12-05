@@ -956,11 +956,16 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         len(text),
     )
 
+    provider_candidates: dict[str, Any] = {
+        "llm_model": llm_model,
+        "llm_provider": llm_provider,
+        "llm_base_url": llm_base_url,
+    }
+    if kwargs.get("seed") is not None:
+        provider_candidates["seed"] = kwargs["seed"]
     provider_factory_kwargs = _build_provider_factory_kwargs(
         provider_factory,
-        llm_model=llm_model,
-        llm_provider=llm_provider,
-        llm_base_url=llm_base_url,
+        **provider_candidates,
     )
     provider = provider_factory(**provider_factory_kwargs)
     cancel_event = kwargs.get("cancel_event")
@@ -1134,6 +1139,8 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         "num_aggregated_hpo_terms": len(adapted_terms),
         "token_input": result.meta.token_input,
         "token_output": result.meta.token_output,
+        "token_count_source": getattr(result.meta, "token_count_source", None),
+        "token_usage": dict(getattr(result.meta, "token_usage", {}) or {}),
         "observability": {
             "request_count": int(result.meta.request_count or 0),
             # Per-phase wall-clock so the multi-second LLM latency is

@@ -109,6 +109,48 @@
       "metadata": {"source": "context-additions", "language": "es"}
     },
     {
+      "literal": "niega",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "negativa para",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "excluida",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "excluidos",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "excluidas",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "fue descartada",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
+      "literal": "fueron descartadas",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es"}
+    },
+    {
       "literal": "sin embargo",
       "category": "TERMINATE",
       "direction": "TERMINATE",
@@ -143,6 +185,24 @@
       "category": "PSEUDO",
       "direction": "PSEUDO",
       "metadata": {"source": "context-pseudo", "language": "es", "note": "Double negative"}
+    },
+    {
+      "literal": "no excluida",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es", "note": "Double negative"}
+    },
+    {
+      "literal": "no excluidos",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es", "note": "Double negative"}
+    },
+    {
+      "literal": "no excluidas",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve-issue-597", "language": "es", "note": "Double negative"}
     },
     {
       "literal": "no se puede descartar",

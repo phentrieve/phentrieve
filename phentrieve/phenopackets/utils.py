@@ -13,11 +13,13 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from phenopackets import (
     Evidence,
     ExternalReference,
+    Individual,
     MetaData,
     OntologyClass,
     Phenopacket,
     PhenotypicFeature,
     Resource,
+    Sex,
     TimeElement,
 )
 
@@ -287,6 +289,10 @@ def format_as_phenopacket_v2(
     input_text: str | None = None,
     ancestors_map: Mapping[str, frozenset[str]] | None = None,
     slot_roots: Mapping[str, str] | None = None,
+    phenopacket_id: str | None = None,
+    subject_id: str | None = None,
+    subject_sex: str | None = None,
+    created: datetime.datetime | None = None,
 ) -> str:
     """Format HPO extraction results as a Phenopacket v2 JSON string.
 
@@ -335,6 +341,10 @@ def format_as_phenopacket_v2(
             input_text=input_text,
             ancestors_map=ancestors_map,
             slot_roots=slot_roots,
+            phenopacket_id=phenopacket_id,
+            subject_id=subject_id,
+            subject_sex=subject_sex,
+            created=created,
         )
     elif aggregated_results is not None and len(aggregated_results) > 0:
         return _format_from_aggregated_results(
@@ -345,17 +355,24 @@ def format_as_phenopacket_v2(
             input_text=input_text,
             ancestors_map=ancestors_map,
             slot_roots=slot_roots,
+            phenopacket_id=phenopacket_id,
+            subject_id=subject_id,
+            subject_sex=subject_sex,
+            created=created,
         )
     else:
         # Return valid empty Phenopacket instead of raw "{}" string
-        phenopacket_id = f"phentrieve-phenopacket-{uuid.uuid4()}"
+        resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
         return _create_phenopacket_json(
-            phenopacket_id,
+            resolved_id,
             [],
             phentrieve_version=phentrieve_version,
             embedding_model=embedding_model,
             hpo_version=hpo_version,
             input_text=input_text,
+            subject_id=subject_id,
+            subject_sex=subject_sex,
+            created=created,
         )
 
 
@@ -370,6 +387,10 @@ def export_phenopacket_bundle(
     include_annotation_sidecar: bool = False,
     ancestors_map: Mapping[str, frozenset[str]] | None = None,
     slot_roots: Mapping[str, str] | None = None,
+    phenopacket_id: str | None = None,
+    subject_id: str | None = None,
+    subject_sex: str | None = None,
+    created: datetime.datetime | None = None,
 ) -> dict[str, Any]:
     """Export a strict Phenopacket JSON string and optional annotation sidecar."""
     resolved_phentrieve_version = phentrieve_version
@@ -394,6 +415,10 @@ def export_phenopacket_bundle(
         input_text=input_text,
         ancestors_map=ancestors_map,
         slot_roots=slot_roots,
+        phenopacket_id=phenopacket_id,
+        subject_id=subject_id,
+        subject_sex=subject_sex,
+        created=created,
     )
 
     annotation_sidecar = None
@@ -441,6 +466,10 @@ def _format_from_chunk_results(
     input_text: str | None = None,
     ancestors_map: Mapping[str, frozenset[str]] | None = None,
     slot_roots: Mapping[str, str] | None = None,
+    phenopacket_id: str | None = None,
+    subject_id: str | None = None,
+    subject_sex: str | None = None,
+    created: datetime.datetime | None = None,
 ) -> str:
     """Format phenopacket from chunk-level results with text evidence.
 
@@ -461,7 +490,7 @@ def _format_from_chunk_results(
     Returns:
         A JSON string representing the Phenopacket.
     """
-    phenopacket_id = f"phentrieve-phenopacket-{uuid.uuid4()}"
+    resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
     normalized_records = _normalize_export_records(chunk_results=chunk_results)
     selected_records = _select_export_records(normalized_records)
     merged_modifiers_list = [
@@ -501,12 +530,15 @@ def _format_from_chunk_results(
         )
 
     return _create_phenopacket_json(
-        phenopacket_id,
+        resolved_id,
         phenotypic_features,
         phentrieve_version=phentrieve_version,
         embedding_model=embedding_model,
         hpo_version=hpo_version,
         input_text=input_text,
+        subject_id=subject_id,
+        subject_sex=subject_sex,
+        created=created,
     )
 
 
@@ -518,6 +550,10 @@ def _format_from_aggregated_results(
     input_text: str | None = None,
     ancestors_map: Mapping[str, frozenset[str]] | None = None,
     slot_roots: Mapping[str, str] | None = None,
+    phenopacket_id: str | None = None,
+    subject_id: str | None = None,
+    subject_sex: str | None = None,
+    created: datetime.datetime | None = None,
 ) -> str:
     """Format phenopacket from aggregated results (legacy/fallback format).
 
@@ -534,7 +570,7 @@ def _format_from_aggregated_results(
     Returns:
         A JSON string representing the Phenopacket.
     """
-    phenopacket_id = f"phentrieve-phenopacket-{uuid.uuid4()}"
+    resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
 
     sorted_results = sorted(
         aggregated_results, key=lambda x: _coerce_rank(x.get("rank", 0))
@@ -571,12 +607,15 @@ def _format_from_aggregated_results(
         )
 
     return _create_phenopacket_json(
-        phenopacket_id,
+        resolved_id,
         phenotypic_features,
         phentrieve_version=phentrieve_version,
         embedding_model=embedding_model,
         hpo_version=hpo_version,
         input_text=input_text,
+        subject_id=subject_id,
+        subject_sex=subject_sex,
+        created=created,
     )
 
 
@@ -651,23 +690,13 @@ def _create_phenopacket_json(
     embedding_model: str | None = None,
     hpo_version: str = "unknown",
     input_text: str | None = None,
+    subject_id: str | None = None,
+    subject_sex: str | None = None,
+    created: datetime.datetime | None = None,
 ) -> str:
-    """Create the final Phenopacket JSON from components.
-
-    Args:
-        phenopacket_id: Unique identifier for the phenopacket.
-        phenotypic_features: List of PhenotypicFeature objects.
-        phentrieve_version: Phentrieve version string.
-        embedding_model: Name of embedding model used.
-        hpo_version: HPO version string.
-        input_text: Original input text for provenance tracking.
-
-    Returns:
-        A JSON string representing the Phenopacket.
-    """
-    # Create MetaData
+    """Create the final Phenopacket JSON from components."""
     created_timestamp = Timestamp()
-    created_timestamp.FromDatetime(datetime.datetime.now(datetime.UTC))
+    created_timestamp.FromDatetime(created or datetime.datetime.now(datetime.UTC))
 
     # Build external references for tool provenance
     external_references = []
@@ -707,14 +736,36 @@ def _create_phenopacket_json(
                 version=hpo_version,
                 namespace_prefix="HP",
                 iri_prefix="http://purl.obolibrary.org/obo/HP_",
-            )
+            ),
+            Resource(
+                id="eco",
+                name="Evidence & Conclusion Ontology",
+                url="http://purl.obolibrary.org/obo/eco.owl",
+                version="2024-03-28",
+                namespace_prefix="ECO",
+                iri_prefix="http://purl.obolibrary.org/obo/ECO_",
+            ),
         ],
         phenopacket_schema_version=VERIFIED_PHENOPACKET_SCHEMA_VERSION,
     )
 
+    subject: Individual | None = None
+    if subject_id and subject_id.strip():
+        sex_enum = Sex.UNKNOWN_SEX
+        if subject_sex and subject_sex.strip():
+            normalized_sex = subject_sex.strip().upper()
+            valid_sexes = Sex.keys()
+            if normalized_sex not in valid_sexes:
+                raise ValueError(
+                    f"Invalid subject_sex {subject_sex!r}; expected one of {valid_sexes}"
+                )
+            sex_enum = Sex.Value(normalized_sex)
+        subject = Individual(id=subject_id.strip(), sex=sex_enum)
+
     # Create Phenopacket
     phenopacket = Phenopacket(
         id=phenopacket_id,
+        subject=subject,
         phenotypic_features=phenotypic_features,
         meta_data=meta_data,
     )
