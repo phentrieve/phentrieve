@@ -445,6 +445,20 @@ def interactive_text_mode(
     console.print("[green]Models loaded successfully![/green]")
     console.print()
 
+    # Build the text processing pipeline once and reuse it across prompts
+    try:
+        pipeline = TextProcessingPipeline(
+            language=language,
+            chunking_pipeline_config=chunking_pipeline_config,
+            assertion_config=assertion_config,
+            sbert_model_for_semantic_chunking=sbert_model_for_chunking,
+        )
+    except Exception as e:
+        console.print(f"[red]Error creating pipeline: {e}[/red]")
+        if debug:
+            traceback.print_exc()
+        raise typer.Exit(code=1)
+
     # Track annotation position
     show_annotations_above = annotations_above
 
@@ -532,20 +546,6 @@ def interactive_text_mode(
 
             # Process the text
             start_time = time.time()
-
-            # Create the pipeline for this text
-            try:
-                pipeline = TextProcessingPipeline(
-                    language=language,
-                    chunking_pipeline_config=chunking_pipeline_config,
-                    assertion_config=assertion_config,
-                    sbert_model_for_semantic_chunking=sbert_model_for_chunking,
-                )
-            except Exception as e:
-                console.print(f"[red]Error creating pipeline: {e}[/red]")
-                if debug:
-                    traceback.print_exc()
-                continue
 
             # Process the text through the pipeline
             try:

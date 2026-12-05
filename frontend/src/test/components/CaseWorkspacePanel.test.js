@@ -6,33 +6,6 @@ import * as directives from 'vuetify/directives';
 
 const vuetify = createVuetify({ components, directives });
 
-const cases = [
-  {
-    id: 'case-1',
-    label: 'Case 1',
-    phenotypes: [{ hpo_id: 'HP:0001250', label: 'Seizure' }],
-  },
-  {
-    id: 'case-2',
-    label: 'Case 2',
-    phenotypes: [],
-  },
-];
-
-async function mountPanel(props = {}) {
-  const component = (await import('../../components/CaseWorkspacePanel.vue')).default;
-  return mount(component, {
-    props: {
-      cases,
-      activeCaseId: 'case-1',
-      ...props,
-    },
-    global: {
-      plugins: [vuetify],
-    },
-  });
-}
-
 async function mountLegacyBridge({ locale = 'en', ...props } = {}) {
   const component = (await import('../../components/PhenotypeCollectionPanel.vue')).default;
   return mount(component, {
@@ -98,46 +71,7 @@ describe('PhenotypeCollectionPanel drawer (#464)', () => {
   });
 });
 
-describe('CaseWorkspacePanel', () => {
-  it('renders the case workspace title and case summaries', async () => {
-    const wrapper = await mountPanel();
-
-    expect(wrapper.text()).toContain('Case Workspace');
-    expect(wrapper.text()).toContain('Case 1');
-    expect(wrapper.text()).toContain('1 phenotypes');
-    expect(wrapper.text()).toContain('Case 2');
-    expect(wrapper.text()).toContain('0 phenotypes');
-  });
-
-  it('shows the active case summary and included phenotype preview', async () => {
-    const wrapper = await mountPanel();
-
-    expect(wrapper.text()).toContain('Active case');
-    expect(wrapper.text()).toContain('1 phenotype selected');
-    expect(wrapper.text()).toContain('Included phenotypes');
-    expect(wrapper.text()).toContain('Seizure');
-  });
-
-  it('emits create-case, add-all, and export-case actions', async () => {
-    const wrapper = await mountPanel();
-
-    await wrapper.get('[data-testid="create-case-button"]').trigger('click');
-    await wrapper.get('[data-testid="add-all-button"]').trigger('click');
-    await wrapper.get('[data-testid="export-case-button"]').trigger('click');
-
-    expect(wrapper.emitted('create-case')).toHaveLength(1);
-    expect(wrapper.emitted('add-all')).toHaveLength(1);
-    expect(wrapper.emitted('export-case')).toHaveLength(1);
-  });
-
-  it('emits select-case when a case is clicked', async () => {
-    const wrapper = await mountPanel();
-
-    await wrapper.get('[data-testid="case-item-case-2"]').trigger('click');
-
-    expect(wrapper.emitted('select-case')).toEqual([['case-2']]);
-  });
-
+describe('PhenotypeCollectionPanel actions', () => {
   it('only clears the collection on a second click', async () => {
     const wrapper = await mountLegacyBridge({
       phenotypes: [{ hpo_id: 'HP:0001250', label: 'Seizure', assertion_status: 'affirmed' }],

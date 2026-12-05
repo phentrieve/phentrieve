@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -56,13 +57,6 @@ def _collection_name(collection: object) -> str:
     if isinstance(collection, str):
         return collection
     return str(cast(Any, collection).name)
-
-
-def _collection_from_list_entry(client: object, collection: object) -> object:
-    """Resolve ChromaDB 0.6 name-list entries to collection objects."""
-    if isinstance(collection, str):
-        return cast(Any, client).get_collection(collection)
-    return collection
 
 
 def create_bundle(
@@ -416,41 +410,15 @@ def _validate_collection_provenance(
     return dimension
 
 
-def _get_index_dimension(index_dir: Path) -> int:
-    """
-    Get embedding dimension from ChromaDB index.
-
-    Args:
-        index_dir: Path to ChromaDB index directory
-
-    Returns:
-        Embedding dimension (default: 768)
-    """
-    try:
-        import chromadb
-
-        vector_store_config = VectorStoreConfig(
-            path=str(index_dir),
-            collection_name="_bundle_dimension_probe",
-        )
-        client = chromadb.PersistentClient(
-            path=str(index_dir),
-            settings=vector_store_config.to_chromadb_settings(),
-        )
-        collections = client.list_collections()
-        if collections:
-            # Get dimension from first collection's metadata or peek
-            collection = cast(Any, _collection_from_list_entry(client, collections[0]))
-            # Try to peek at an embedding
-            result = collection.peek(limit=1)
-            embeddings = result.get("embeddings") if result else None
-            if embeddings is not None and len(embeddings) > 0:
-                return len(embeddings[0])
-    except Exception as e:
-        logger.warning(f"Could not determine embedding dimension: {e}")
-
-    # Default dimension for most models
-    return 768
+def _stop_chroma_client(client: Any) -> None:
+    """Release a PersistentClient's SQLite/HNSW system handle if exposed."""
+    system = getattr(client, "_system", None)
+    stop = getattr(system, "stop", None)
+    if callable(stop):
+        try:
+            stop()
+        except Exception as exc:
+            logger.debug("Ignoring error stopping Chroma client: %s", exc)
 
 
 def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
@@ -464,6 +432,7 @@ def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
     Returns:
         True if collection exists, False otherwise
     """
+    client = None
     try:
         import chromadb
 
@@ -481,6 +450,9 @@ def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
     except Exception as e:
         logger.warning(f"Could not verify collection existence: {e}")
         return False
+    finally:
+        if client is not None:
+            _stop_chroma_client(client)
 
 
 def extract_bundle(
@@ -489,7 +461,11 @@ def extract_bundle(
     verify_checksums: bool = True,
 ) -> BundleManifest:
     """
-    Extract a bundle to target directory.
+    Extract a bundle to target directory atomically via a staging directory.
+
+    Extraction and checksum verification run inside a sibling staging directory
+    before replacing live files so a corrupt archive or failed upgrade never
+    corrupts existing data.
 
     Args:
         bundle_path: Path to bundle tar.gz file
@@ -507,21 +483,57 @@ def extract_bundle(
 
     logger.info(f"Extracting bundle: {bundle_path}")
 
-    with tarfile.open(bundle_path, "r:gz") as tar:
-        # Use data filter for security (prevents path traversal attacks)
-        # Python 3.12+ has built-in filter, for earlier versions we validate manually
-        tar.extractall(path=target_dir, filter="data")  # noqa: S202
+    staging_dir = Path(tempfile.mkdtemp(prefix=".bundle_stage_", dir=str(target_dir)))
+    backup_dir: Path | None = None
+    replaced: list[tuple[Path, Path | None]] = []
+    try:
+        with tarfile.open(bundle_path, "r:gz") as tar:
+            # Use data filter for security (prevents path traversal attacks)
+            tar.extractall(path=staging_dir, filter="data")  # noqa: S202
 
-    # Load manifest
-    manifest_path = target_dir / "manifest.json"
-    if not manifest_path.exists():
-        raise ValueError("Bundle missing manifest.json")
+        # Load and verify manifest inside staging before touching target_dir
+        manifest_path = staging_dir / "manifest.json"
+        if not manifest_path.exists():
+            raise ValueError("Bundle missing manifest.json")
 
-    manifest = BundleManifest.load(manifest_path)
+        manifest = BundleManifest.load(manifest_path)
 
-    # Verify checksums if requested
-    if verify_checksums:
-        _verify_bundle_checksums(manifest, target_dir)
+        if verify_checksums:
+            _verify_bundle_checksums(manifest, staging_dir)
+
+        backup_dir = Path(
+            tempfile.mkdtemp(prefix=".bundle_backup_", dir=str(target_dir))
+        )
+        try:
+            for item in sorted(staging_dir.iterdir(), key=lambda p: p.name):
+                dest = target_dir / item.name
+                backup_path: Path | None = None
+                if dest.exists() or dest.is_symlink():
+                    backup_path = backup_dir / item.name
+                    shutil.move(str(dest), str(backup_path))
+                # Record before placing the new item so rollback always restores
+                # backed-up live data even if placing the replacement fails.
+                replaced.append((dest, backup_path))
+                if item.is_file() or item.is_symlink():
+                    os.replace(item, dest)
+                else:
+                    shutil.move(str(item), str(dest))
+        except Exception:
+            for dest, backup_path in reversed(replaced):
+                if dest.exists() or dest.is_symlink():
+                    if dest.is_dir() and not dest.is_symlink():
+                        shutil.rmtree(dest, ignore_errors=True)
+                    else:
+                        dest.unlink(missing_ok=True)
+                if backup_path is not None and (
+                    backup_path.exists() or backup_path.is_symlink()
+                ):
+                    shutil.move(str(backup_path), str(dest))
+            raise
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if backup_dir is not None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     logger.info(
         f"Extracted bundle: HPO {manifest.hpo_version}, "
@@ -784,12 +796,39 @@ def list_available_bundles(
     data_dir = data_dir or get_default_data_dir()
     index_base_dir = data_dir / "indexes"
 
+    existing_collections: set[str] | None = None
+    if (index_base_dir / "chroma.sqlite3").exists():
+        client = None
+        try:
+            import chromadb
+
+            vector_store_config = VectorStoreConfig(
+                path=str(index_base_dir),
+                collection_name="_bundle_list_probe",
+            )
+            client = chromadb.PersistentClient(
+                path=str(index_base_dir),
+                settings=vector_store_config.to_chromadb_settings(),
+            )
+            existing_collections = {
+                _collection_name(c) for c in client.list_collections()
+            }
+        except Exception as e:
+            logger.warning(f"Could not list ChromaDB collections: {e}")
+            existing_collections = None
+        finally:
+            if client is not None:
+                _stop_chroma_client(client)
+
     bundles = []
 
-    # Check each benchmark model - use ChromaDB collection check
+    # Check each benchmark model against the single collection snapshot
     for model_name in BENCHMARK_MODELS:
         collection_name = generate_collection_name(model_name)
-        has_collection = _verify_collection_exists(index_base_dir, collection_name)
+        if existing_collections is not None:
+            has_collection = collection_name in existing_collections
+        else:
+            has_collection = _verify_collection_exists(index_base_dir, collection_name)
 
         bundles.append(
             {

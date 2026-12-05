@@ -1051,17 +1051,23 @@ def prepare_hpo_data(
         + "."
     )
 
-    # 3. Initialize SQLite database
+    # 3. Initialize SQLite database in a sibling staging file for atomic replacement
     logger.info(f"Initializing HPO database at {db_path}...")
-    try:
-        # Remove existing database if force_update
-        if force_update and os.path.exists(db_path):
-            logger.info(f"Removing existing database: {db_path}")
-            os.remove(db_path)
+    tmp_db_path = Path(f"{db_path}.tmp.{os.getpid()}")
 
-        db = HPODatabase(db_path)
+    def _cleanup_sqlite_files(base: Path) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{base}{suffix}").unlink(missing_ok=True)
+
+    _cleanup_sqlite_files(tmp_db_path)
+    db: HPODatabase | None = None
+    try:
+        db = HPODatabase(tmp_db_path)
         db.initialize_schema()
     except Exception as e:
+        if db is not None:
+            db.close()
+        _cleanup_sqlite_files(tmp_db_path)
         return False, f"Failed to initialize database: {e}", None
 
     # 4. Extract and insert HPO terms into database
@@ -1071,6 +1077,7 @@ def prepare_hpo_data(
     if not terms_data:
         logger.warning("No terms extracted for database storage")
         db.close()
+        _cleanup_sqlite_files(tmp_db_path)
         return False, "No HPO terms could be extracted for storage", None
 
     logger.info(f"Inserting {len(terms_data)} HPO terms into database...")
@@ -1079,6 +1086,7 @@ def prepare_hpo_data(
         logger.info(f"Successfully inserted {num_inserted} HPO terms")
     except Exception as e:
         db.close()
+        _cleanup_sqlite_files(tmp_db_path)
         return False, f"Failed to insert HPO terms: {e}", None
 
     # 5. Compute Ancestors for ALL terms
@@ -1121,6 +1129,7 @@ def prepare_hpo_data(
         )
     except Exception as e:
         db.close()
+        _cleanup_sqlite_files(tmp_db_path)
         return False, f"Failed to insert graph metadata: {e}", None
 
     # 8. Optimize database
@@ -1146,10 +1155,18 @@ def prepare_hpo_data(
         db.set_metadata("include_obsolete", str(include_obsolete).lower())
         logger.info("Stored HPO version metadata: %s", resolved_version)
     except Exception as e:
-        logger.warning("Failed to store HPO metadata: %s", e)
+        db.close()
+        _cleanup_sqlite_files(tmp_db_path)
+        return False, f"Failed to store HPO metadata: {e}", None
 
-    # Close database connection
+    # Checkpoint WAL, close database connection, remove stale sidecars, and atomically swap in
+    with db._connection_scope() as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.close()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{tmp_db_path}{suffix}").unlink(missing_ok=True)
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+    os.replace(tmp_db_path, db_path)
 
     logger.info("HPO data preparation completed successfully.")
     logger.info("  Active terms: %d", len(terms_data))

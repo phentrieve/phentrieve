@@ -75,17 +75,18 @@ function handleResetAll() {
               {{ t('conversationSettings.historyLength', 'Maximum History Length') }}
             </label>
             <v-slider
-              v-model="conversationStore.maxHistoryLength"
+              :model-value="conversationStore.maxHistoryLength"
               :min="10"
               :max="200"
               :step="10"
               thumb-label="always"
               color="primary"
               hide-details
+              @update:model-value="conversationStore.setMaxHistoryLength"
             >
               <template #append>
                 <v-text-field
-                  v-model.number="conversationStore.maxHistoryLength"
+                  :model-value="conversationStore.maxHistoryLength"
                   type="number"
                   style="width: 80px"
                   density="compact"
@@ -93,6 +94,7 @@ function handleResetAll() {
                   hide-details
                   :min="10"
                   :max="200"
+                  @update:model-value="(val) => conversationStore.setMaxHistoryLength(Number(val))"
                 />
               </template>
             </v-slider>

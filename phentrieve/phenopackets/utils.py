@@ -65,7 +65,7 @@ def _select_export_records(
     """
     groups: dict[str, list[int]] = {}
     for index, record in enumerate(records):
-        if record.assertion != "uncertain":
+        if record.assertion not in {"uncertain", "family_history"}:
             groups.setdefault(record.hpo_id, []).append(index)
     selected: list[tuple[int, list[NormalizedPhenotypeExportRecord]]] = []
     for indices in groups.values():

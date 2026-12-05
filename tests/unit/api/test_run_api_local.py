@@ -27,3 +27,24 @@ def test_setup_environment_loads_local_config_after_repo_env_with_override(
         mocker.call(project_env_path, override=False),
         mocker.call(config_path, override=True),
     ]
+
+
+def test_main_launches_api_main_from_project_root_without_api_dir_on_sys_path(
+    mocker, monkeypatch, tmp_path
+) -> None:
+    api_dir = tmp_path / "api"
+    api_dir.mkdir()
+    mocker.patch.object(run_api_local, "__file__", str(api_dir / "run_api_local.py"))
+    mocker.patch.object(run_api_local, "setup_environment")
+    chdir = mocker.patch("api.run_api_local.os.chdir")
+    uvicorn_run = mocker.patch("api.run_api_local.uvicorn.run")
+    monkeypatch.setattr(run_api_local.sys, "path", ["", str(api_dir), "/keep"])
+
+    run_api_local.main()
+
+    chdir.assert_called_once_with(tmp_path.resolve())
+    assert str(api_dir) not in run_api_local.sys.path
+    assert str(tmp_path.resolve()) in run_api_local.sys.path
+    uvicorn_run.assert_called_once()
+    assert uvicorn_run.call_args.args[0] == "api.main:app"
+    assert uvicorn_run.call_args.kwargs["reload_dirs"] == [str(api_dir.resolve())]

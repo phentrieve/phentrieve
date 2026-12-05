@@ -10,20 +10,10 @@
  */
 
 import axios from 'axios';
-import { getAccessToken, setAccessToken, clearAccessToken } from './authToken';
+import { getAccessToken, clearAccessToken } from './authToken';
+import { API_URL, readCookie, refreshAccessToken } from './tokenRefresh';
 
-export const API_URL = import.meta.env.VITE_API_URL || '/api/v1';
-
-/** Read a non-HttpOnly cookie (used for the double-submit CSRF token). */
-export function readCookie(name) {
-  const target = `${name}=`;
-  for (const part of document.cookie.split('; ')) {
-    if (part.startsWith(target)) {
-      return decodeURIComponent(part.slice(target.length));
-    }
-  }
-  return null;
-}
+export { API_URL, readCookie, refreshAccessToken };
 
 const apiClient = axios.create({ baseURL: API_URL, withCredentials: true });
 
@@ -36,19 +26,6 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-let refreshPromise = null;
-
-/** Perform a single refresh (bare axios so it bypasses this interceptor). */
-async function performRefresh() {
-  const csrf = readCookie('csrf_token');
-  const response = await axios.post(`${API_URL}/auth/refresh`, null, {
-    withCredentials: true,
-    headers: csrf ? { 'X-CSRF-Token': csrf } : {},
-  });
-  setAccessToken(response.data?.access_token || null);
-  return response.data;
-}
-
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -58,12 +35,7 @@ apiClient.interceptors.response.use(
     if (status === 401 && original && !original._retried && !isRefreshCall) {
       original._retried = true;
       try {
-        if (!refreshPromise) {
-          refreshPromise = performRefresh().finally(() => {
-            refreshPromise = null;
-          });
-        }
-        await refreshPromise;
+        await refreshAccessToken();
         return apiClient(original);
       } catch {
         clearAccessToken();

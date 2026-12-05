@@ -33,6 +33,7 @@ from phentrieve.config import (
     DEFAULT_MULTI_VECTOR,
 )
 from phentrieve.retrieval.dense_retriever import DenseRetriever
+from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
 
 logger = logging.getLogger(__name__)
 # Configure logging for the API using config value
@@ -69,9 +70,9 @@ def _try_mount_mcp(target_app: FastAPI) -> None:
 
         mount_phentrieve_mcp_facade(target_app)
         logger.info("Phentrieve MCP facade mounted at /mcp using Streamable HTTP")
-    except ImportError:
-        # fastmcp / mcp optional dependency not installed - silently skip
-        logger.debug("MCP dependencies not available - skipping /mcp mount")
+    except ImportError as exc:
+        # fastmcp / mcp optional dependency not installed or failed to import
+        logger.warning("MCP dependencies not available - skipping /mcp mount: %s", exc)
     except Exception as e:
         # Log unexpected errors but don't crash the API
         logger.warning(f"Failed to mount MCP server: {e}")
@@ -93,13 +94,13 @@ async def _warm_default_index(retriever: DenseRetriever) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Phentrieve API starting up. Attempting to pre-load default models...")
-    default_trust_remote_code = True  # For default models known to need it
+    default_policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
     try:
         # Pre-load default SBERT model for retrieval
         await get_sbert_model_dependency(
-            model_name_requested=DEFAULT_MODEL,
+            model_name_requested=default_policy.model_name,
             device_override=DEFAULT_DEVICE,
-            trust_remote_code=default_trust_remote_code,
+            trust_remote_code=default_policy.trust_remote_code,
         )
         # Pre-load the retriever associated with the default SBERT model
         # Uses DEFAULT_MULTI_VECTOR to pre-load the correct index type

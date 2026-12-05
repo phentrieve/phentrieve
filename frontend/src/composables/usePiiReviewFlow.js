@@ -61,6 +61,11 @@ export function usePiiReviewFlow({ logService = null } = {}) {
     const redaction = redactPiiFindings(pending.text, selectedFindings, {
       includeReviewFindings: true,
     });
+    // For durable history, always redact all detected findings even if the user
+    // unticked some for the outbound request so unticked PII is never persisted.
+    const historyRedaction = redactPiiFindings(pending.text, pending.scanResult.findings, {
+      includeReviewFindings: true,
+    });
 
     cancelPiiReview();
 
@@ -68,7 +73,7 @@ export function usePiiReviewFlow({ logService = null } = {}) {
       await submitQueryText({
         currentQuery: redaction.text,
         rawQueryForHistory: pending.text,
-        redactedQueryForHistory: redaction.text,
+        redactedQueryForHistory: historyRedaction.text,
         useTextProcessMode: pending.useTextProcessMode,
         isAutoSubmit: pending.isAutoSubmit,
         piiScanResult: pending.scanResult,

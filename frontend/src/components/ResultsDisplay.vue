@@ -76,7 +76,9 @@
           :result="result"
           :rank="index + 1"
           :is-collected="collectedPhenotypeIds.has(result.hpo_id)"
-          @add-to-collection="addToCollection($event)"
+          @add-to-collection="
+            addToCollection($event, responseData.query_assertion_status || 'affirmed')
+          "
         />
       </v-list>
     </div>
@@ -258,11 +260,17 @@ export default {
       return this.collectedPhenotypeIds.has(hpoId);
     },
     addToCollection(phenotype, assertionStatus = 'affirmed') {
+      const rawStatus =
+        typeof assertionStatus === 'string' ? assertionStatus.trim().toLowerCase() : 'affirmed';
+      const normalizedStatus =
+        rawStatus === 'negated' || rawStatus === 'absent' || rawStatus === 'normal'
+          ? 'negated'
+          : 'affirmed';
       // Convert text processing format to the expected format for collection
       const normalizedPhenotype = {
         hpo_id: phenotype.hpo_id,
         label: phenotype.name || phenotype.label, // API uses 'name' in text processing mode
-        assertion_status: assertionStatus,
+        assertion_status: normalizedStatus,
         ...(Array.isArray(phenotype.modifiers) && phenotype.modifiers.length > 0
           ? { modifiers: phenotype.modifiers }
           : {}),

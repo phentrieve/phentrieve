@@ -104,8 +104,8 @@ export function assignMarkColours(segments) {
  * A mark linked to several terms (merged overlap, or a modifier shared by
  * several findings) takes the first term's colour; its tooltip lists them all.
  */
-export function applyMarkColours(segments) {
-  const slots = assignMarkColours(segments);
+export function applyMarkColours(segments, precomputedSlots = null) {
+  const slots = precomputedSlots ?? assignMarkColours(segments);
   return (Array.isArray(segments) ? segments : []).map((segment) => {
     if (!segment || (!segment.highlighted && !segment.modifier)) return segment;
     const first = Array.isArray(segment.termIds) ? segment.termIds[0] : null;

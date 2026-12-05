@@ -239,46 +239,73 @@ load_hpo_graph_data.cache_clear = _load_hpo_graph_data_impl.cache_clear  # type:
 load_hpo_graph_data.cache_info = _load_hpo_graph_data_impl.cache_info  # type: ignore[attr-defined]
 
 
+def _find_lca_with_distances(
+    term1: str,
+    term2: str,
+    ancestors_dict: dict[str, set[str]],
+    depths_dict: dict[str, int],
+) -> tuple[str | None, int, int | None]:
+    """Find the deterministic LCA and shortest-path distance sum between two terms.
+
+    Tie-break order matches ``calculate_resnik_similarity``: deepest common
+    ancestor first, then smallest graph distance sum ``dist1 + dist2``, then
+    lexicographically smallest term ID.
+    """
+    if term1 == term2 and term1 in ancestors_dict and term1 in depths_dict:
+        return term1, depths_dict[term1], 0
+
+    # Local import: ontology_credit imports this module.
+    from phentrieve.evaluation.ontology_credit import (
+        _ancestor_distances,
+        get_shared_parents_cache,
+    )
+
+    parents_cache = get_shared_parents_cache(ancestors_dict)
+    distances1 = _ancestor_distances(term1, ancestors_dict, depths_dict, parents_cache)
+    distances2 = _ancestor_distances(term2, ancestors_dict, depths_dict, parents_cache)
+    common = [a for a in distances1.keys() & distances2.keys() if a in depths_dict]
+    if not common:
+        return None, -1, None
+
+    # Deepest common ancestor; ties go to the closest one, then the smallest ID,
+    # so the LCA does not depend on set iteration order.
+    lca = min(common, key=lambda a: (-depths_dict[a], distances1[a] + distances2[a], a))
+    return lca, depths_dict[lca], distances1[lca] + distances2[lca]
+
+
 def find_lowest_common_ancestor(
-    term1: str, term2: str, ancestors_dict: dict[str, set[str]] | None = None
+    term1: str,
+    term2: str,
+    ancestors_dict: dict[str, set[str]] | None = None,
+    depths_dict: dict[str, int] | None = None,
 ) -> tuple[str | None, int | float]:
     """
     Find the lowest common ancestor (LCA) of two HPO terms.
+
+    Uses the same deterministic tie-break as ``calculate_resnik_similarity``
+    (deepest common ancestor, then smallest total graph distance, then smallest
+    term ID) so reported MICA details match the similarity score.
 
     Args:
         term1: First HPO term ID
         term2: Second HPO term ID
         ancestors_dict: Dict mapping terms to their ancestor sets
+        depths_dict: Optional dict mapping terms to their depths
 
     Returns:
         LCA term ID and its depth, or (None, -1) if no common ancestor
     """
-    if ancestors_dict is None:
-        ancestors_dict, _ = load_hpo_graph_data()
+    if ancestors_dict is None or depths_dict is None:
+        loaded_ancestors, loaded_depths = load_hpo_graph_data()
+        if ancestors_dict is None:
+            ancestors_dict = loaded_ancestors
+        if depths_dict is None:
+            depths_dict = loaded_depths
 
-    # Get ancestors for both terms
-    ancestors1 = ancestors_dict.get(term1, set())
-    ancestors2 = ancestors_dict.get(term2, set())
-
-    # Find common ancestors
-    common_ancestors = ancestors1.intersection(ancestors2)
-
-    if not common_ancestors:
-        return None, -1
-
-    # Get depths for common ancestors
-    _, depths_dict = load_hpo_graph_data()
-
-    # Find the deepest common ancestor (LCA)
-    lca = None
-    max_depth: int | float = -1
-    for ancestor in common_ancestors:
-        depth = depths_dict.get(ancestor, float("inf"))
-        if depth != float("inf") and depth > max_depth:
-            max_depth = depth
-            lca = ancestor
-
-    return lca, max_depth
+    lca, lca_depth, _ = _find_lca_with_distances(
+        term1, term2, ancestors_dict, depths_dict
+    )
+    return lca, lca_depth
 
 
 def calculate_resnik_similarity(term1: str, term2: str) -> float:
@@ -298,27 +325,18 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
     if term1 == term2:
         return 1.0
 
-    # Local import: ontology_credit imports this module.
-    from phentrieve.evaluation.ontology_credit import _ancestor_distances
-
     # Path lengths are graph distances to the LCA, not depth differences:
     # in a DAG an ancestor can have a larger shortest-path depth than its
     # descendant, which made distinct terms score 1.0 (#475).
     ancestors_dict, depths_dict = load_hpo_graph_data()
-    parents_cache: dict[str, set[str]] = {}
-    distances1 = _ancestor_distances(term1, ancestors_dict, depths_dict, parents_cache)
-    distances2 = _ancestor_distances(term2, ancestors_dict, depths_dict, parents_cache)
-    common = [a for a in distances1.keys() & distances2.keys() if a in depths_dict]
-    if not common:
+    lca, lca_depth, total_path_length = _find_lca_with_distances(
+        term1, term2, ancestors_dict, depths_dict
+    )
+    if lca is None or total_path_length is None:
         logging.debug(
             "No LCA found between %s and %s", _sanitize(term1), _sanitize(term2)
         )
         return 0.0
-
-    # Deepest common ancestor; ties go to the closest one, then the smallest ID,
-    # so the score does not depend on set iteration order.
-    lca = min(common, key=lambda a: (-depths_dict[a], distances1[a] + distances2[a], a))
-    lca_depth = depths_dict[lca]
 
     depth1 = depths_dict.get(term1, float("inf"))
     depth2 = depths_dict.get(term2, float("inf"))
@@ -333,8 +351,6 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
         )
         return 0.0
 
-    total_path_length = distances1[lca] + distances2[lca]
-
     if total_path_length == 0:  # unreachable for distinct terms; kept as a guard
         similarity = 1.0
     else:
@@ -343,9 +359,8 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
         # 2. How far the terms are from their LCA (farther = lower similarity)
 
         # Scale LCA depth by maximum possible depth in the ontology
-        _, depths = load_hpo_graph_data()
         max_possible_depth = (
-            max(depths.values()) if depths else 20
+            max(depths_dict.values()) if depths_dict else 20
         )  # Default if no data
 
         # LCA depth factor (higher depth = more similarity)
@@ -552,6 +567,8 @@ def average_max_similarity(
     max_similarities = calculate_max_similarity(
         expected_terms, retrieved_terms, top_k, formula
     )
+    if not max_similarities:
+        return 0.0
 
     return sum(max_similarities) / len(max_similarities)
 
@@ -637,31 +654,12 @@ def mean_reciprocal_rank(results: dict[str, Any], expected_ids: list[str]) -> fl
     ):
         return 0.0
 
-    # Get all retrieved HPO IDs with their ranks and similarity scores
-    retrieved_ids = []
-    for i, (hpo_id, metadata, distance) in enumerate(
-        zip(
-            results["ids"][0],
-            results["metadatas"][0],
-            results["distances"][0],
-            strict=False,
-        )
-    ):
-        # Add HPO ID with its actual rank (1-based) and similarity score
-        similarity = calculate_similarity(distance)
-        retrieved_ids.append((metadata["hpo_id"], i + 1, similarity))
+    ranked_ids = _extract_ranked_ids(results)
+    expected_set = set(expected_ids)
 
-    # Sort by similarity score (descending)
-    retrieved_ids.sort(key=lambda x: x[2], reverse=True)
-
-    # Reassign ranks after sorting by similarity.
-    ranked_ids = [
-        (hpo_id, i + 1, sim) for i, (hpo_id, _, sim) in enumerate(retrieved_ids)
-    ]
-
-    # Find the first match
-    for hpo_id, rank, _ in ranked_ids:
-        if hpo_id in expected_ids:
+    # Find the first match (1-based rank over deduplicated ranked HPO IDs)
+    for rank, (hpo_id, _) in enumerate(ranked_ids, start=1):
+        if hpo_id in expected_set:
             return 1.0 / rank
 
     return 0.0
@@ -682,35 +680,20 @@ def hit_rate_at_k(
         float: 1.0 if any expected ID is in top K, 0.0 otherwise
     """
     if (
-        not results
+        k <= 0
+        or not results
         or not results.get("ids")
         or not results["ids"][0]
         or not expected_ids
     ):
         return 0.0
 
-    # Get all retrieved HPO IDs with similarity scores
-    retrieved_ids = []
-    for _i, (hpo_id, metadata, distance) in enumerate(
-        zip(
-            results["ids"][0],
-            results["metadatas"][0],
-            results["distances"][0],
-            strict=False,
-        )
-    ):
-        similarity = calculate_similarity(distance)
-        retrieved_ids.append((metadata["hpo_id"], similarity))
-
-    # Sort by similarity (descending)
-    retrieved_ids.sort(key=lambda x: x[1], reverse=True)
-
-    # Take top k
-    top_k_ids = retrieved_ids[:k]
+    retrieved_ids = _extract_ranked_ids(results)
+    expected_set = set(expected_ids)
 
     # Check if any expected ID is in top K
-    for hpo_id, _ in top_k_ids:
-        if hpo_id in expected_ids:
+    for hpo_id, _ in retrieved_ids[:k]:
+        if hpo_id in expected_set:
             return 1.0
 
     return 0.0
@@ -718,15 +701,17 @@ def hit_rate_at_k(
 
 def _extract_ranked_ids(results: dict[str, Any]) -> list[tuple[str, float]]:
     """
-    Extract and rank HPO IDs from retrieval results by similarity score.
+    Extract and rank unique HPO IDs from retrieval results by similarity score.
 
     Args:
         results: Retrieval results from dense retriever
 
     Returns:
-        List of (hpo_id, similarity) tuples sorted by similarity descending
+        List of unique (hpo_id, similarity) tuples sorted by similarity descending
     """
     if not results or not results.get("metadatas") or not results.get("distances"):
+        return []
+    if not results["metadatas"] or not results["distances"]:
         return []
 
     ranked = []
@@ -737,7 +722,15 @@ def _extract_ranked_ids(results: dict[str, Any]) -> list[tuple[str, float]]:
         similarity = calculate_similarity(distance)
         ranked.append((hpo_id, similarity))
 
-    return sorted(ranked, key=lambda x: x[1], reverse=True)
+    ranked.sort(key=lambda x: x[1], reverse=True)
+    deduped: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for hpo_id, similarity in ranked:
+        if hpo_id in seen:
+            continue
+        seen.add(hpo_id)
+        deduped.append((hpo_id, similarity))
+    return deduped
 
 
 def ndcg_at_k(
@@ -758,17 +751,20 @@ def ndcg_at_k(
     Returns:
         NDCG@K score (0.0 to 1.0)
     """
-    if not expected_ids:
+    if k <= 0 or not expected_ids:
         return 0.0
 
     retrieved_ids = _extract_ranked_ids(results)
     if not retrieved_ids:
         return 0.0
 
+    unique_expected = list(dict.fromkeys(expected_ids))
+    expected_set = set(unique_expected)
+
     # Calculate DCG
     dcg = 0.0
     for i, (hpo_id, _) in enumerate(retrieved_ids[:k]):
-        if hpo_id in expected_ids:
+        if hpo_id in expected_set:
             # Binary relevance (1 if relevant, 0 otherwise)
             # Or use graded relevance if provided
             rel = relevance_scores.get(hpo_id, 1.0) if relevance_scores else 1.0
@@ -779,7 +775,7 @@ def ndcg_at_k(
     ideal_rels = sorted(
         [
             relevance_scores.get(hpo_id, 1.0) if relevance_scores else 1.0
-            for hpo_id in expected_ids
+            for hpo_id in unique_expected
         ],
         reverse=True,
     )[:k]
@@ -808,17 +804,18 @@ def recall_at_k(
     Returns:
         Recall@K score (0.0 to 1.0)
     """
-    if not expected_ids:
+    if k <= 0 or not expected_ids:
         return 0.0
 
     retrieved_ids = _extract_ranked_ids(results)
     if not retrieved_ids:
         return 0.0
 
+    expected_set = set(expected_ids)
     top_k_ids = {hpo_id for hpo_id, _ in retrieved_ids[:k]}
-    relevant_found = len(top_k_ids.intersection(expected_ids))
+    relevant_found = len(top_k_ids.intersection(expected_set))
 
-    return relevant_found / len(expected_ids)
+    return relevant_found / len(expected_set)
 
 
 def precision_at_k(
@@ -839,6 +836,9 @@ def precision_at_k(
     Returns:
         Precision@K score (0.0 to 1.0)
     """
+    if k <= 0 or not expected_ids:
+        return 0.0
+
     retrieved_ids = _extract_ranked_ids(results)
     if not retrieved_ids:
         return 0.0
@@ -867,7 +867,7 @@ def average_precision_at_k(
     Returns:
         AP@K score (0.0 to 1.0)
     """
-    if not expected_ids:
+    if k <= 0 or not expected_ids:
         return 0.0
 
     retrieved_ids = _extract_ranked_ids(results)
@@ -886,4 +886,4 @@ def average_precision_at_k(
     if relevant_count == 0:
         return 0.0
 
-    return precision_sum / min(len(expected_ids), k)
+    return precision_sum / min(len(expected_set), k)

@@ -63,13 +63,10 @@ def graph_shortest_path(
     ancestors: dict[str, set[str]],
     depths: dict[str, int],
 ) -> int:
-    """Shortest-path distance on the HPO is_a DAG.
+    """Shortest-path distance through common ancestors on the HPO is_a DAG.
 
-    dist(u, v) = depth(u) + depth(v) - 2 * depth(LCA(u, v))
-
-    LCA is chosen as the common (ancestor-or-self) term with maximum depth.
-    Ties between equal-depth common ancestors are irrelevant for the distance
-    formula, so we do not break them deterministically.
+    Computes true graph-edge distances ``min_{c in common} (dist(u, c) + dist(v, c))``
+    so multiple-inheritance shortcuts can never produce negative distances.
     """
     if u == v:
         return 0
@@ -79,8 +76,19 @@ def graph_shortest_path(
             f"No common ancestor between {u!r} and {v!r}; "
             "graph is disconnected or root not reachable."
         )
+    from phentrieve.evaluation.ontology_credit import (
+        _ancestor_distances,
+        get_shared_parents_cache,
+    )
+
+    parents_cache = get_shared_parents_cache(ancestors)
+    dist_u = _ancestor_distances(u, ancestors, depths, parents_cache)
+    dist_v = _ancestor_distances(v, ancestors, depths, parents_cache)
+    shared_reachable = common & set(dist_u) & set(dist_v)
+    if shared_reachable:
+        return min(dist_u[c] + dist_v[c] for c in shared_reachable)
     lca_depth = max(depths[c] for c in common)
-    return depths[u] + depths[v] - 2 * lca_depth
+    return max(0, depths[u] + depths[v] - 2 * lca_depth)
 
 
 def resnik_similarity(
@@ -274,10 +282,47 @@ def _resnik_top_k(
     ancestors: dict[str, set[str]],
     ic: dict[str, float],
     k: int,
+    *,
+    descendants: dict[str, set[str]] | None = None,
+    candidate_set: set[str] | None = None,
 ) -> list[str]:
     """Return the k candidates with highest Resnik similarity to `query`,
     ties broken by ascending HPO ID. Query itself is excluded.
+
+    When ``descendants`` is provided, walks ``query``'s ancestors in descending
+    IC order instead of scanning all ``N`` candidates (O(N^2) -> near O(k)).
     """
+    if descendants is not None:
+        valid_candidates = (
+            candidate_set if candidate_set is not None else set(candidates)
+        )
+        query_ancestors = sorted(
+            _include_self(ancestors[query], query),
+            key=lambda a: -ic[a],
+        )
+        seen: set[str] = {query}
+        top_k: list[str] = []
+        idx = 0
+        total_anc = len(query_ancestors)
+        while idx < total_anc and len(top_k) < k:
+            level_ic = ic[query_ancestors[idx]]
+            bucket: set[str] = set()
+            while idx < total_anc and ic[query_ancestors[idx]] == level_ic:
+                anc = query_ancestors[idx]
+                idx += 1
+                desc = descendants.get(anc)
+                if desc:
+                    bucket.update(desc)
+            newly_found = (bucket & valid_candidates) - seen
+            if newly_found:
+                seen.update(newly_found)
+                needed = k - len(top_k)
+                if len(newly_found) <= needed:
+                    top_k.extend(sorted(newly_found))
+                else:
+                    top_k.extend(sorted(newly_found)[:needed])
+        return top_k
+
     scored = []
     for c in candidates:
         if c == query:
@@ -363,10 +408,19 @@ def per_term_fidelity(
     if k < 1:
         raise ValueError("k must be >= 1")
     nn_idx = _embedding_knn(embeddings, k)
+    candidate_set = set(term_ids)
     rows: list[dict] = []
     for i, query in enumerate(term_ids):
         nn_embedding = [term_ids[j] for j in nn_idx[i]]
-        nn_dag = _resnik_top_k(query, term_ids, ancestors, ic, k)
+        nn_dag = _resnik_top_k(
+            query,
+            term_ids,
+            ancestors,
+            ic,
+            k,
+            descendants=descendants,
+            candidate_set=candidate_set,
+        )
         overlap = len(set(nn_embedding) & set(nn_dag))
         rows.append(
             {

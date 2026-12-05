@@ -16,12 +16,9 @@ from typer.main import get_command
 # Falls back to pyproject.toml when the package metadata is not installed.
 from phentrieve import __version__
 
-# Import all command groups
+# Import lightweight command groups eagerly; heavy groups load lazily via _LazyRootGroup
 from phentrieve.cli import (
-    benchmark_commands,
     config_commands,
-    index_commands,
-    mcp_commands,
     query_commands,
 )
 from phentrieve.cli._profile import apply_profile_callback
@@ -93,6 +90,27 @@ class _LazyRootGroup(TyperGroup):
             _LazyTyperProxy(
                 import_path="phentrieve.cli.similarity_commands:app",
                 help_text="Calculate HPO term similarities and related metrics.",
+            ),
+        ),
+        (
+            "index",
+            _LazyTyperProxy(
+                import_path="phentrieve.cli.index_commands:app",
+                help_text="Manage vector indexes.",
+            ),
+        ),
+        (
+            "benchmark",
+            _LazyTyperProxy(
+                import_path="phentrieve.cli.benchmark_commands:app",
+                help_text="Run and manage benchmarks.",
+            ),
+        ),
+        (
+            "mcp",
+            _LazyTyperProxy(
+                import_path="phentrieve.cli.mcp_commands:app",
+                help_text="Model Context Protocol (MCP) server commands.",
             ),
         ),
     ]
@@ -220,22 +238,20 @@ def main_callback(
         ctx.obj["show_resolved_config"] = show_resolved_config
 
 
-# Register command groups
+# Register command groups (lazy groups are placeholders swapped by _LazyRootGroup)
 app.add_typer(typer.Typer(), name="data", help="Manage HPO data.")
-app.add_typer(index_commands.app, name="index", help="Manage vector indexes.")
+app.add_typer(typer.Typer(), name="index", help="Manage vector indexes.")
 app.add_typer(
     typer.Typer(), name="text", help="Process and analyze research phenotype text."
 )
-app.add_typer(
-    benchmark_commands.app, name="benchmark", help="Run and manage benchmarks."
-)
+app.add_typer(typer.Typer(), name="benchmark", help="Run and manage benchmarks.")
 app.add_typer(
     typer.Typer(),
     name="similarity",
     help="Calculate HPO term similarities and related metrics.",
 )
 app.add_typer(
-    mcp_commands.app,
+    typer.Typer(),
     name="mcp",
     help="Model Context Protocol (MCP) server commands.",
 )

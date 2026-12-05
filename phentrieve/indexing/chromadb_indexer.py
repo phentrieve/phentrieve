@@ -233,7 +233,16 @@ def build_chromadb_index(
 
     # Get the device the model is on
     device = next(model.parameters()).device
-    device_name = "cuda" if device.type == "cuda" else "cpu"
+    raw_device_type = getattr(device, "type", None)
+    raw_device_index = getattr(device, "index", None)
+    if raw_device_type in {"cuda", "mps", "cpu"}:
+        device_name = (
+            f"{raw_device_type}:{raw_device_index}"
+            if isinstance(raw_device_index, int)
+            else raw_device_type
+        )
+    else:
+        device_name = "cpu"
 
     # Generate embeddings and add to ChromaDB in batches
     total_batches = len(documents) // batch_size + (

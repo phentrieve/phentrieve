@@ -8,8 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from phentrieve.retrieval.interactive_state import InteractiveState
 from phentrieve.retrieval.query_orchestrator import (
+    _InteractiveState,
     format_results,
     process_query,
     segment_text,
@@ -134,10 +134,10 @@ class TestSegmentText:
 
 
 class TestInteractiveState:
-    """Tests for InteractiveState class."""
+    """Tests for _InteractiveState class."""
 
     def test_default_values(self):
-        state = InteractiveState()
+        state = _InteractiveState()
         assert state.model is None
         assert state.retriever is None
         assert state.multi_vector is False

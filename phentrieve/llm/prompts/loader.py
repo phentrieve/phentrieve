@@ -19,6 +19,7 @@ from phentrieve.llm.prompts.safety import (
     DOCUMENT_BOUNDARY_START,
     UNTRUSTED_DOCUMENT_INSTRUCTION,
     UNTRUSTED_PAYLOAD_INSTRUCTION,
+    sanitize_untrusted_prompt_text,
 )
 from phentrieve.llm.types import AnnotationMode, PostProcessingStep
 
@@ -34,8 +35,26 @@ MODIFIERS_EXTRACTION_VARIANT = "modifiers"
 MODIFIER_MAPPING_VARIANT = "modifier_mapping"
 MODIFIER_MAPPING_BATCH_VARIANT = "modifier_mapping_batch"
 PLACEHOLDER_PATTERN = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
+LANGUAGE_CODE_PATTERN = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
+PATH_SEGMENT_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 DOCUMENT_BOUNDARY_MODES = {"direct_text", "tool_guided", "postprocess"}
 SAFETY_INSTRUCTION_MODES = DOCUMENT_BOUNDARY_MODES | {"two_phase"}
+
+
+def validate_prompt_language(language: str) -> str:
+    """Validate and normalize a prompt language code against traversal/injection."""
+    if not isinstance(language, str):
+        raise ValueError(f"Invalid prompt language: {language!r}")
+    normalized = language.strip().lower()
+    if not LANGUAGE_CODE_PATTERN.fullmatch(normalized):
+        raise ValueError(f"Invalid prompt language: {language!r}")
+    return normalized
+
+
+def _validate_path_segment(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str) or not PATH_SEGMENT_PATTERN.fullmatch(value):
+        raise ValueError(f"Invalid prompt {field_name}: {value!r}")
+    return value
 
 
 @dataclass(slots=True)
@@ -64,11 +83,10 @@ class PromptTemplate:
         return f"{prompt.rstrip()}\n\n{instruction}"
 
     def _wrap_untrusted_document_text(self, text: str) -> str:
+        sanitized = sanitize_untrusted_prompt_text(text)
         if self.mode not in DOCUMENT_BOUNDARY_MODES:
-            return text
-        if DOCUMENT_BOUNDARY_START in text and DOCUMENT_BOUNDARY_END in text:
-            return text
-        return f"{DOCUMENT_BOUNDARY_START}\n{text}\n{DOCUMENT_BOUNDARY_END}"
+            return sanitized
+        return f"{DOCUMENT_BOUNDARY_START}\n{sanitized}\n{DOCUMENT_BOUNDARY_END}"
 
     def _render_prompt_text(self, template: str, **kwargs: Any) -> str:
         prompt_kwargs = {"tool_query_results": DEFAULT_TOOL_QUERY_RESULTS, **kwargs}
@@ -78,10 +96,25 @@ class PromptTemplate:
         )
 
     def render_system_prompt(self, **kwargs: Any) -> str:
+        if "language" in kwargs and kwargs["language"] is not None:
+            kwargs = {
+                **kwargs,
+                "language": validate_prompt_language(str(kwargs["language"])),
+            }
         rendered = self._render_prompt_text(self.system_prompt, **kwargs)
         return self._with_safety_instruction(rendered)
 
     def render_user_prompt(self, text: str, **kwargs: Any) -> str:
+        if "chunk_index" in kwargs and isinstance(kwargs["chunk_index"], str):
+            kwargs = {
+                **kwargs,
+                "chunk_index": sanitize_untrusted_prompt_text(kwargs["chunk_index"]),
+            }
+        if "language" in kwargs and kwargs["language"] is not None:
+            kwargs = {
+                **kwargs,
+                "language": validate_prompt_language(str(kwargs["language"])),
+            }
         return self._render_prompt_text(
             self.user_prompt_template,
             text=self._wrap_untrusted_document_text(text),
@@ -94,11 +127,19 @@ class PromptTemplate:
         Templates without a dedicated grounded template keep the legacy shape:
         the regular user template with an empty document text.
         """
+        sanitized_chunk_index = sanitize_untrusted_prompt_text(chunk_index)
+        if "language" in kwargs and kwargs["language"] is not None:
+            kwargs = {
+                **kwargs,
+                "language": validate_prompt_language(str(kwargs["language"])),
+            }
         if not self.grounded_user_prompt_template:
-            return self.render_user_prompt("", chunk_index=chunk_index, **kwargs)
+            return self.render_user_prompt(
+                "", chunk_index=sanitized_chunk_index, **kwargs
+            )
         return self._render_prompt_text(
             self.grounded_user_prompt_template,
-            chunk_index=chunk_index,
+            chunk_index=sanitized_chunk_index,
             **kwargs,
         )
 
@@ -123,31 +164,62 @@ def _build_search_paths(
     variant: str | None,
     prompt_dir: Path | None = None,
 ) -> list[tuple[Path, str]]:
-    filename = f"{language}_{variant}.yaml" if variant else f"{language}.yaml"
+    safe_mode_dir = _validate_path_segment(mode_dir, field_name="mode")
+    safe_language = validate_prompt_language(language)
+    safe_variant = (
+        _validate_path_segment(variant, field_name="variant")
+        if variant is not None
+        else None
+    )
+    filename = (
+        f"{safe_language}_{safe_variant}.yaml"
+        if safe_variant
+        else f"{safe_language}.yaml"
+    )
     user_templates_dir = prompt_dir if prompt_dir is not None else USER_TEMPLATES_DIR
-    paths: list[tuple[Path, str]] = [
-        (user_templates_dir / mode_dir / filename, language),
-        (PACKAGE_TEMPLATES_DIR / mode_dir / filename, language),
+    candidate_entries: list[tuple[Path, Path, str]] = [
+        (
+            user_templates_dir,
+            user_templates_dir / safe_mode_dir / filename,
+            safe_language,
+        ),
+        (
+            PACKAGE_TEMPLATES_DIR,
+            PACKAGE_TEMPLATES_DIR / safe_mode_dir / filename,
+            safe_language,
+        ),
     ]
 
-    if language != DEFAULT_LLM_LANGUAGE:
+    if safe_language != DEFAULT_LLM_LANGUAGE:
         fallback_filename = (
-            f"{DEFAULT_LLM_LANGUAGE}_{variant}.yaml"
-            if variant
+            f"{DEFAULT_LLM_LANGUAGE}_{safe_variant}.yaml"
+            if safe_variant
             else f"{DEFAULT_LLM_LANGUAGE}.yaml"
         )
-        paths.extend(
+        candidate_entries.extend(
             [
                 (
-                    user_templates_dir / mode_dir / fallback_filename,
+                    user_templates_dir,
+                    user_templates_dir / safe_mode_dir / fallback_filename,
                     DEFAULT_LLM_LANGUAGE,
                 ),
                 (
-                    PACKAGE_TEMPLATES_DIR / mode_dir / fallback_filename,
+                    PACKAGE_TEMPLATES_DIR,
+                    PACKAGE_TEMPLATES_DIR / safe_mode_dir / fallback_filename,
                     DEFAULT_LLM_LANGUAGE,
                 ),
             ]
         )
+
+    paths: list[tuple[Path, str]] = []
+    for base_dir, candidate_path, resolved_lang in candidate_entries:
+        resolved_base = base_dir.resolve()
+        resolved_candidate = candidate_path.resolve()
+        if not resolved_candidate.is_relative_to(resolved_base):
+            raise ValueError(
+                f"Prompt template path escapes base directory: {candidate_path}"
+            )
+        paths.append((candidate_path, resolved_lang))
     return paths
 
 
@@ -233,21 +305,23 @@ def get_prompt(
 
 
 def get_mapping_prompt(language: str = DEFAULT_LLM_LANGUAGE) -> PromptTemplate:
+    safe_language = validate_prompt_language(language)
     template = load_prompt_template(
         AnnotationMode.TWO_PHASE,
         DEFAULT_LLM_LANGUAGE,
         variant=PROMPT_VARIANT_MAPPING,
     )
-    return replace(template, language=language)
+    return replace(template, language=safe_language)
 
 
 def get_batch_mapping_prompt(language: str = DEFAULT_LLM_LANGUAGE) -> PromptTemplate:
+    safe_language = validate_prompt_language(language)
     template = load_prompt_template(
         AnnotationMode.TWO_PHASE,
         DEFAULT_LLM_LANGUAGE,
         variant=MAPPING_BATCH_VARIANT,
     )
-    return replace(template, language=language)
+    return replace(template, language=safe_language)
 
 
 def get_modifier_extraction_prompt(
@@ -255,7 +329,7 @@ def get_modifier_extraction_prompt(
 ) -> PromptTemplate:
     return load_prompt_template(
         AnnotationMode.TWO_PHASE,
-        language,
+        validate_prompt_language(language),
         variant=MODIFIERS_EXTRACTION_VARIANT,
     )
 
@@ -263,23 +337,25 @@ def get_modifier_extraction_prompt(
 def get_modifier_mapping_prompt(
     language: str = DEFAULT_LLM_LANGUAGE,
 ) -> PromptTemplate:
+    safe_language = validate_prompt_language(language)
     template = load_prompt_template(
         AnnotationMode.TWO_PHASE,
         DEFAULT_LLM_LANGUAGE,
         variant=MODIFIER_MAPPING_VARIANT,
     )
-    return replace(template, language=language)
+    return replace(template, language=safe_language)
 
 
 def get_batch_modifier_mapping_prompt(
     language: str = DEFAULT_LLM_LANGUAGE,
 ) -> PromptTemplate:
+    safe_language = validate_prompt_language(language)
     template = load_prompt_template(
         AnnotationMode.TWO_PHASE,
         DEFAULT_LLM_LANGUAGE,
         variant=MODIFIER_MAPPING_BATCH_VARIANT,
     )
-    return replace(template, language=language)
+    return replace(template, language=safe_language)
 
 
 def list_available_prompts() -> dict[str, list[str]]:

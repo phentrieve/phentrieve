@@ -9,6 +9,7 @@ import copy
 import importlib.resources
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_RESOURCES_PACKAGE_PATH = "phentrieve.text_processing.default_lang_resources"
 
 # Cache for loaded resources to avoid repeatedly loading the same resources
-# Key: tuple(resource_filename, custom_file_path)
+# Key: f"{resource_filename}:{custom_file_path}"
 # Value: loaded resource dictionary
 _RESOURCE_CACHE: dict[str, dict[str, list[str]]] = {}
+_RESOURCE_CACHE_LOCK = threading.Lock()
 
 
 def load_language_resource(
@@ -62,88 +64,89 @@ def load_language_resource(
 
     cache_key = f"{default_resource_filename}:{custom_file_path_str}"
 
-    # Check if the resource is already in the cache
-    if cache_key in _RESOURCE_CACHE:
-        return _RESOURCE_CACHE[cache_key]
+    # Serialize cache lookup and cold load across worker threads.
+    with _RESOURCE_CACHE_LOCK:
+        cached = _RESOURCE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
-    # If not in cache, load the resource
-    # Initialize with empty dictionary (fallback if everything fails)
-    effective_resources: dict[str, list[str]] = {}
+        # Initialize with empty dictionary (fallback if everything fails)
+        effective_resources: dict[str, list[str]] = {}
 
-    # 1. Load default resources from bundled package
-    try:
-        # Get a path to the bundled default JSON file
-        default_resource_path = importlib.resources.files(
-            DEFAULT_RESOURCES_PACKAGE_PATH
-        ).joinpath(default_resource_filename)
+        # 1. Load default resources from bundled package
+        try:
+            # Get a path to the bundled default JSON file
+            default_resource_path = importlib.resources.files(
+                DEFAULT_RESOURCES_PACKAGE_PATH
+            ).joinpath(default_resource_filename)
 
-        # Read the default resource file
-        with default_resource_path.open("r", encoding="utf-8") as f:
-            default_resources = json.load(f)
+            # Read the default resource file
+            with default_resource_path.open("r", encoding="utf-8") as f:
+                default_resources = json.load(f)
 
-        # Create a deep copy to avoid modifying the original
-        effective_resources = copy.deepcopy(default_resources)
-        logger.info(
-            f"Loaded default language resource from {default_resource_filename} "
-            f"with {len(default_resources)} languages"
-        )
-    except Exception as e:
-        logger.error(
-            f"Error loading default resource from {default_resource_filename}: {str(e)}"
-        )
-        logger.warning(
-            "Will proceed with empty default language resource dictionary. "
-            "This may cause unexpected behavior!"
-        )
-
-    # 2. Check for and load user-provided custom resources if available
-    if custom_file_path_str:
-        custom_file_path = Path(custom_file_path_str)
-
-        if custom_file_path.exists() and custom_file_path.is_file():
-            try:
-                with open(custom_file_path, encoding="utf-8") as f:
-                    custom_resources = json.load(f)
-
-                logger.info(
-                    f"Loaded custom language resource from {custom_file_path} "
-                    f"with {len(custom_resources)} languages"
-                )
-
-                # Merge custom resources with defaults (custom takes precedence)
-                for lang_key, word_list in custom_resources.items():
-                    # Ensure lang_key is lowercase
-                    lang_key = lang_key.lower()
-
-                    # Convert all items in the list to lowercase
-                    word_list_lower = [str(item).lower() for item in word_list]
-
-                    # Replace the default list with the custom list for this language
-                    effective_resources[lang_key] = word_list_lower
-
-                    logger.debug(
-                        f"Custom resource for language '{lang_key}' overrides default "
-                        f"with {len(word_list_lower)} items"
-                    )
-
-            except Exception as e:
-                logger.error(
-                    f"Error loading custom resource from {custom_file_path}: {str(e)}"
-                )
-                logger.warning(
-                    f"Will continue using default resources for {default_resource_filename}"
-                )
-        else:
+            # Create a deep copy to avoid modifying the original
+            effective_resources = copy.deepcopy(default_resources)
+            logger.info(
+                f"Loaded default language resource from {default_resource_filename} "
+                f"with {len(default_resources)} languages"
+            )
+        except Exception as e:
+            logger.error(
+                f"Error loading default resource from {default_resource_filename}: {str(e)}"
+            )
             logger.warning(
-                "Custom language resource file specified in config "
-                f"({custom_file_path}) does not exist or is not a file"
+                "Will proceed with empty default language resource dictionary. "
+                "This may cause unexpected behavior!"
             )
 
-    # 3. Ensure all strings in all language lists are lowercase
-    for lang, words in effective_resources.items():
-        effective_resources[lang] = [str(word).lower() for word in words]
+        # 2. Check for and load user-provided custom resources if available
+        if custom_file_path_str:
+            custom_file_path = Path(custom_file_path_str)
 
-    # Store in cache before returning
-    _RESOURCE_CACHE[cache_key] = effective_resources
+            if custom_file_path.exists() and custom_file_path.is_file():
+                try:
+                    with open(custom_file_path, encoding="utf-8") as f:
+                        custom_resources = json.load(f)
 
-    return effective_resources
+                    logger.info(
+                        f"Loaded custom language resource from {custom_file_path} "
+                        f"with {len(custom_resources)} languages"
+                    )
+
+                    # Merge custom resources with defaults (custom takes precedence)
+                    for lang_key, word_list in custom_resources.items():
+                        # Ensure lang_key is lowercase
+                        lang_key = lang_key.lower()
+
+                        # Convert all items in the list to lowercase
+                        word_list_lower = [str(item).lower() for item in word_list]
+
+                        # Replace the default list with the custom list for this language
+                        effective_resources[lang_key] = word_list_lower
+
+                        logger.debug(
+                            f"Custom resource for language '{lang_key}' overrides default "
+                            f"with {len(word_list_lower)} items"
+                        )
+
+                except Exception as e:
+                    logger.error(
+                        f"Error loading custom resource from {custom_file_path}: {str(e)}"
+                    )
+                    logger.warning(
+                        f"Will continue using default resources for {default_resource_filename}"
+                    )
+            else:
+                logger.warning(
+                    "Custom language resource file specified in config "
+                    f"({custom_file_path}) does not exist or is not a file"
+                )
+
+        # 3. Ensure all strings in all language lists are lowercase
+        for lang, words in effective_resources.items():
+            effective_resources[lang] = [str(word).lower() for word in words]
+
+        # Store in cache before returning
+        _RESOURCE_CACHE[cache_key] = effective_resources
+
+        return effective_resources

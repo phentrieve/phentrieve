@@ -293,11 +293,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     # Apply security updates to base image packages (addresses gpgv/GnuPG, libgnutls, openssl CVEs)
     apt-get upgrade -y && \
     # Explicitly force-upgrade the OpenSSL family. A warm registry build cache can
-    # otherwise pin a stale `apt-get upgrade` layer (e.g. openssl 3.5.6-1~deb13u1)
+    # otherwise pin a stale `apt-get upgrade` layer (e.g. openssl 3.5.9-1~deb13u1)
     # and keep shipping it across rebuilds. Naming the packages here guarantees the
-    # latest published Debian security patch lands (3.5.7-1~deb13u3: CVE-2026-75804,
-    # CVE-2026-84782 and friends; pcre2 10.46-1~deb13u3: CVE-2026-103111; apt 3.0.4:
-    # CVE-2026-109518; zlib1g 1.3.1-1+deb13u1: CVE-2026-76844, CVE-2026-85091;
+    # latest published Debian security patch lands (3.5.10-1~deb13u1: CVE-2026-107494,
+    # CVE-2026-124709; 3.5.7-1~deb13u3: CVE-2026-75804, CVE-2026-84782 and friends;
+    # pcre2 10.46-1~deb13u3: CVE-2026-103111; apt 3.0.4: CVE-2026-109518;
+    # zlib1g 1.3.1-1+deb13u1: CVE-2026-76844, CVE-2026-85091;
     # libzstd1 1.5.7+dfsg-1+deb13u1: CVE-2026-124851),
     # and editing this line busts the layer cache.
     apt-get install -y --no-install-recommends --only-upgrade \
@@ -309,6 +310,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         libapt-pkg7.0 \
         zlib1g \
         libzstd1 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "3.5.10-1~deb13u1" \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libgomp1 \
@@ -383,19 +385,14 @@ COPY --chmod=755 api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /phentrieve_data_mount && \
     chown -R phentrieve:phentrieve /phentrieve_data_mount
 
-# Copy pre-built data bundle to TWO locations (Issue #117, Issue #142):
-# 1. /phentrieve_data_mount/ - Default data location (may be overwritten by volume mount)
-# 2. /app/embedded_data/ - Embedded copy for entrypoint data sync feature
-#
-# The entrypoint script compares manifest.json versions and syncs embedded data
-# to the mounted volume when versions differ. This ensures data format changes
-# (like adding hpo_data.db) are automatically applied on container startup.
+# Copy pre-built data bundle once to /app/embedded_data/ (Issue #117, Issue #142).
+# The entrypoint script syncs embedded data to /phentrieve_data_mount when missing
+# or when manifest.json versions differ, avoiding duplicate multi-hundred-MB layers.
 #
 # Using --link for independent layer rebasing (2025 best practice)
 # NOTE: Must use numeric UID:GID (10001:10001) instead of names (phentrieve:phentrieve)
 # because --link creates independent layers that can't resolve named users.
 # See: https://github.com/docker/buildx/issues/1526
-COPY --link --from=data-bundle --chown=10001:10001 /data/ /phentrieve_data_mount/
 COPY --link --from=data-bundle --chown=10001:10001 /data/ /app/embedded_data/
 
 # Create cache directory for HuggingFace models

@@ -27,9 +27,12 @@ function isRuleEnabledForLocale(rule, locale) {
   return rule.enabled && (rule.locales.includes('*') || rule.locales.includes(locale));
 }
 
-function candidateForValidation(matchText) {
-  const normalizedText = String(matchText);
-  const identifierMatch = /[A-Z]?\d[\d .-]{6,20}[A-Z]?/iu.exec(normalizedText);
+function candidateForValidation(match) {
+  if (match && typeof match === 'object' && typeof match[1] === 'string' && match[1].trim()) {
+    return match[1];
+  }
+  const normalizedText = String(typeof match === 'object' ? (match?.[0] ?? '') : match);
+  const identifierMatch = /\b[A-Z]?\d[\d .-]{6,22}[A-Z]?\b/iu.exec(normalizedText);
   return identifierMatch?.[0] ?? normalizedText;
 }
 
@@ -43,7 +46,7 @@ function applyRules(text, rules, locale) {
       while ((match = pattern.exec(text)) !== null) {
         const matchText = match[0];
         const validator = rule.validator ? VALIDATORS[rule.validator] : null;
-        if (validator && !validator(candidateForValidation(matchText))) continue;
+        if (validator && !validator(candidateForValidation(match))) continue;
         findings.push(
           buildFinding({
             rule,

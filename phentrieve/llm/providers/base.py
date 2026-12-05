@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
+from random import SystemRandom
 from threading import local
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -11,13 +13,19 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel
 
 from phentrieve.llm.config import (
+    DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER,
+    DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS,
+    DEFAULT_PROVIDER_RETRY_JITTER_SECONDS,
+    DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS,
     DEFAULT_PROVIDER_STRUCTURED_RETRIES,
     DEFAULT_PROVIDER_STRUCTURED_RETRY_TOKEN_MULTIPLIER,
     DEFAULT_PROVIDER_TEMPERATURE,
+    DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
+_retry_rng = SystemRandom()
 
 
 def canonicalize_llm_base_url(value: str | None) -> str | None:
@@ -78,6 +86,13 @@ class LLMProvider(ABC):
         self.structured_retry_token_multiplier = (
             DEFAULT_PROVIDER_STRUCTURED_RETRY_TOKEN_MULTIPLIER
         )
+        self.transient_retries = DEFAULT_PROVIDER_TRANSIENT_RETRIES
+        self.retry_initial_backoff_seconds = (
+            DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS
+        )
+        self.retry_backoff_multiplier = DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER
+        self.retry_max_backoff_seconds = DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS
+        self.retry_jitter_seconds = DEFAULT_PROVIDER_RETRY_JITTER_SECONDS
 
     @property
     def last_usage(self) -> dict[str, int]:
@@ -269,6 +284,63 @@ class LLMProvider(ABC):
         if temperature is None or float(temperature) != 0.0:
             return False
         return "no structured response payload" not in str(exc).lower()
+
+    def _next_retry_delay(self, attempt: int) -> float:
+        exponential_delay = self.retry_initial_backoff_seconds * (
+            self.retry_backoff_multiplier ** (attempt - 1)
+        )
+        bounded_delay = min(exponential_delay, self.retry_max_backoff_seconds)
+        jitter = _retry_rng.uniform(0.0, self.retry_jitter_seconds)
+        return min(bounded_delay + jitter, self.retry_max_backoff_seconds)
+
+    def _run_with_transient_retry(
+        self,
+        *,
+        call: Callable[[], Any],
+        is_retryable: Callable[[Exception], bool],
+        provider_label: str,
+        delay_fn: Callable[[int], float] | None = None,
+        status_code_fn: Callable[[Exception], Any] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+        extra_context: str = "",
+        catch_exceptions: type[Exception] | tuple[type[Exception], ...] = Exception,
+    ) -> tuple[Any, int]:
+        last_exception: Exception | None = None
+        request_count = 0
+        compute_delay = delay_fn or self._next_retry_delay
+        extract_status = status_code_fn or (
+            lambda exc: getattr(exc, "status_code", None)
+        )
+        do_sleep = sleep_fn or time.sleep
+        for attempt in range(1, self.transient_retries + 2):
+            try:
+                request_count += 1
+                return call(), request_count
+            except catch_exceptions as exc:
+                last_exception = exc
+                if attempt > self.transient_retries or not is_retryable(exc):
+                    raise
+                delay_seconds = compute_delay(attempt)
+                context_prefix = f"{extra_context} " if extra_context else ""
+                logger.warning(
+                    "%s request failed with transient error on attempt %d/%d "
+                    "(%smodel=%s status=%s); retrying in %.2fs: %s",
+                    provider_label,
+                    attempt,
+                    self.transient_retries + 1,
+                    context_prefix,
+                    self.model_name,
+                    extract_status(exc),
+                    delay_seconds,
+                    exc,
+                )
+                do_sleep(delay_seconds)
+
+        if last_exception is not None:
+            raise last_exception
+        raise RuntimeError(
+            f"{provider_label} request failed without returning a response."
+        )
 
     def _next_retry_output_tokens(
         self,

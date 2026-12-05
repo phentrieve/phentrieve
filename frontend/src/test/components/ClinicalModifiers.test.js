@@ -6,7 +6,6 @@ import * as directives from 'vuetify/directives';
 import { createI18n } from 'vue-i18n';
 import en from '../../locales/en.json';
 import ModifierChips from '../../components/ModifierChips.vue';
-import AggregatedTermsView from '../../components/AggregatedTermsView.vue';
 import PhenotypeCardRow from '../../components/PhenotypeCardRow.vue';
 import ResultItem from '../../components/ResultItem.vue';
 import PhenotypeCollectionPanel from '../../components/PhenotypeCollectionPanel.vue';
@@ -79,66 +78,6 @@ describe('ModifierChips', () => {
       global: { plugins: [vuetify, i18n] },
     });
     expect(undefWrapper.find('[data-testid="modifier-chips"]').exists()).toBe(false);
-  });
-});
-
-describe('AggregatedTermsView clinical modifiers', () => {
-  it('displays modifiers and warnings when present and preserves modifiers on collection add', async () => {
-    const wrapper = mount(AggregatedTermsView, {
-      props: {
-        terms: [
-          {
-            hpo_id: 'HP:0001250',
-            name: 'Seizure',
-            confidence: 0.92,
-            status: 'affirmed',
-            modifiers: SAMPLE_MODIFIERS,
-            warnings: SAMPLE_WARNINGS,
-          },
-        ],
-      },
-      global: { plugins: [vuetify, i18n] },
-    });
-
-    expect(wrapper.findAll('[data-testid="modifier-chip"]')).toHaveLength(2);
-    expect(wrapper.text()).toContain('Severe');
-    expect(wrapper.text()).toContain('Infantile onset');
-    expect(wrapper.find('[data-testid="finding-warning-indicator"]').exists()).toBe(true);
-
-    await wrapper.get('.add-btn').trigger('click');
-    expect(wrapper.emitted('add-to-collection')).toHaveLength(1);
-    expect(wrapper.emitted('add-to-collection')[0][0]).toEqual({
-      hpo_id: 'HP:0001250',
-      name: 'Seizure',
-      label: 'Seizure',
-      modifiers: SAMPLE_MODIFIERS,
-    });
-  });
-
-  it('renders no modifier chips or warning indicator when absent', async () => {
-    const wrapper = mount(AggregatedTermsView, {
-      props: {
-        terms: [
-          {
-            hpo_id: 'HP:0001251',
-            name: 'Ataxia',
-            confidence: 0.85,
-            status: 'affirmed',
-          },
-        ],
-      },
-      global: { plugins: [vuetify, i18n] },
-    });
-
-    expect(wrapper.find('[data-testid="modifier-chips"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="finding-warning-indicator"]').exists()).toBe(false);
-
-    await wrapper.get('.add-btn').trigger('click');
-    expect(wrapper.emitted('add-to-collection')[0][0]).toEqual({
-      hpo_id: 'HP:0001251',
-      name: 'Ataxia',
-      label: 'Ataxia',
-    });
   });
 });
 

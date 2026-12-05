@@ -360,6 +360,22 @@ def run_evaluation(
 
             except Exception as e:
                 logging.error(f"Error processing test case {i + 1}: {e}")
+                # Record 0.0 in every per-case metric array so averages are not
+                # inflated and paired significance test arrays remain aligned.
+                expected_len = i + 1
+                if len(mrr_dense_values) < expected_len:
+                    mrr_dense_values.append(0.0)
+                for k in k_values:
+                    for bucket in (
+                        hit_rate_dense_values[k],
+                        max_ont_sim_dense_values[k],
+                        ndcg_dense_values[k],
+                        recall_dense_values[k],
+                        precision_dense_values[k],
+                        map_dense_values[k],
+                    ):
+                        if len(bucket) < expected_len:
+                            bucket.append(0.0)
                 # Add a failed entry
                 failed_case = {
                     "case_id": i,

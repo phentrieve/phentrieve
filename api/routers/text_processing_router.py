@@ -3,6 +3,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 
 import api.config as api_config
 from api.llm_quota import (
@@ -202,7 +203,9 @@ async def process_text_extract_hpo(
     )
     if request.extraction_backend == "llm" and quota_enforced():
         try:
-            quota_status = reserve_llm_quota_or_raise(http_request)
+            quota_status = await run_in_threadpool(
+                reserve_llm_quota_or_raise, http_request
+            )
         except QuotaExceededError as exc:
             if allow_standard_fallback:
                 request = request.model_copy(
@@ -260,7 +263,7 @@ async def process_text_extract_hpo(
             # Refund only if no paid LLM call started; after spend the
             # reservation is kept, as for a timeout or a cancel.
             if quota_status is not None and cancel_event.llm_calls_started == 0:
-                release_llm_quota(quota_status)
+                await run_in_threadpool(release_llm_quota, quota_status)
             quota_status = None
             request = request.model_copy(
                 update={
@@ -305,7 +308,7 @@ async def process_text_extract_hpo(
             cancel_event.is_set() and cancel_event.llm_calls_started > 0
         )
         if quota_status is not None and not cancelled_after_llm_spend:
-            release_llm_quota(quota_status)
+            await run_in_threadpool(release_llm_quota, quota_status)
         raise
     finally:
         if disconnect_watcher is not None:

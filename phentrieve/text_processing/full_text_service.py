@@ -42,6 +42,7 @@ from phentrieve.llm.prompts.loader import (
 from phentrieve.llm.provider import get_llm_provider
 from phentrieve.llm.tools import ToolExecutor
 from phentrieve.llm.types import AnnotationMode, LLMPipelineConfig
+from phentrieve.text_processing.cleaners import RejoinedText, rejoin_line_break_hyphens
 
 StableBackendResponse = dict[str, Any]
 BackendCallable = Callable[..., StableBackendResponse | Mapping[str, Any] | None]
@@ -101,6 +102,8 @@ def _retriever_is_multi_vector(retriever: Any) -> bool:
 class _PreprocessedGroundedDocument:
     grounded_chunks: list[dict[str, Any]]
     extraction_groups: list[dict[str, Any]]
+    phase1_token_counts: dict[str, int] | None = None
+    phase1_user_prompt_chars: int = 0
 
 
 def preprocess_grounded_document(
@@ -125,6 +128,8 @@ def preprocess_grounded_document(
         sbert_model_for_semantic_chunking=sbert_model_for_semantic_chunking,
     )
     extraction_groups: list[dict[str, Any]] = []
+    phase1_token_counts: dict[str, int] | None = None
+    phase1_user_prompt_chars = 0
     token_count_fn = getattr(provider, "count_tokens", None)
     if callable(token_count_fn):
         try:
@@ -134,13 +139,20 @@ def preprocess_grounded_document(
                 text=text,
                 grounded_chunks=grounded_chunk_payload,
             )
+            phase1_user_prompt_chars = (
+                len(user_prompt) if isinstance(user_prompt, str) else 0
+            )
             token_counts = provider.count_tokens(
                 system_prompt=extraction_prompt.render_system_prompt(),
                 user_prompt=user_prompt,
             )
+            if isinstance(token_counts, Mapping):
+                phase1_token_counts = {
+                    str(key): int(value or 0) for key, value in token_counts.items()
+                }
             total_tokens = int(
-                token_counts.get("total_tokens")
-                or token_counts.get("prompt_tokens")
+                (phase1_token_counts or {}).get("total_tokens")
+                or (phase1_token_counts or {}).get("prompt_tokens")
                 or 0
             )
             if total_tokens > MAX_GROUNDED_PHASE1_INPUT_TOKENS:
@@ -158,6 +170,8 @@ def preprocess_grounded_document(
     return _PreprocessedGroundedDocument(
         grounded_chunks=[asdict(chunk) for chunk in grounded_chunks],
         extraction_groups=extraction_groups,
+        phase1_token_counts=phase1_token_counts,
+        phase1_user_prompt_chars=phase1_user_prompt_chars,
     )
 
 
@@ -355,6 +369,22 @@ def _cleaned_length(raw_prefix: str) -> int:
     return len(_WHITESPACE_RUN.sub(" ", raw_prefix).lstrip())
 
 
+def _raw_to_rejoined_offset(rejoined: RejoinedText, raw_offset: int) -> int:
+    """Map an offset in the raw string into ``rejoined.text``."""
+    removed = 0
+    for index, cut_pos in enumerate(rejoined.cut_positions):
+        prev_removed = rejoined.removed_before[index - 1] if index else 0
+        cur_removed = rejoined.removed_before[index]
+        raw_cut_start = cut_pos + prev_removed
+        raw_cut_end = cut_pos + cur_removed
+        if raw_offset <= raw_cut_start:
+            break
+        if raw_offset < raw_cut_end:
+            return cut_pos
+        removed = cur_removed
+    return max(0, raw_offset - removed)
+
+
 def _cleaned_chunk_span(
     *,
     document_text: str,
@@ -365,11 +395,23 @@ def _cleaned_chunk_span(
     """Map a span relative to the chunk's document slice into its cleaned text.
 
     Chunk positions point at the raw document slice, while chunk ``text`` has
-    its whitespace runs collapsed and its ends stripped.
+    its whitespace runs collapsed, optional line-break hyphens rejoined, and
+    its ends stripped.
     """
     raw_chunk = document_text[int(chunk["start_char"]) : int(chunk["end_char"])]
-    start = min(_cleaned_length(raw_chunk[: span[0]]), len(chunk_text))
-    end = min(_cleaned_length(raw_chunk[: span[1]]), len(chunk_text))
+    source_text = raw_chunk
+    start_offset, end_offset = span
+    if _WHITESPACE_RUN.sub(" ", raw_chunk).strip() != chunk_text:
+        rejoined = rejoin_line_break_hyphens(raw_chunk)
+        if rejoined.text != raw_chunk and (
+            _WHITESPACE_RUN.sub(" ", rejoined.text).strip() == chunk_text
+            or rejoined.cut_positions
+        ):
+            source_text = rejoined.text
+            start_offset = _raw_to_rejoined_offset(rejoined, span[0])
+            end_offset = _raw_to_rejoined_offset(rejoined, span[1])
+    start = min(_cleaned_length(source_text[:start_offset]), len(chunk_text))
+    end = min(_cleaned_length(source_text[:end_offset]), len(chunk_text))
     return start, max(start, end)
 
 
@@ -422,7 +464,7 @@ def _adapt_llm_text_attributions(
                 start_char, end_char = _infer_text_attribution_offsets(
                     chunk_text=chunk_text, matched_text=matched_text
                 )
-            if start_char is None or end_char is None:
+            if start_char is None or end_char is None or start_char >= end_char:
                 continue
             key = (
                 chunk_id,
@@ -992,18 +1034,8 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
                     logger.warning(
                         "LLM phase1 grouped prompt exceeds configured token budget"
                     )
-            else:
-                user_prompt = _render_phase1_user_prompt(
-                    extraction_prompt=extraction_prompt,
-                    text=text,
-                    grounded_chunks=grounded_chunks,
-                )
-                if not hasattr(provider, "count_tokens"):
-                    raise NotImplementedError
-                token_counts = provider.count_tokens(
-                    system_prompt=extraction_prompt.render_system_prompt(),
-                    user_prompt=user_prompt,
-                )
+            elif preprocessed.phase1_token_counts is not None:
+                token_counts = preprocessed.phase1_token_counts
                 logger.debug(
                     "LLM phase1 preflight: prompt_tokens=%s total_tokens=%s text_chars=%d grounded_chunks=%d extraction_groups=%d user_prompt_chars=%d",
                     token_counts.get("prompt_tokens"),
@@ -1011,14 +1043,15 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
                     len(text),
                     len(grounded_chunks),
                     len(active_extraction_groups),
-                    len(user_prompt),
+                    preprocessed.phase1_user_prompt_chars,
                 )
                 if (
-                    isinstance(token_counts, dict)
-                    and int(token_counts.get("total_tokens", 0) or 0)
+                    int(token_counts.get("total_tokens", 0) or 0)
                     > MAX_GROUNDED_PHASE1_INPUT_TOKENS
                 ):
                     logger.warning("LLM phase1 prompt exceeds configured token budget")
+            else:
+                logger.debug("Provider does not support token preflight counting")
         except (AttributeError, NotImplementedError):
             logger.debug("Provider does not support token preflight counting")
 

@@ -123,6 +123,20 @@ app = typer.Typer()
 
 @app.command()
 def interactive(
+    profile: Annotated[
+        str,
+        typer.Option(
+            "--profile",
+            "-P",
+            envvar="PHENTRIEVE_PROFILE",
+            help=(
+                "Apply a named profile from phentrieve.yaml. "
+                "See `phentrieve config list-profiles`."
+            ),
+            callback=apply_profile_callback,
+            is_eager=True,
+        ),
+    ] = "interactive",
     language: Annotated[
         str,
         typer.Option("--language", "-l", help="Language of the text (en, de, etc.)"),

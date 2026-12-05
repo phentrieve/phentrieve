@@ -50,14 +50,20 @@ def paired_bootstrap_test(
     values_a: list[float],
     values_b: list[float],
     n_bootstrap: int = 10000,
+    seed: int | None = 42,
 ) -> tuple[float, bool]:
     """
     Paired bootstrap significance test for model comparison.
+
+    Uses a local ``np.random.default_rng`` (never mutates global RNG state),
+    vectorized resampling, and the unbiased ``(count + 1) / (n_bootstrap + 1)``
+    p-value estimator so p-values are never identically 0.
 
     Args:
         values_a: Per-query metrics for model A
         values_b: Per-query metrics for model B
         n_bootstrap: Number of bootstrap samples
+        seed: Optional random seed for reproducibility
 
     Returns:
         Tuple of (p_value, is_significant_at_0.05)
@@ -68,23 +74,30 @@ def paired_bootstrap_test(
     if not values_a:
         return 1.0, False
 
-    differences = np.array(values_a) - np.array(values_b)
-    observed_diff = np.mean(differences)
+    differences = np.asarray(values_a, dtype=np.float64) - np.asarray(
+        values_b, dtype=np.float64
+    )
+    observed_diff = float(np.mean(differences))
 
     # Null hypothesis: no difference (center at 0)
     centered_diffs = differences - observed_diff
+    n = len(centered_diffs)
+    rng = np.random.default_rng(seed)
 
-    # Bootstrap under null
+    # Vectorized bootstrap in bounded chunks to cap memory on large n_bootstrap
+    chunk_size = 2000
     count_extreme = 0
-    for _ in range(n_bootstrap):
-        sample = np.random.choice(
-            centered_diffs, size=len(centered_diffs), replace=True
-        )
-        if abs(np.mean(sample)) >= abs(observed_diff):
-            count_extreme += 1
+    remaining = n_bootstrap
+    abs_observed = abs(observed_diff)
+    while remaining > 0:
+        batch = min(chunk_size, remaining)
+        indices = rng.integers(0, n, size=(batch, n))
+        batch_means = np.mean(centered_diffs[indices], axis=1)
+        count_extreme += int(np.sum(np.abs(batch_means) >= abs_observed))
+        remaining -= batch
 
-    p_value = count_extreme / n_bootstrap
-    is_significant = p_value < 0.05
+    p_value = float((count_extreme + 1) / (n_bootstrap + 1))
+    is_significant = bool(p_value < 0.05)
 
     return p_value, is_significant
 

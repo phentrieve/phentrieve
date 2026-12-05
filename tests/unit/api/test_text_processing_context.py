@@ -85,7 +85,7 @@ async def test_prepare_standard_context_loads_policy_resolved_dependencies(
 
     get_sbert.assert_awaited_once_with(
         model_name_requested=DEFAULT_MODEL,
-        trust_remote_code=True,
+        trust_remote_code=False,
     )
     get_retriever.assert_awaited_once_with(sbert_model_name_for_retriever=DEFAULT_MODEL)
     pipeline_cls.assert_called_once()

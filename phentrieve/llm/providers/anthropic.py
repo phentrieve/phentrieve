@@ -4,7 +4,6 @@ import importlib
 import logging
 import os
 import time
-from random import SystemRandom
 from typing import Any
 
 from pydantic import BaseModel
@@ -12,10 +11,6 @@ from pydantic import BaseModel
 from phentrieve.llm.config import (
     DEFAULT_GROUNDED_PHASE1_MAX_OUTPUT_TOKENS,
     DEFAULT_PROVIDER_MAX_TOKENS,
-    DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER,
-    DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS,
-    DEFAULT_PROVIDER_RETRY_JITTER_SECONDS,
-    DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS,
     DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES,
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TIMEOUT_SECONDS,
@@ -30,7 +25,6 @@ from phentrieve.llm.providers.base import (
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
-_retry_rng = SystemRandom()
 
 
 def _without_max_items(schema: Any) -> Any:
@@ -58,7 +52,7 @@ def _load_anthropic_module() -> Any:
 
 class AnthropicStructuredOutputProvider(LLMProvider):
     provider_name = "anthropic"
-    token_count_source = "estimated"  # noqa: S105
+    token_count_source = "exact"  # noqa: S105
     _DEFAULT_MODEL_MAX_OUTPUT_TOKENS = 64000
     _OPUS_MODEL_MAX_OUTPUT_TOKENS = 128000
 
@@ -154,11 +148,18 @@ class AnthropicStructuredOutputProvider(LLMProvider):
     def count_tokens(self, *, system_prompt: str, user_prompt: str) -> dict[str, int]:
         anthropic = _load_anthropic_module()
         client = self._create_client(anthropic_module=anthropic)
-        response = client.messages.count_tokens(
-            model=self.model_name,
-            system=system_prompt or None,
-            messages=[{"role": "user", "content": user_prompt}],
-        )
+        try:
+            count_kwargs: dict[str, Any] = {
+                "model": self.model_name,
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            if system_prompt:
+                count_kwargs["system"] = system_prompt
+            response = client.messages.count_tokens(**count_kwargs)
+        finally:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                close_client()
         prompt_tokens = int(getattr(response, "input_tokens", 0) or 0)
         return {
             "prompt_tokens": prompt_tokens,
@@ -179,20 +180,19 @@ class AnthropicStructuredOutputProvider(LLMProvider):
         output_schema: dict[str, Any] | None = None,
     ) -> tuple[Any, int]:
         anthropic = _load_anthropic_module()
-        request_count = 0
-        last_exception: Exception | None = None
-        for attempt in range(1, self.transient_retries + 2):
+
+        def _call() -> Any:
+            client = self._create_client(anthropic_module=anthropic)
             try:
-                client = self._create_client(anthropic_module=anthropic)
-                request_count += 1
                 create_kwargs: dict[str, Any] = {
                     "model": self.model_name,
                     "max_tokens": self._resolve_max_output_tokens(
                         requested_max_tokens=max_output_tokens or self.max_tokens
                     ),
-                    "system": system_prompt or None,
                     "messages": [{"role": "user", "content": user_prompt}],
                 }
+                if system_prompt:
+                    create_kwargs["system"] = system_prompt
                 if self._supports_sampling_parameters():
                     create_kwargs["temperature"] = self.temperature
                 if output_schema is not None:
@@ -202,31 +202,19 @@ class AnthropicStructuredOutputProvider(LLMProvider):
                             "schema": output_schema,
                         }
                     }
-                response = client.messages.create(**create_kwargs)
-                return response, request_count
-            except Exception as exc:
-                last_exception = exc
-                if (
-                    attempt > self.transient_retries
-                    or not self._is_retryable_provider_error(exc)
-                ):
-                    raise
-                delay_seconds = self._next_retry_delay(attempt)
-                logger.warning(
-                    "Anthropic request failed with transient error on attempt %d/%d "
-                    "(model=%s status=%s); retrying in %.2fs: %s",
-                    attempt,
-                    self.transient_retries + 1,
-                    self.model_name,
-                    getattr(exc, "status_code", None),
-                    delay_seconds,
-                    exc,
-                )
-                time.sleep(delay_seconds)
+                return client.messages.create(**create_kwargs)
+            finally:
+                close_client = getattr(client, "close", None)
+                if callable(close_client):
+                    close_client()
 
-        if last_exception is not None:
-            raise last_exception
-        raise RuntimeError("Anthropic request failed without returning a response.")
+        return self._run_with_transient_retry(
+            call=_call,
+            is_retryable=self._is_retryable_provider_error,
+            provider_label="Anthropic",
+            delay_fn=self._next_retry_delay,
+            sleep_fn=time.sleep,
+        )
 
     def _create_client(self, *, anthropic_module: Any) -> Any:
         client_kwargs: dict[str, Any] = {
@@ -281,16 +269,6 @@ class AnthropicStructuredOutputProvider(LLMProvider):
                 return False
             return status_code in DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES
         return "timeout" in message or "connection" in message
-
-    def _next_retry_delay(self, attempt: int) -> float:
-        exponential_delay = DEFAULT_PROVIDER_RETRY_INITIAL_BACKOFF_SECONDS * (
-            DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER ** (attempt - 1)
-        )
-        bounded_delay = min(
-            exponential_delay, DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS
-        )
-        jitter = _retry_rng.uniform(0.0, DEFAULT_PROVIDER_RETRY_JITTER_SECONDS)
-        return min(bounded_delay + jitter, DEFAULT_PROVIDER_RETRY_MAX_BACKOFF_SECONDS)
 
     def _resolve_max_output_tokens(self, *, requested_max_tokens: int) -> int:
         model_name = self.model_name.lower()

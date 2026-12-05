@@ -21,9 +21,6 @@ export default defineConfig(({ mode }) => ({
     __APP_VERSION__: JSON.stringify(packageJson.version), // Inject version at build time
     global: 'globalThis',
   },
-  optimizeDeps: {
-    include: ['google-protobuf'],
-  },
   plugins: [
     vue(),
     // Brotli compression and bundle visualizer are deploy-time concerns.

@@ -6,7 +6,9 @@ uncertainty in clinical text chunks.
 """
 
 import logging
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -24,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 # Cache for loaded spaCy models
 NLP_MODELS: dict[str, Language | None] = {}
+_NLP_MODELS_LOCK = threading.Lock()
 
 
 class AssertionStatus(Enum):
@@ -139,47 +142,53 @@ def get_spacy_model(lang_code: str) -> spacy.language.Language | None:
     Returns:
         Loaded spaCy model or None if unavailable
     """
-    if lang_code not in NLP_MODELS:
-        model_name_spacy = ""
-        if lang_code == "en":
-            model_name_spacy = "en_core_web_sm"
-        elif lang_code == "de":
-            model_name_spacy = "de_core_news_sm"
-        elif lang_code == "fr":
-            model_name_spacy = "fr_core_news_sm"
-        elif lang_code == "es":
-            model_name_spacy = "es_core_news_sm"
-        elif lang_code == "nl":
-            model_name_spacy = "nl_core_news_sm"
+    if lang_code in NLP_MODELS:
+        return NLP_MODELS.get(lang_code)
 
-        if model_name_spacy:
-            try:
-                NLP_MODELS[lang_code] = spacy.load(model_name_spacy)
-                logger.info(
-                    "Loaded spaCy model '%s' for language '%s'.",
-                    _sanitize(model_name_spacy),
-                    _sanitize(lang_code),
-                )
-            except OSError:
+    with _NLP_MODELS_LOCK:
+        if lang_code not in NLP_MODELS:
+            model_name_spacy = ""
+            if lang_code == "en":
+                model_name_spacy = "en_core_web_sm"
+            elif lang_code == "de":
+                model_name_spacy = "de_core_news_sm"
+            elif lang_code == "fr":
+                model_name_spacy = "fr_core_news_sm"
+            elif lang_code == "es":
+                model_name_spacy = "es_core_news_sm"
+            elif lang_code == "nl":
+                model_name_spacy = "nl_core_news_sm"
+
+            if model_name_spacy:
+                try:
+                    NLP_MODELS[lang_code] = spacy.load(
+                        model_name_spacy, exclude=["ner"]
+                    )
+                    logger.info(
+                        "Loaded spaCy model '%s' for language '%s'.",
+                        _sanitize(model_name_spacy),
+                        _sanitize(lang_code),
+                    )
+                except OSError:
+                    logger.warning(
+                        "spaCy model '%s' for lang '%s' not found. "
+                        "Download with: python -m spacy download %s. "
+                        "Dependency parsing will be skipped for '%s'.",
+                        _sanitize(model_name_spacy),
+                        _sanitize(lang_code),
+                        _sanitize(model_name_spacy),
+                        _sanitize(lang_code),
+                    )
+                    NLP_MODELS[lang_code] = None
+            else:
                 logger.warning(
-                    "spaCy model '%s' for lang '%s' not found. "
-                    "Download with: python -m spacy download %s. "
-                    "Dependency parsing will be skipped for '%s'.",
-                    _sanitize(model_name_spacy),
-                    _sanitize(lang_code),
-                    _sanitize(model_name_spacy),
+                    "No spaCy model configured for lang '%s'. "
+                    "Dependency parsing will be skipped.",
                     _sanitize(lang_code),
                 )
                 NLP_MODELS[lang_code] = None
-        else:
-            logger.warning(
-                "No spaCy model configured for lang '%s'. "
-                "Dependency parsing will be skipped.",
-                _sanitize(lang_code),
-            )
-            NLP_MODELS[lang_code] = None
 
-    return NLP_MODELS.get(lang_code)
+        return NLP_MODELS.get(lang_code)
 
 
 def retrieval_text_for_assertion(
@@ -197,14 +206,20 @@ def retrieval_text_for_assertion(
     return text.strip()
 
 
-def _find_cue_span(text_lower: str, cue_lower: str) -> tuple[int, int] | None:
-    """Return the span of the first word-bounded match of a cue, if any."""
+def _iter_cue_spans(text_lower: str, cue_lower: str) -> Iterator[tuple[int, int]]:
+    """Yield every word-bounded (start, end) match of ``cue_lower`` in ``text_lower``."""
+    if not cue_lower:
+        return
     index = text_lower.find(cue_lower)
     while index >= 0:
         if _is_cue_match(text_lower, cue_lower, index):
-            return index, index + len(cue_lower)
+            yield index, index + len(cue_lower)
         index = text_lower.find(cue_lower, index + 1)
-    return None
+
+
+def _find_cue_span(text_lower: str, cue_lower: str) -> tuple[int, int] | None:
+    """Return the span of the first word-bounded match of a cue, if any."""
+    return next(_iter_cue_spans(text_lower, cue_lower), None)
 
 
 def pseudo_cue_spans(text: str, language: str) -> list[tuple[int, int]]:
@@ -608,15 +623,11 @@ class KeywordAssertionDetector(AssertionDetector):
 
         # First pass: Check for PSEUDO rules (false positives)
         # Track text spans matched by PSEUDO rules to prevent shorter overlapping matches
-        pseudo_matches = set()
         pseudo_spans: list[tuple[int, int]] = []
         for rule in rules:
             if rule.direction == Direction.PSEUDO:
                 cue_lower = rule.literal.lower()
-                cue_index = text_lower.find(cue_lower)
-                if cue_index >= 0 and _is_cue_match(text_lower, cue_lower, cue_index):
-                    cue_end = cue_index + len(cue_lower)
-                    pseudo_matches.add(cue_lower)
+                for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
                     pseudo_spans.append((cue_index, cue_end))
                     logger.debug(
                         "PSEUDO rule matched at %s-%s: '%s' - skipping",
@@ -630,9 +641,7 @@ class KeywordAssertionDetector(AssertionDetector):
         for rule in rules:
             if rule.direction == Direction.TERMINATE:
                 cue_lower = rule.literal.lower()
-                cue_index = text_lower.find(cue_lower)
-                if cue_index >= 0 and _is_cue_match(text_lower, cue_lower, cue_index):
-                    cue_end = cue_index + len(cue_lower)
+                for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
                     terminate_positions.append((cue_index, cue_end))
                     logger.debug(
                         "TERMINATE rule matched at %s-%s: '%s'",
@@ -645,55 +654,46 @@ class KeywordAssertionDetector(AssertionDetector):
         for rule in rules:
             cue_lower = rule.literal.lower()
 
-            # Skip if this cue was matched by a PSEUDO rule
-            if cue_lower in pseudo_matches:
-                continue
-
             # Skip PSEUDO and TERMINATE rules in this pass
             if rule.direction in (Direction.PSEUDO, Direction.TERMINATE):
                 continue
 
-            cue_index = text_lower.find(cue_lower)
-            if cue_index < 0 or not _is_cue_match(text_lower, cue_lower, cue_index):
-                continue
+            for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
+                overlaps_pseudo = False
+                for pseudo_start, pseudo_end in pseudo_spans:
+                    # Check for any overlap: cue starts before pseudo ends AND cue ends after pseudo starts
+                    if cue_index < pseudo_end and cue_end > pseudo_start:
+                        overlaps_pseudo = True
+                        logger.debug(
+                            "Skipping '%s' at %s-%s - overlaps with PSEUDO span %s-%s",
+                            _sanitize(rule.literal),
+                            cue_index,
+                            cue_end,
+                            pseudo_start,
+                            pseudo_end,
+                        )
+                        break
 
-            # Check if this cue overlaps with any PSEUDO span
-            # Note: This is O(P × N) where P = pseudo spans, N = negation rules.
-            # For typical clinical text, P is 0-3 and N is 1-5 (<15 comparisons/chunk).
-            # Early exit on first overlap keeps average case fast. An interval tree
-            # would be overkill for this domain's typical data characteristics.
-            cue_end = cue_index + len(cue_lower)
-            overlaps_pseudo = False
-            for pseudo_start, pseudo_end in pseudo_spans:
-                # Check for any overlap: cue starts before pseudo ends AND cue ends after pseudo starts
-                if cue_index < pseudo_end and cue_end > pseudo_start:
-                    overlaps_pseudo = True
-                    logger.debug(
-                        "Skipping '%s' at %s-%s - overlaps with PSEUDO span %s-%s",
-                        _sanitize(rule.literal),
-                        cue_index,
-                        cue_end,
-                        pseudo_start,
-                        pseudo_end,
-                    )
-                    break
+                if overlaps_pseudo:
+                    continue
 
-            if overlaps_pseudo:
-                continue
+                # Found a match - extract scope based on direction with TERMINATE boundaries
+                scope_text = self._extract_scope(
+                    text_lower,
+                    cue_index,
+                    cue_lower,
+                    rule.direction,
+                    terminate_positions,
+                )
 
-            # Found a match - extract scope based on direction with TERMINATE boundaries
-            scope_text = self._extract_scope(
-                text_lower, cue_index, cue_lower, rule.direction, terminate_positions
-            )
-
-            if scope_text:
-                # Categorize by TriggerCategory
-                if rule.category == TriggerCategory.NEGATED_EXISTENCE:
-                    negated_scopes.append(f"{rule.literal}: {scope_text}")
-                    negated_scope_texts.append(scope_text)
-                    is_negated = True
-                # Note: Normality detection not part of ConText standard
-                # Add support for other categories (POSSIBLE_EXISTENCE, etc.) in future
+                if scope_text:
+                    # Categorize by TriggerCategory
+                    if rule.category == TriggerCategory.NEGATED_EXISTENCE:
+                        negated_scopes.append(f"{rule.literal}: {scope_text}")
+                        negated_scope_texts.append(scope_text)
+                        is_negated = True
+                    # Note: Normality detection not part of ConText standard
+                    # Add support for other categories (POSSIBLE_EXISTENCE, etc.) in future
 
         # ConText doesn't define "normality" - use legacy normality detection
         is_normal, normal_scopes = self._detect_normality_legacy(text_lower, lang)
@@ -832,12 +832,13 @@ class KeywordAssertionDetector(AssertionDetector):
 
         for cue in lang_normality_cues:
             cue_lower = cue.lower()
-            cue_index = text_lower.find(cue_lower)
+            span = _find_cue_span(text_lower, cue_lower)
 
-            if cue_index >= 0 and _is_cue_match(text_lower, cue_lower, cue_index):
+            if span is not None:
+                cue_index, cue_end = span
                 # Get words around the cue (simple window approach)
                 start_idx = max(0, cue_index - 30)
-                end_idx = min(len(text_lower), cue_index + len(cue_lower) + 30)
+                end_idx = min(len(text_lower), cue_end + 30)
                 context = text_lower[start_idx:end_idx]
 
                 normal_scopes.append(f"{cue.strip()}: {context}")
@@ -1013,14 +1014,15 @@ class DependencyAssertionDetector(AssertionDetector):
         if doc is None:
             doc = nlp(chunk)
 
-        # Get negation and normality cues for the requested language (with caching)
-        if lang not in self._negation_cues_cache:
-            # Load and cache cues for this language
-            self._negation_cues_cache[lang] = self._load_negation_cues(lang)
-            self._normality_cues_cache[lang] = self._load_normality_cues(lang)
-
-        lang_negation_cues = self._negation_cues_cache[lang]
-        lang_normality_cues = self._normality_cues_cache[lang]
+        # Get negation and normality cues for the requested language (with thread-safe caching)
+        lang_negation_cues = self._negation_cues_cache.get(lang)
+        if lang_negation_cues is None:
+            lang_negation_cues = self._load_negation_cues(lang)
+            self._negation_cues_cache[lang] = lang_negation_cues
+        lang_normality_cues = self._normality_cues_cache.get(lang)
+        if lang_normality_cues is None:
+            lang_normality_cues = self._load_normality_cues(lang)
+            self._normality_cues_cache[lang] = lang_normality_cues
 
         if not lang_negation_cues:
             logger.warning(
@@ -1045,7 +1047,8 @@ class DependencyAssertionDetector(AssertionDetector):
         # Use most common negation cues (first 5) for quick check - data-driven from ConText rules
         quick_check_cues = lang_negation_cues[:5]
         if lang == "de" and any(
-            neg_term in searchable_text for neg_term in quick_check_cues
+            _find_cue_span(searchable_text, neg_term) is not None
+            for neg_term in quick_check_cues
         ):
             is_negated = True
             negated_concepts.append(
@@ -1101,29 +1104,37 @@ class DependencyAssertionDetector(AssertionDetector):
         # Check for normality
         normal_concepts = []
         is_normal = False
+        single_token_norm_cues = {
+            cue.strip().lower()
+            for cue in lang_normality_cues
+            if len(cue.strip().split()) == 1
+        }
+        multi_token_norm_cues = [
+            cue.strip().lower()
+            for cue in lang_normality_cues
+            if len(cue.strip().split()) > 1
+        ]
 
         # Resources already loaded at top of function (performance fix)
         for token in doc:
             token_text = token.text.lower()
-
-            # Check if token or multi-token span matches normality cue
-            for norm_cue in lang_normality_cues:
-                norm_cue = norm_cue.strip().lower()
-                if token_text == norm_cue or token.lemma_.lower() == norm_cue:
-                    # Single token match
-                    scope = self._get_normality_scope(token)
-                    if scope:
-                        normal_concepts.append(scope)
-                        is_normal = True
-                # Check multi-token normality expressions
-                elif len(norm_cue.split()) > 1 and norm_cue in chunk.lower():
-                    # For multi-token expressions, use a simpler context extraction
-                    context_start = max(0, token.i - 3)
-                    context_end = min(len(doc), token.i + 7)
-                    scope = " ".join([t.text for t in doc[context_start:context_end]])
+            if (
+                token_text in single_token_norm_cues
+                or token.lemma_.lower() in single_token_norm_cues
+            ):
+                scope = self._get_normality_scope(token)
+                if scope:
                     normal_concepts.append(scope)
                     is_normal = True
-                    break
+
+        # Check multi-token normality expressions once per chunk with word boundaries
+        for norm_cue in multi_token_norm_cues:
+            span = _find_cue_span(chunk_lower, norm_cue)
+            if span is not None:
+                start_idx = max(0, span[0] - 30)
+                end_idx = min(len(chunk), span[1] + 30)
+                normal_concepts.append(chunk[start_idx:end_idx].strip())
+                is_normal = True
 
         return is_negated, is_normal, negated_concepts, normal_concepts
 

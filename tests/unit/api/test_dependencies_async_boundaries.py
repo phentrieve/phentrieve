@@ -62,7 +62,7 @@ async def test_dense_retriever_cache_miss_constructs_retriever_in_threadpool(
     assert sbert_calls == [
         {
             "model_name_requested": DEFAULT_MODEL,
-            "trust_remote_code": True,
+            "trust_remote_code": False,
         }
     ]
     assert constructor_calls == [

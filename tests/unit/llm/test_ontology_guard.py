@@ -68,23 +68,6 @@ def test_empty_load_is_not_cached_and_recovers(monkeypatch, tmp_path):
     assert str(db_file) in og._ANCESTORS_CACHE
 
 
-def test_pipeline_drops_non_phenotypic_terms(monkeypatch):
-    _guard_with_map(
-        monkeypatch,
-        {
-            "HP:0012825": {"HP:0000001", "HP:0012823"},  # Mild (modifier) -> drop
-            "HP:0001250": {"HP:0000001", "HP:0000118"},  # Seizure -> keep
-        },
-    )
-    terms = [
-        LLMPhenotype(term_id="HP:0001250", label="Seizure", evidence="seizures"),
-        LLMPhenotype(term_id="HP:0012825", label="Mild", evidence="normal"),
-    ]
-    kept = TwoPhaseLLMPipeline._drop_non_phenotypic(terms)
-
-    assert [t.term_id for t in kept] == ["HP:0001250"]
-
-
 def test_modifier_candidates_never_reach_mapping(monkeypatch):
     """A modifier match must not cost the finding: "recurrent seizures" matches
     Seizure cluster exactly, and the post-mapping guard then dropped it."""

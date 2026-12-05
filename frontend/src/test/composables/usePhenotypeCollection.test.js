@@ -23,10 +23,7 @@ vi.mock('../../composables/useFileDownload', () => ({
   }),
 }));
 
-import {
-  usePhenotypeCollection,
-  buildPhenopacketExportPayload,
-} from '../../composables/usePhenotypeCollection';
+import { usePhenotypeCollection } from '../../composables/usePhenotypeCollection';
 import { useConversationStore } from '../../stores/conversation';
 
 describe('usePhenotypeCollection', () => {
@@ -237,52 +234,7 @@ describe('usePhenotypeCollection', () => {
     });
   });
 
-  describe('buildPhenopacketExportPayload', () => {
-    it('includes non-empty modifiers on serialized phenotypes and omits them when empty', () => {
-      const modifiers = [
-        {
-          term_id: 'HP:0012832',
-          label: 'Bilateral',
-          segments: [{ start: 4, end: 13, text: 'bilateral' }],
-          source: 'llm',
-        },
-      ];
-      const payload = buildPhenopacketExportPayload({
-        caseId: 'case-42',
-        phenotypes: [
-          {
-            hpo_id: 'HP:0000365',
-            label: 'Hearing impairment',
-            assertion_status: 'affirmed',
-            modifiers,
-          },
-          {
-            hpo_id: 'HP:0001251',
-            label: 'Ataxia',
-            assertion_status: 'negated',
-            modifiers: [],
-          },
-        ],
-      });
-
-      expect(payload).toEqual({
-        case_id: 'case-42',
-        phenotypes: [
-          {
-            hpo_id: 'HP:0000365',
-            label: 'Hearing impairment',
-            assertion_status: 'affirmed',
-            modifiers,
-          },
-          {
-            hpo_id: 'HP:0001251',
-            label: 'Ataxia',
-            assertion_status: 'negated',
-          },
-        ],
-      });
-    });
-
+  describe('modifier deduplication on addPhenotype', () => {
     it('merges newly extracted modifiers onto an already collected phenotype and drops malformed segments', () => {
       const store = useConversationStore();
       const { addPhenotype } = usePhenotypeCollection();

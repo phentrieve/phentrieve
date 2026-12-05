@@ -83,33 +83,6 @@ export function normalizeModifiers(modifiers) {
   return normalized;
 }
 
-function normalizeExportAssertionStatus(status) {
-  if (isExcluded(status)) return 'negated';
-  if (isUncertain(status)) return 'uncertain';
-  return 'affirmed';
-}
-
-/**
- * Serialize collected phenotypes for POST /api/v1/phenopackets/export.
- * Includes `modifiers` on each phenotype item only when non-empty.
- */
-export function buildPhenopacketExportPayload({ caseId = null, phenotypes = [] } = {}) {
-  const serializedPhenotypes = (Array.isArray(phenotypes) ? phenotypes : []).map((cp) => {
-    const modifiers = normalizeModifiers(cp.modifiers);
-    return {
-      hpo_id: cp.hpo_id,
-      label: cp.label,
-      assertion_status: normalizeExportAssertionStatus(cp.assertion_status),
-      ...(modifiers.length > 0 ? { modifiers } : {}),
-    };
-  });
-
-  return {
-    ...(caseId ? { case_id: caseId } : {}),
-    phenotypes: serializedPhenotypes,
-  };
-}
-
 /**
  * Composable for managing phenotype collection state and actions.
  * Extracted from QueryInterface.vue to reduce component size.
@@ -309,10 +282,5 @@ export function usePhenotypeCollection() {
     toggleCollectionPanel,
     exportCollectionAsText,
     exportAsPhenopacket,
-    buildPhenopacketExportPayload: (caseId = null) =>
-      buildPhenopacketExportPayload({
-        caseId: caseId || phenopacketSubjectId.value?.trim() || null,
-        phenotypes: conversationStore.collectedPhenotypes,
-      }),
   };
 }

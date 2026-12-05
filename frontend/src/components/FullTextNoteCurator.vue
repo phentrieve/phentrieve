@@ -57,13 +57,14 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import FullTextWorkspace from './query/FullTextWorkspace.vue';
 import AnnotationActionPopover from './AnnotationActionPopover.vue';
 import HpoTermPickerDialog from './HpoTermPickerDialog.vue';
 import { useFullTextCuration } from '../composables/useFullTextCuration';
 import { summarizeDocumentQuery, countDocumentWords } from '../composables/useUserNoteAnnotations';
+import { logService } from '../services/logService';
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -169,17 +170,49 @@ const dialogCandidates = ref([]);
 const dialogLoading = ref(false);
 const dialogAssertion = ref('affirmed');
 
+let requerySeq = 0;
+let requeryController = null;
+
+function cancelActiveRequery() {
+  if (requeryController) {
+    requeryController.abort();
+    requeryController = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  cancelActiveRequery();
+});
+
 async function runRequery(text) {
+  cancelActiveRequery();
+  const seq = ++requerySeq;
+  const controller = new AbortController();
+  requeryController = controller;
   dialogLoading.value = true;
   dialogCandidates.value = [];
   try {
-    const { results, assertion } = await curation.requery(text, props.queryOptions);
+    const { results, assertion } = await curation.requery(text, props.queryOptions, {
+      signal: controller.signal,
+    });
+    if (seq !== requerySeq) return;
     dialogCandidates.value = results;
     if (assertion === 'affirmed' || assertion === 'negated') {
       dialogAssertion.value = assertion;
     }
+  } catch (error) {
+    if (error?.type === 'CANCELED' || controller.signal.aborted || seq !== requerySeq) {
+      return;
+    }
+    logService.error('Failed to re-query HPO term candidates', error);
+    dialogCandidates.value = [];
   } finally {
-    dialogLoading.value = false;
+    if (seq === requerySeq) {
+      dialogLoading.value = false;
+    }
+    if (requeryController === controller) {
+      requeryController = null;
+    }
   }
 }
 

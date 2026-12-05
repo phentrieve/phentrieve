@@ -1,5 +1,5 @@
 import logging
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any
 
 from phentrieve.config import (
@@ -120,6 +120,15 @@ def _convert_multi_vector_results(
     return candidates
 
 
+@lru_cache(maxsize=32)
+def _get_cached_assertion_detector(
+    detector_cls: type[CombinedAssertionDetector],
+    language: str,
+    preference: str,
+) -> CombinedAssertionDetector:
+    return detector_cls(language=language, preference=preference)
+
+
 def execute_hpo_retrieval_for_api(
     text: str,
     language: str | None,
@@ -195,8 +204,10 @@ def execute_hpo_retrieval_for_api(
                     "Using language '%s' for assertion detection",
                     _sanitize(assertion_language),
                 )
-                assertion_detector = CombinedAssertionDetector(
-                    language=assertion_language, preference=query_assertion_preference
+                assertion_detector = _get_cached_assertion_detector(
+                    CombinedAssertionDetector,
+                    assertion_language,
+                    query_assertion_preference,
                 )
                 status, status_details = assertion_detector.detect(text)
                 if status == AssertionStatus.AFFIRMED:

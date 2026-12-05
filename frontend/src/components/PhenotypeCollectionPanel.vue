@@ -397,6 +397,10 @@ export default {
       }
     },
   },
+  beforeUnmount() {
+    clearTimeout(this.clearTimer);
+    clearTimeout(this.copyTimer);
+  },
   methods: {
     openRanking() {
       this.rankingStore?.open(this.phenotypes);

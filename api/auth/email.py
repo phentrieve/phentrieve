@@ -79,6 +79,7 @@ class SmtpEmailSender:
         password: str,
         tls: str,
         sender: str,
+        timeout_seconds: float = 15.0,
     ) -> None:
         self.host = host
         self.port = port
@@ -86,6 +87,7 @@ class SmtpEmailSender:
         self.password = password
         self.tls = tls
         self.sender = sender
+        self.timeout_seconds = timeout_seconds
 
     def _send_sync(self, *, to: str, subject: str, text: str) -> None:
         message = EmailMessage()
@@ -96,10 +98,19 @@ class SmtpEmailSender:
 
         if self.tls == "ssl":
             context = ssl.create_default_context()
-            with smtplib.SMTP_SSL(self.host, self.port, context=context) as server:
+            with smtplib.SMTP_SSL(
+                self.host,
+                self.port,
+                context=context,
+                timeout=self.timeout_seconds,
+            ) as server:
                 self._authenticate_and_send(server, message)
         else:
-            with smtplib.SMTP(self.host, self.port) as server:
+            with smtplib.SMTP(
+                self.host,
+                self.port,
+                timeout=self.timeout_seconds,
+            ) as server:
                 if self.tls == "starttls":
                     server.starttls(context=ssl.create_default_context())
                 self._authenticate_and_send(server, message)

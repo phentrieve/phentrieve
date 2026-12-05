@@ -10,6 +10,7 @@ NOT a Repository pattern or ORM - just utility functions for common operations.
 import json
 import logging
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -91,28 +92,57 @@ class HPODatabase:
         """
         self.db_path = Path(db_path) if db_path != ":memory:" else db_path
         self._conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+        self._thread_local = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+
+    def _open_connection(self) -> sqlite3.Connection:
+        db_path_str = (
+            str(self.db_path) if isinstance(self.db_path, Path) else self.db_path
+        )
+        conn = sqlite3.connect(
+            db_path_str,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
 
     def get_connection(self) -> sqlite3.Connection:
         """
         Get or create database connection (lazy initialization).
 
+        File-backed databases use one connection per thread so concurrent
+        readers never share a single SQLite handle. In-memory databases share
+        one connection guarded by ``self._lock``.
+
         Returns:
             Active SQLite connection with Row factory enabled
         """
-        if self._conn is None:
-            # Convert Path to string for sqlite3.connect
-            db_path_str = (
-                str(self.db_path) if isinstance(self.db_path, Path) else self.db_path
-            )
+        if self.db_path == ":memory:":
+            with self._lock:
+                if self._conn is None:
+                    self._conn = self._open_connection()
+                    self._connections.append(self._conn)
+                return self._conn
 
-            self._conn = sqlite3.connect(
-                db_path_str,
-                check_same_thread=False,  # Allow multi-threading
-            )
-            self._conn.row_factory = sqlite3.Row  # Enable dict-like row access
-            self._conn.execute("PRAGMA foreign_keys = ON")  # Enforce FK constraints
+        conn: sqlite3.Connection | None = getattr(self._thread_local, "conn", None)
+        if conn is None:
+            conn = self._open_connection()
+            self._thread_local.conn = conn
+            with self._lock:
+                self._connections.append(conn)
+                self._conn = conn
+        return conn
 
-        return self._conn
+    @contextmanager
+    def _connection_scope(self):
+        """Yield a SQLite connection, serializing shared ``:memory:`` access."""
+        if self.db_path == ":memory:":
+            with self._lock:
+                yield self.get_connection()
+            return
+        yield self.get_connection()
 
     @contextmanager
     def transaction(self):
@@ -120,19 +150,14 @@ class HPODatabase:
         Context manager for database transactions.
 
         Automatically commits on success, rolls back on exception.
-
-        Usage:
-            with db.transaction() as conn:
-                conn.execute("INSERT ...")
-                # Auto-commit on success, auto-rollback on exception
         """
-        conn = self.get_connection()
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+        with self._connection_scope() as conn:
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def initialize_schema(self) -> None:
         """
@@ -140,18 +165,18 @@ class HPODatabase:
 
         Idempotent: Safe to call multiple times.
         """
-        conn = self.get_connection()
-        conn.executescript(SCHEMA_SQL)
+        with self._connection_scope() as conn:
+            conn.executescript(SCHEMA_SQL)
 
-        # Insert initial metadata (if not exists)
-        try:
-            conn.execute("""
-                INSERT OR IGNORE INTO generation_metadata (key, value)
-                VALUES ('schema_version', '1')
-            """)
-            conn.commit()
-        except sqlite3.Error as e:
-            logger.warning(f"Could not initialize metadata: {e}")
+            # Insert initial metadata (if not exists)
+            try:
+                conn.execute("""
+                    INSERT OR IGNORE INTO generation_metadata (key, value)
+                    VALUES ('schema_version', '1')
+                """)
+                conn.commit()
+            except sqlite3.Error as e:
+                logger.warning(f"Could not initialize metadata: {e}")
 
         logger.info(f"Initialized database schema at: {self.db_path}")
 
@@ -242,17 +267,17 @@ class HPODatabase:
         Returns:
             List of term dicts with deserialized synonyms and comments
         """
-        conn = self.get_connection()
-        cursor = conn.execute(
-            """
-            SELECT id, label, definition, synonyms, comments
-            FROM hpo_terms
-            ORDER BY id
-            """
-        )
+        with self._connection_scope() as conn:
+            cursor = conn.execute(
+                """
+                SELECT id, label, definition, synonyms, comments
+                FROM hpo_terms
+                ORDER BY id
+                """
+            )
 
-        # Use shared helper (DRY)
-        terms = [self._deserialize_term_row(row) for row in cursor]
+            # Use shared helper (DRY)
+            terms = [self._deserialize_term_row(row) for row in cursor]
 
         logger.debug(f"Loaded {len(terms)} HPO terms from database")
         return terms
@@ -266,22 +291,22 @@ class HPODatabase:
             - ancestors_map: {term_id: set of ancestor IDs}
             - depths_map: {term_id: depth from root}
         """
-        conn = self.get_connection()
-        cursor = conn.execute(
-            """
-            SELECT term_id, depth, ancestors
-            FROM hpo_graph_metadata
-            """
-        )
-
         ancestors_map: dict[str, set[str]] = {}
         depths_map: dict[str, int] = {}
 
-        for row in cursor:
-            term_id = row["term_id"]
-            depths_map[term_id] = row["depth"]
-            # Deserialize JSON array to set
-            ancestors_map[term_id] = set(json.loads(row["ancestors"]))
+        with self._connection_scope() as conn:
+            cursor = conn.execute(
+                """
+                SELECT term_id, depth, ancestors
+                FROM hpo_graph_metadata
+                """
+            )
+
+            for row in cursor:
+                term_id = row["term_id"]
+                depths_map[term_id] = row["depth"]
+                # Deserialize JSON array to set
+                ancestors_map[term_id] = set(json.loads(row["ancestors"]))
 
         logger.debug(f"Loaded graph data for {len(ancestors_map)} terms")
         return ancestors_map, depths_map
@@ -295,10 +320,9 @@ class HPODatabase:
         Returns:
             Dictionary mapping {term_id: label}
         """
-        conn = self.get_connection()
-        cursor = conn.execute("SELECT id, label FROM hpo_terms")
-
-        label_map = {row["id"]: row["label"] for row in cursor}
+        with self._connection_scope() as conn:
+            cursor = conn.execute("SELECT id, label FROM hpo_terms")
+            label_map = {row["id"]: row["label"] for row in cursor}
 
         logger.debug(f"Loaded {len(label_map)} labels")
         return label_map
@@ -341,21 +365,20 @@ class HPODatabase:
             logger.debug("Empty term_ids list provided to get_terms_by_ids")
             return {}
 
-        conn = self.get_connection()
-
         terms_map: dict[str, dict[str, Any]] = {}
-        for start in range(0, len(term_ids), TERM_LOOKUP_BATCH_SIZE):
-            batch_ids = term_ids[start : start + TERM_LOOKUP_BATCH_SIZE]
-            placeholders = ",".join("?" * len(batch_ids))
-            query = f"""
-                SELECT id, label, definition, synonyms, comments
-                FROM hpo_terms
-                WHERE id IN ({placeholders})
-            """  # noqa: S608 - False positive: using parameterized query with placeholders
-            cursor = conn.execute(query, batch_ids)
-            terms_map.update(
-                {row["id"]: self._deserialize_term_row(row) for row in cursor}
-            )
+        with self._connection_scope() as conn:
+            for start in range(0, len(term_ids), TERM_LOOKUP_BATCH_SIZE):
+                batch_ids = term_ids[start : start + TERM_LOOKUP_BATCH_SIZE]
+                placeholders = ",".join("?" * len(batch_ids))
+                query = f"""
+                    SELECT id, label, definition, synonyms, comments
+                    FROM hpo_terms
+                    WHERE id IN ({placeholders})
+                """  # noqa: S608 - False positive: using parameterized query with placeholders
+                cursor = conn.execute(query, batch_ids)
+                terms_map.update(
+                    {row["id"]: self._deserialize_term_row(row) for row in cursor}
+                )
 
         # Log warning for any missing terms
         if len(terms_map) < len(term_ids):
@@ -376,9 +399,9 @@ class HPODatabase:
         Should be called after bulk inserts to update query planner stats.
         Can improve query performance by 10-30%.
         """
-        conn = self.get_connection()
-        conn.execute("ANALYZE")
-        conn.commit()
+        with self._connection_scope() as conn:
+            conn.execute("ANALYZE")
+            conn.commit()
         logger.info("Database optimized with ANALYZE")
 
     def get_schema_version(self) -> int:
@@ -388,9 +411,9 @@ class HPODatabase:
         Returns:
             Schema version number (from PRAGMA user_version)
         """
-        conn = self.get_connection()
-        result = conn.execute("PRAGMA user_version").fetchone()
-        return result[0] if result else 0
+        with self._connection_scope() as conn:
+            result = conn.execute("PRAGMA user_version").fetchone()
+            return result[0] if result else 0
 
     def get_term_count(self) -> int:
         """
@@ -399,9 +422,9 @@ class HPODatabase:
         Returns:
             Count of terms
         """
-        conn = self.get_connection()
-        result = conn.execute("SELECT COUNT(*) FROM hpo_terms").fetchone()
-        return result[0] if result else 0
+        with self._connection_scope() as conn:
+            result = conn.execute("SELECT COUNT(*) FROM hpo_terms").fetchone()
+            return result[0] if result else 0
 
     def set_metadata(self, key: str, value: str) -> None:
         """
@@ -434,10 +457,10 @@ class HPODatabase:
         Returns:
             Metadata value if found, None otherwise
         """
-        conn = self.get_connection()
-        result = conn.execute(
-            "SELECT value FROM generation_metadata WHERE key = ?", (key,)
-        ).fetchone()
+        with self._connection_scope() as conn:
+            result = conn.execute(
+                "SELECT value FROM generation_metadata WHERE key = ?", (key,)
+            ).fetchone()
         if result:
             value: str = result[0]
             logger.debug("Retrieved metadata: %s = %s", key, value)
@@ -446,10 +469,16 @@ class HPODatabase:
         return None
 
     def close(self) -> None:
-        """Close database connection."""
-        if self._conn:
-            self._conn.close()
+        """Close all database connections opened by this helper."""
+        with self._lock:
+            for conn in self._connections:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            self._connections.clear()
             self._conn = None
+            self._thread_local = threading.local()
             logger.debug("Database connection closed")
 
     @property

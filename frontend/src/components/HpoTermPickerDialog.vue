@@ -124,7 +124,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -154,6 +154,13 @@ const selectedId = ref(null);
 const assertionValue = ref(props.assertion || 'affirmed');
 
 let debounceTimer = null;
+
+onBeforeUnmount(() => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+});
 
 watch(
   () => props.modelValue,

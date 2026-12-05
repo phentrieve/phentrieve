@@ -48,9 +48,11 @@ class CodeCarbonEnergyTracker(BaseEnergyTracker):
 
     def stop_run(self) -> dict[str, Any]:
         emissions_kg = self._tracker.stop()
+        final_data = getattr(self._tracker, "final_emissions_data", None)
+        energy_kwh = getattr(final_data, "energy_consumed", None)
         return {
             "measurement_source": self.measurement_source,
-            "energy_kwh": None,
+            "energy_kwh": float(energy_kwh) if energy_kwh is not None else None,
             "carbon_kg": emissions_kg,
         }
 

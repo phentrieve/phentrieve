@@ -71,8 +71,16 @@ COPY --chown=nginx:nginx nginx-security-headers.conf /etc/nginx/snippets/securit
 # Remove default configs and apply security updates (need root temporarily)
 USER root
 RUN rm -f /etc/nginx/conf.d/*.conf.default && \
-    # Apply security updates to base image packages (addresses openssl CVEs)
+    # Apply security updates to base image packages (addresses openssl CVE-2026-107494,
+    # CVE-2026-124709 fixed in 3.5.10-r0 and busybox CVE-2026-140044 fixed in 1.37.0-r32).
+    # Pin minimum patched versions so warm BuildKit caches are busted and stale mirrors fail fast.
     apk update && apk upgrade --no-cache && \
+    apk add --no-cache --upgrade \
+        "busybox>=1.37.0-r32" \
+        "busybox-binsh>=1.37.0-r32" \
+        "ssl_client>=1.37.0-r32" \
+        "libcrypto3>=3.5.10-r0" \
+        "libssl3>=3.5.10-r0" && \
     # nginx comes from the nginx.org repo, which `apk upgrade` does not track, so the
     # base image's nginx stayed at 1.30.6 (CVE-2026-113425, -118899, -121810, -123007,
     # -123633; fixed in 1.30.7). Upgrade it from nginx.org with its pinned signing key.
@@ -81,17 +89,15 @@ RUN rm -f /etc/nginx/conf.d/*.conf.default && \
     echo "${NGINX_SIGNING_KEY_SHA256}  /etc/apk/keys/nginx_signing.rsa.pub" | sha256sum -c - && \
     apk add --no-cache -X "${NGINX_APK_REPOSITORY}" "nginx>=${NGINX_MIN_PATCHED}" && \
     rm -f /etc/nginx/*.apk-new /etc/nginx/conf.d/*.apk-new && \
-    nginx -v && \
-    # Verify files were copied
-    ls -la /usr/share/nginx/html/
+    nginx -v
 USER nginx
 
 # Copy built application (as nginx user). This must come AFTER the nginx package
 # upgrade above: reinstalling nginx from nginx.org rewrites the stock
 # /usr/share/nginx/html/index.html ("Welcome to nginx!") over our app's index.html.
 COPY --chown=nginx:nginx --from=builder /app/dist /usr/share/nginx/html
-# Fail the build if the stock nginx page ever ends up being served again
-RUN ! grep -q "Welcome to nginx" /usr/share/nginx/html/index.html
+# Verify built files were copied and fail if the stock nginx page is ever served again
+RUN ls -la /usr/share/nginx/html/ && ! grep -q "Welcome to nginx" /usr/share/nginx/html/index.html
 
 # Health check (nginx-unprivileged runs on 8080)
 # Using wget instead of curl - wget is pre-installed in Alpine, curl is not

@@ -5,7 +5,6 @@ import { resolve } from 'node:path';
 const tooltipFiles = [
   'src/App.vue',
   'src/components/AdvancedOptionsPanel.vue',
-  'src/components/AggregatedTermsView.vue',
   'src/components/ConversationSettings.vue',
   'src/components/FindingWarningsIndicator.vue',
   'src/components/ModifierChips.vue',

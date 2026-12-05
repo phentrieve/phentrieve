@@ -148,13 +148,20 @@ function setMode(next) {
   resetMessages();
 }
 
+function clearSecrets() {
+  password.value = '';
+  confirmPassword.value = '';
+}
+
 function close() {
+  clearSecrets();
   emit('update:modelValue', false);
 }
 
 watch(
   () => props.modelValue,
   (open) => {
+    clearSecrets();
     if (open) {
       mode.value = props.initialMode;
       resetMessages();
@@ -178,6 +185,7 @@ async function submit() {
   try {
     if (mode.value === 'login') {
       await authStore.login(email.value, password.value);
+      clearSecrets();
       emit('authenticated');
       close();
     } else if (mode.value === 'register') {

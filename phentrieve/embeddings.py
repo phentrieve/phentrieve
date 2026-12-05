@@ -67,6 +67,7 @@ with warnings.catch_warnings(record=True) as caught_warnings:
 # Thread-safe model registry
 # Key: model_name (str), Value: SentenceTransformer instance
 _MODEL_REGISTRY: dict[str, SentenceTransformer] = {}
+_MODEL_KEY_NAMES: dict[str, str] = {}
 _REGISTRY_LOCK = threading.Lock()
 
 
@@ -143,10 +144,6 @@ def load_embedding_model(
     if model_name is None:
         model_name = DEFAULT_BIOLORD_MODEL
         logging.info(f"No model specified, using default model: {model_name}")
-    registry_key = "@".join(
-        value for value in (model_name, revision, code_revision) if value
-    )
-
     # Determine device - auto-detect if not specified
     if device is None:
         if torch.cuda.is_available():
@@ -156,6 +153,13 @@ def load_embedding_model(
         else:
             device = "cpu"
 
+    normalized_device = str(device).strip().lower()
+    registry_key = "@".join(
+        value
+        for value in (model_name, revision, code_revision, normalized_device)
+        if value
+    )
+
     # Fast path: Check cache without lock (double-check locking pattern)
     if not force_reload and registry_key in _MODEL_REGISTRY:
         cached_model = _MODEL_REGISTRY[registry_key]
@@ -163,15 +167,6 @@ def load_embedding_model(
             f"Returning cached embedding model: {model_name} "
             f"(current device: {cached_model.device})"
         )
-        # Move to requested device if different (lightweight operation if already there)
-        if not _devices_match(str(cached_model.device), device):
-            logging.debug(
-                f"Moving cached model {model_name} from {cached_model.device} to {device}"
-            )
-            cached_model.to(device)
-            # Update registry with device-moved model
-            with _REGISTRY_LOCK:
-                _MODEL_REGISTRY[registry_key] = cached_model
         return cached_model
 
     # Slow path: Acquire lock and load model
@@ -180,11 +175,6 @@ def load_embedding_model(
         if not force_reload and registry_key in _MODEL_REGISTRY:
             cached_model = _MODEL_REGISTRY[registry_key]
             logging.debug(f"Returning cached embedding model (post-lock): {model_name}")
-            # Move to requested device if needed
-            if not _devices_match(str(cached_model.device), device):
-                logging.debug(f"Moving cached model {model_name} to {device}")
-                cached_model.to(device)
-                _MODEL_REGISTRY[registry_key] = cached_model
             return cached_model
 
         # No cached version available - load fresh
@@ -223,6 +213,7 @@ def load_embedding_model(
 
             # Store in registry for future reuse
             _MODEL_REGISTRY[registry_key] = model
+            _MODEL_KEY_NAMES[registry_key] = model_name
             logging.info(
                 f"Successfully loaded and cached model {model_name} on {device}"
             )
@@ -338,6 +329,7 @@ def clear_model_registry() -> None:
     with _REGISTRY_LOCK:
         num_models = len(_MODEL_REGISTRY)
         _MODEL_REGISTRY.clear()
+        _MODEL_KEY_NAMES.clear()
         logging.info(f"Model registry cleared ({num_models} model(s) removed)")
 
     # Attempt to free CUDA memory if available
@@ -363,4 +355,9 @@ def get_cached_models() -> list[str]:
         >>> print(cached)  # ['model-a', 'model-b']
     """
     with _REGISTRY_LOCK:
-        return list(_MODEL_REGISTRY.keys())
+        return list(
+            dict.fromkeys(
+                _MODEL_KEY_NAMES.get(key, key.split("@", 1)[0])
+                for key in _MODEL_REGISTRY
+            )
+        )

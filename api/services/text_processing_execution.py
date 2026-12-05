@@ -49,8 +49,22 @@ async def _run_full_text_service_limited(**service_kwargs: Any) -> Any:
         return await run_in_threadpool(run_full_text_service, **service_kwargs)
 
 
-async def run_inference_in_thread(fn: Callable[[], Any]) -> Any:
+async def run_inference_in_thread(
+    fn: Callable[[], Any],
+    *,
+    timeout_seconds: float | None = None,
+    cancel_event: Any = None,
+) -> Any:
     """Run a CPU-bound callable in a worker thread under the same cap (MCP path)."""
+    if timeout_seconds is not None:
+        try:
+            with anyio.fail_after(timeout_seconds):
+                async with inference_slots:
+                    return await anyio.to_thread.run_sync(fn, abandon_on_cancel=True)
+        except BaseException:
+            if cancel_event is not None:
+                cancel_event.set()
+            raise
     async with inference_slots:
         return await anyio.to_thread.run_sync(fn)
 

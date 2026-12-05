@@ -210,7 +210,6 @@ import { useAdvancedOptions } from '../composables/useAdvancedOptions';
 import { usePhenotypeCollection } from '../composables/usePhenotypeCollection';
 import { useQueryInterfaceController } from '../composables/useQueryInterfaceController';
 import { usePiiReviewFlow } from '../composables/usePiiReviewFlow';
-import { useFullTextCurationStore } from '../stores/fullTextCuration';
 
 defineOptions({
   name: 'QueryInterface',
@@ -228,7 +227,6 @@ const route = useRoute();
 const router = useRouter();
 const conversationStore = useConversationStore();
 const hasConversation = computed(() => conversationStore.hasConversation);
-const fullTextCurationStore = useFullTextCurationStore();
 const queryPreferencesStore = useQueryPreferencesStore();
 const piiReviewFlow = usePiiReviewFlow({ logService });
 const { piiReviewDialogVisible, pendingPiiSubmission } = piiReviewFlow;
@@ -375,14 +373,6 @@ watch(
   (newLength) => {
     logService.debug('Query history updated', {
       newHistoryLength: newLength,
-    });
-    // Drop curation state for turns evicted from history (maxHistoryLength)
-    // so the persisted curation store does not accumulate orphaned entries.
-    const liveIds = new Set((conversationStore.queryHistory || []).map((entry) => entry.id));
-    Object.keys(fullTextCurationStore.turns || {}).forEach((turnId) => {
-      if (!liveIds.has(turnId)) {
-        fullTextCurationStore.dropTurn(turnId);
-      }
     });
     nextTick(() => {
       if (shouldScrollToTop.value && !userHasScrolled.value) {

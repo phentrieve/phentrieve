@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from api.disease_index_state import disease_ranking_status
 from api.schemas.config_info_schemas import (
@@ -130,23 +131,25 @@ async def get_phentrieve_info():
             default_strategy="sliding_window_punct_conj_cleaned",  # Updated default strategy
         )
 
-        # HPO Data Status - load graph data and metadata
+        # HPO Data Status - load graph data and metadata off the event loop
         hpo_data_status_dict: dict = {"ancestors_loaded": False, "depths_loaded": False}
         try:
-            ancestors, depths = load_hpo_graph_data()
+            ancestors, depths = await run_in_threadpool(load_hpo_graph_data)
             hpo_data_status_dict["ancestors_loaded"] = bool(ancestors)
             hpo_data_status_dict["depths_loaded"] = bool(depths)
         except Exception as e:
             logger.warning(f"API: Unable to check HPO graph data status: {e}")
 
         # Load HPO metadata from database
-        hpo_metadata = _get_hpo_metadata()
+        hpo_metadata = await run_in_threadpool(_get_hpo_metadata)
         hpo_data_status_dict["version"] = hpo_metadata["version"]
         hpo_data_status_dict["download_date"] = hpo_metadata["download_date"]
         hpo_data_status_dict["term_count"] = hpo_metadata["term_count"]
 
         hpo_data_status = HPODataStatusAPI(**hpo_data_status_dict)
         logger.info(f"API: HPO data status: {hpo_data_status_dict}")
+
+        ranking_status = await run_in_threadpool(disease_ranking_status)
 
         # Construct and return the full response
         return PhentrieveConfigInfoResponseAPI(
@@ -158,7 +161,7 @@ async def get_phentrieve_info():
             public_llm_capabilities=PublicLLMCapabilitiesAPI.model_validate(
                 get_public_llm_capabilities()
             ),
-            disease_ranking=DiseaseRankingStatusAPI(**disease_ranking_status()),
+            disease_ranking=DiseaseRankingStatusAPI(**ranking_status),
         )
 
     except Exception as e:

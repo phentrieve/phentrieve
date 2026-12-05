@@ -98,40 +98,18 @@ def find_span_in_text(
             end_char=pos + len(needle),
         )
 
-    # Whitespace-normalized fallback for edge cases
-    # This handles cases where whitespace was modified during processing
-    # We need to map positions back to the original haystack
-    norm_needle = re.sub(r"\s+", " ", needle.strip())
-    if not norm_needle:
-        return None
-
-    # Split into tokens and find their positions in original haystack
-    tokens = norm_needle.split()
+    # Whitespace-normalized fallback: require tokens to be adjacent with only
+    # whitespace between them so matches never stretch across unrelated sentences.
+    tokens = needle.strip().split()
     if not tokens:
         return None
 
-    # Find first token in original haystack
-    first_token_match = re.search(re.escape(tokens[0]), haystack[search_start:])
-    if not first_token_match:
+    ws_pattern = re.compile(r"\s+".join(re.escape(token) for token in tokens))
+    match = ws_pattern.search(haystack, search_start)
+    if not match:
         return None
 
-    start_char = search_start + first_token_match.start()
-
-    # If single token, end is simply after that token
-    if len(tokens) == 1:
-        end_char = start_char + first_token_match.end() - first_token_match.start()
-    else:
-        # Find last token after start position to determine end
-        # Search for each token sequentially to ensure correct ordering
-        current_pos = start_char + len(tokens[0])
-        for token in tokens[1:]:
-            token_match = re.search(re.escape(token), haystack[current_pos:])
-            if not token_match:
-                return None
-            current_pos = current_pos + token_match.end()
-        end_char = current_pos
-
-    # Verify we found something reasonable
+    start_char, end_char = match.span()
     if end_char <= start_char:
         return None
 

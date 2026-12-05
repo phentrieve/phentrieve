@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as FastApiPath
+from fastapi.concurrency import run_in_threadpool
 
 from api.schemas.similarity_schemas import HPOTermSimilarityResponseAPI, LCADetailAPI
 from phentrieve.config import DEFAULT_SIMILARITY_FORMULA
@@ -83,8 +84,12 @@ async def get_hpo_term_similarity(
     norm_term2 = normalize_id(term2_id)
 
     try:
-        result = compute_term_similarity(
-            norm_term1, norm_term2, formula_enum, with_lca=True
+        result = await run_in_threadpool(
+            compute_term_similarity,
+            norm_term1,
+            norm_term2,
+            formula_enum,
+            with_lca=True,
         )
     except HPODataUnavailableError:
         logger.error(
@@ -101,7 +106,9 @@ async def get_hpo_term_similarity(
         # For term not found, 404 is appropriate
         raise HTTPException(
             status_code=404,
-            detail=_error_detail(norm_term1, norm_term2, formula_enum, error_detail),
+            detail=await run_in_threadpool(
+                _error_detail, norm_term1, norm_term2, formula_enum, error_detail
+            ),
         )
     except ValueError as ve:  # Core logic signalling bad input
         logger.warning(
@@ -109,7 +116,9 @@ async def get_hpo_term_similarity(
         )
         raise HTTPException(
             status_code=400,
-            detail=_error_detail(norm_term1, norm_term2, formula_enum, str(ve)),
+            detail=await run_in_threadpool(
+                _error_detail, norm_term1, norm_term2, formula_enum, str(ve)
+            ),
         )
     except Exception as e:
         logger.error(
@@ -121,7 +130,8 @@ async def get_hpo_term_similarity(
         )
         raise HTTPException(
             status_code=500,
-            detail=_error_detail(
+            detail=await run_in_threadpool(
+                _error_detail,
                 norm_term1,
                 norm_term2,
                 formula_enum,

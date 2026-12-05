@@ -114,7 +114,11 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ResultItem from './ResultItem.vue';
 import ModifierChips from './ModifierChips.vue';
-import { useFullTextCuration } from '../composables/useFullTextCuration';
+import { useFullTextCurationStore } from '../stores/fullTextCuration';
+import {
+  deriveFindingsFromAnnotations,
+  seedAnnotationsFromResponse,
+} from '../composables/useUserNoteAnnotations';
 import { hashSlot, markColourClass } from '../utils/markColours';
 
 defineOptions({
@@ -161,21 +165,32 @@ function translate(key, fallback, params) {
     : i18n.t(key, params ?? {});
 }
 
-const curation = useFullTextCuration(props.item.id);
+const curationStore = useFullTextCurationStore();
+const resolvedNoteText = computed(() => props.noteText || props.item?.query || '');
 
 // Seed once the response is available (idempotent; shared with the note curator).
 watch(
   () => props.item?.response,
-  () => curation.ensureSeeded(props.item, props.noteText || props.item?.query || ''),
+  (response) => {
+    if (!response || curationStore.isSeeded(props.item.id)) return;
+    curationStore.seedTurn(
+      props.item.id,
+      seedAnnotationsFromResponse({ note: resolvedNoteText.value, response })
+    );
+  },
   { immediate: true }
 );
 
 // Curated, term-level findings (auto terms minus removals, plus manual additions,
 // with replaced terms reflecting their new HPO id). Origin drives the badge.
 const phenotypes = computed(() =>
-  curation.findings.value.filter(
+  deriveFindingsFromAnnotations(curationStore.annotationsForTurn(props.item.id)).filter(
     (term) => term && typeof term.hpo_id === 'string' && typeof term.name === 'string'
   )
+);
+
+const colourSlots = computed(
+  () => curationStore.getColouredLayout(props.item.id, resolvedNoteText.value).colourSlots
 );
 
 // HPO term details (definition/synonyms) are only on the original response, not
@@ -331,7 +346,7 @@ function normalizeTextProcessPhenotype(term) {
 // Same colour slot as the finding's marks in the note (#562). A term with no
 // visible mark (e.g. redacted note) still gets its stable hashed slot.
 function markSlotFor(hpoId) {
-  const slots = curation.colourSlots.value;
+  const slots = colourSlots.value;
   return slots.has(hpoId) ? slots.get(hpoId) : hashSlot(hpoId);
 }
 

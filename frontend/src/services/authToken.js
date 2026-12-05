@@ -24,3 +24,23 @@ export function setAccessToken(token) {
 export function clearAccessToken() {
   accessToken = null;
 }
+
+/**
+ * Return true if the JWT access token is expired or within ``leewaySeconds`` of
+ * expiry. Returns false for non-JWT / malformed tokens so unit-test dummy
+ * tokens are left untouched.
+ */
+export function isAccessTokenExpiringSoon(token = accessToken, leewaySeconds = 30) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp !== 'number') return false;
+    return payload.exp <= Math.floor(Date.now() / 1000) + leewaySeconds;
+  } catch {
+    return false;
+  }
+}

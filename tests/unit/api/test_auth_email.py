@@ -49,9 +49,10 @@ def test_smtp_sender_builds_message(monkeypatch):
     captured = {}
 
     class _FakeSMTP:
-        def __init__(self, host, port):
+        def __init__(self, host, port, timeout=None):
             captured["host"] = host
             captured["port"] = port
+            captured["timeout"] = timeout
 
         def __enter__(self):
             return self

@@ -8,8 +8,11 @@
  */
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { buildSegmentsFromAnnotations } from '../composables/useUserNoteAnnotations';
+import { applyMarkColours, assignMarkColours } from '../utils/markColours';
 
 const MAX_UNDO = 50;
+const EMPTY_ANNOTATIONS = Object.freeze([]);
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
@@ -22,6 +25,9 @@ export const useFullTextCurationStore = defineStore(
     const turns = ref({});
     // Monotonic counter for manual annotation ids; persisted so ids stay unique across reloads.
     const seq = ref(0);
+    // Session-only memoization of coloured segments/slots per turn so note curator
+    // and findings receipt share one layout pass instead of recomputing twice.
+    const layoutCache = new Map();
 
     // turnId is a trusted internal conversation turn id (UUID), never user input.
     function getTurn(turnId) {
@@ -55,7 +61,7 @@ export const useFullTextCurationStore = defineStore(
     }
 
     function annotationsForTurn(turnId) {
-      return getTurn(turnId)?.annotations ?? [];
+      return getTurn(turnId)?.annotations ?? EMPTY_ANNOTATIONS;
     }
 
     function canUndo(turnId) {
@@ -120,9 +126,30 @@ export const useFullTextCurationStore = defineStore(
       turn.annotations = turn.undoStack.pop();
     }
 
+    function getColouredLayout(turnId, noteText) {
+      const text = typeof noteText === 'string' ? noteText : '';
+      const annotations = annotationsForTurn(turnId);
+      const cached = layoutCache.get(turnId);
+      if (cached && cached.noteText === text && cached.annotations === annotations) {
+        return cached.layout;
+      }
+      const rawSegments = buildSegmentsFromAnnotations(text, annotations);
+      const colourSlots = assignMarkColours(rawSegments);
+      const segments = applyMarkColours(rawSegments, colourSlots);
+      const layout = { segments, colourSlots };
+      layoutCache.set(turnId, { noteText: text, annotations, layout });
+      return layout;
+    }
+
     function dropTurn(turnId) {
       // eslint-disable-next-line security/detect-object-injection
       delete turns.value[turnId];
+      layoutCache.delete(turnId);
+    }
+
+    function clearAll() {
+      turns.value = {};
+      layoutCache.clear();
     }
 
     return {
@@ -131,6 +158,7 @@ export const useFullTextCurationStore = defineStore(
       seedTurn,
       isSeeded,
       annotationsForTurn,
+      getColouredLayout,
       canUndo,
       removeAnnotation,
       replaceTerm,
@@ -138,6 +166,7 @@ export const useFullTextCurationStore = defineStore(
       revert,
       undo,
       dropTurn,
+      clearAll,
     };
   },
   {
@@ -145,6 +174,52 @@ export const useFullTextCurationStore = defineStore(
       key: 'phentrieve-fulltext-curation',
       storage: localStorage,
       pick: ['turns', 'seq'],
+      serializer: {
+        serialize: (state) => {
+          const sanitizedTurns = {};
+          const rawTurns = state?.turns && typeof state.turns === 'object' ? state.turns : {};
+          for (const [turnId, turn] of Object.entries(rawTurns)) {
+            if (!turn || typeof turn !== 'object') continue;
+            const stripSpanText = (list) =>
+              Array.isArray(list)
+                ? list.map((item) => {
+                    if (!item || typeof item !== 'object') return item;
+                    const cleaned = { ...item };
+                    if ('text' in cleaned) cleaned.text = '';
+                    if ('spanText' in cleaned) cleaned.spanText = '';
+                    delete cleaned.evidence_text;
+                    delete cleaned.qualifier_surface_text;
+                    if (Array.isArray(cleaned.spans)) {
+                      cleaned.spans = cleaned.spans.map((span) =>
+                        span && typeof span === 'object' ? { ...span, text: '' } : span
+                      );
+                    }
+                    if (Array.isArray(cleaned.modifiers)) {
+                      cleaned.modifiers = cleaned.modifiers.map((mod) => {
+                        if (!mod || typeof mod !== 'object') return mod;
+                        const cleanedMod = { ...mod };
+                        delete cleanedMod.evidence_text;
+                        delete cleanedMod.qualifier_surface_text;
+                        return cleanedMod;
+                      });
+                    }
+                    return cleaned;
+                  })
+                : [];
+            // Omit undoStack (session-only, up to 50 deep) and raw note span text,
+            // while preserving `seeded` so hydrated edits are not overwritten on reload.
+            // eslint-disable-next-line security/detect-object-injection
+            sanitizedTurns[turnId] = {
+              seeded: Boolean(turn.seeded),
+              seed: stripSpanText(turn.seed),
+              annotations: stripSpanText(turn.annotations),
+              undoStack: [],
+            };
+          }
+          return JSON.stringify({ turns: sanitizedTurns, seq: state?.seq ?? 0 });
+        },
+        deserialize: (raw) => JSON.parse(raw),
+      },
     },
   }
 );

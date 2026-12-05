@@ -122,7 +122,8 @@ describe('FullTextNoteCurator', () => {
     await flushPromises();
 
     expect(PhentrieveService.queryHpo).toHaveBeenCalledWith(
-      expect.objectContaining({ text: 'microcephaly' })
+      expect.objectContaining({ text: 'microcephaly' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
 
     await dialog(wrapper).vm.$emit('submit', {
