@@ -3471,7 +3471,7 @@ wheels = [
 
 [[package]]
 name = "phentrieve"
-version = "0.36.4"
+version = "0.37.0"
 source = { editable = "." }
 dependencies = [
     { name = "cachetools" },

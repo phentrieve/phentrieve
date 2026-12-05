@@ -18,6 +18,27 @@ together:
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-05 (CLI 0.37.0 / API 0.27.0 / Frontend 0.27.0)
+
+### Added
+
+- **Disease & gene ranking CLI, v2 index format, and empirical null calibration (#593, #598).**
+  - Added lazy-loaded `phentrieve disease rank` CLI supporting GA4GH Phenopacket v2 JSON, HPO profile JSON (`terms`/`aggregated_hpo_terms`/`hpo_terms`/`hpo_ids`), JSONL batches, directories of `*.json`, and `-` stdin (single JSON or multi-line JSONL), with `--level disease|gene`, `--top-k N|all`, `--no-explanations`, and O(1)-RAM streaming for `jsonl` and `tsv`.
+  - Bumped disease index to `INDEX_FORMAT_VERSION = 2` / `BUILDER_VERSION = 2` with single-pass empirical null calibration (`k=1..20`, `2000` draws, Phipson-Smyth display-only `p_value`), real SHA-256 input provenance, canonical NCBI Gene IDs (`ncbi_gene_id`), and automatic v1->v2 staleness detection in `phentrieve data prepare-diseases` and `api/docker-entrypoint.sh`.
+
+### Fixed
+
+- **Disease-matching index semantics (#592, #598).**
+  - Unioned twin-only genes onto folded OMIM diseases, stored many-to-many `twin_of` mappings, pooled `0/n` frequency fractions without conflating absent with missing observations, recomputed post-merge deduplicated `IC(t)` when `merge_orpha=True` (keeping unmerged IC for `merge_orpha=False`), sorted CSR rows, and switched tie-breaking to 12-decimal precision.
+- **Phenopacket v2 compliance, multilingual ConText cues, and Ollama hardening (#597, #598).**
+  - Registered `ECO` alongside `HP` in Phenopacket v2 `metaData.resources` and accepted validated optional `subject_id`, `subject_sex`, `phenopacket_id`, and `created` metadata.
+  - Fixed apostrophe word-boundary matching in `assertion_detection.py`, normalized normality cues, replaced the non-matching French `"ne ... pas"` cue, and expanded FR/DE/ES negation and Spanish pseudo-negation (`no excluida(s)`/`no excluidos`) rules.
+  - Added configurable Ollama `num_ctx` (`PHENTRIEVE_OLLAMA_NUM_CTX`), broadened the Gemma 4 thinking guard, retried transient `httpx.TransportError` failures, and forwarded `token_usage`/`token_count_source` and optional `seed` in `full_text_service`.
+
+### Upgrade Notes
+
+- Existing v1 disease indexes must be rebuilt with `phentrieve data prepare-diseases` (`INDEX_FORMAT_VERSION` bumped `1 -> 2`). Docker deployments running `api/docker-entrypoint.sh` detect and rebuild stale v1 indexes automatically on boot.
+
 ## [0.36.4] — 2026-12-05 (CLI 0.36.4 / API 0.26.4 / Frontend 0.26.4)
 
 ### Security
