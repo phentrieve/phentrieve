@@ -18,6 +18,24 @@ together:
 
 ## [Unreleased]
 
+## [0.37.4] — 2026-12-06 (CLI 0.37.4 / API 0.27.4 / Frontend 0.27.4)
+
+### Added
+
+- **Exact memory-mapped (`mmap`) flat vector index and optional ONNX/OpenVINO embedding backends (#606).**
+  - Added `phentrieve/retrieval/flat_index.py` storing L2-normalized `float32` vectors as `<collection>.vectors.npy` (`mmap_mode="r"`, shared across `uvicorn` workers in Linux page cache) + `<collection>.meta.json` with atomic per-PID/thread writes, path-traversal validation, and bundle checksum tolerance for derived sidecars.
+  - Added `PHENTRIEVE_VECTOR_BACKEND` (`auto` default: loads flat without importing `chromadb` or auto-exports once from ChromaDB; `flat`; `chromadb`), cutting cold index load `3.1x` (`617 ms -> 198 ms`) and private per-worker RAM `RssAnon` by `-74.5%` (`273 MB -> 69.5 MB`, `-203.5 MB/worker`).
+  - Added optional `backend="onnx"` / `"openvino"` (and `PHENTRIEVE_EMBEDDING_BACKEND`) in `load_embedding_model()` with explicit `CPUExecutionProvider` on `device="cpu"` and safe device resolution for non-PyTorch models.
+  - Added a per-instance bounded thread-safe LRU query cache (`512` entries) for single-term retrieval (`0.03–0.04 ms` warm hits, `205x–1,900x` faster).
+  - Added configurable `PHENTRIEVE_LLM_MAX_WORKERS` (clamped `[1, 8]`) and parallelized Phase 2B modifier mapping via a shared `_run_indexed_batches` helper across Phase 1, Phase 2B finding mapping, and Phase 2B modifier mapping with consistent `shutdown(wait=True, cancel_futures=True)` cleanup.
+
+### Changed
+
+- **Exact retrieval, negated-scope batching, and Resnik v2 disease/gene vectorization (#606).**
+  - Added exact `LABEL_ONLY` component filtering, direct flat subtree scoring (no `2,000`-ID cap or vector duplication), and zero-copy full-matrix SGEMM for large subsets on `FlatVectorCollection` (`5.9x–10.8x` faster 18-chunk CPU batch retrieval on 1–4 vCPUs; `1.8x–3.95x` faster GPU warm full-text extraction; `0` Top-1 diffs across `1,680` DE + EN benchmark queries).
+  - Coalesced negated-scope candidate queries into the single primary `query_chunk_candidates` batch in `orchestrate_hpo_extraction`, eliminating the second encode + retrieval round-trip and removing unused `_add_negated_scope_candidates`.
+  - Precomputed inverted `(ancestor -> descendants)` CSR and sorted flat gene CSR in `DiseaseIndex.__post_init__` (format v2 unchanged), speeding up `score()` `1.6x–1.8x` (`max_abs_diff = 0.0`) and `gene_scores()` `6.3x–7.6x` (`NaN`-safe, `0` mismatches; combined `2.0x–2.5x` faster).
+
 ## [0.37.3] — 2026-12-06 (CLI 0.37.3 / API 0.27.3 / Frontend 0.27.3)
 
 ### Changed
