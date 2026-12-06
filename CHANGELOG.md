@@ -18,6 +18,30 @@ together:
 
 ## [Unreleased]
 
+## [0.37.1] — 2026-12-06 (CLI 0.37.1 / API 0.27.1 / Frontend 0.27.1)
+
+### Added
+
+- **GeneFoundry MCP community gateway readiness (#561, #600).**
+  - Added MCP Registry `server.json` (`org.phentrieve/phentrieve`, declaring `data_egress` for `extract_hpo_terms_llm`), `frontend/public/.well-known/genefoundry.json`, and a `location ^~ /.well-known/` 404 guard in `frontend/nginx.conf`.
+  - Added stdlib-only `scripts/profile_llm_benchmark.py` for reproducible per-phase latency and token profiling of LLM benchmark runs (#499, #600).
+
+### Changed
+
+- **LLM pipeline Tier 1 runtime and cost optimizations (#499, #600).**
+  - Skipped remote `provider.count_tokens()` round-trips for short grounded prompts (`len(system) + len(user) <= max_input_tokens * 2`), bounded Phase 2 `max_output_tokens`, parallelized Phase 2B mapping batches deterministically via `ThreadPoolExecutor`, wired Anthropic ephemeral prompt caching (`cache_control`) plus Anthropic/OpenAI cached-token accounting, enabled compact Phase 2 JSON with trailing 1-item batch template reuse, and stopped appending duplicate safety text when templates already contain `Security and trust boundary`.
+
+### Fixed
+
+- **MCP tool budget, response ceiling, and stale references (#561, #600).**
+  - Tightened all 8 MCP tool descriptions to `<= 300` characters, enforced a hard 256 KiB (`262_144` bytes) serialized response guard in `api/mcp/envelope.py`, and fixed stale `phentrieve.extract_hpo_terms[_llm]` prompt/resource references.
+- **Multilingual auto-detection, Phase 2B routing, and ConText negation scope (#560, #126, #468, #600).**
+  - Added deterministic `detect_language` (`DetectorFactory.seed = 0`) and shared `resolve_language()`, fixing `language="auto"` crashes across `TwoPhaseLLMPipeline`, `run_llm_backend`, CLI `text process`/`text chunk`, and MCP adapters.
+  - Removed the floorless German local-match shortcut in `_decide_phase2_routing` (all non-English languages now defer to Phase 2B mapping) and normalized BCP-47 region subtags (`en-US`, `de-DE`) in routing and `strip_assertion_cue`.
+  - Deduplicated overlapping ConText negation cue spans (longest-first), forwarded `chunk_negated_scope_texts` to `extraction_benchmark`, `text_interactive`, and `adaptive_rechunker`, shared 5-language auto-assertion detection in `query_orchestrator`, and added a `+3` over-fetch buffer in `hpo_extraction_orchestrator` for filtered clinical modifiers.
+- **Security dependency floor (#600).**
+  - Bumped `filelock>=4.3.0` (`4.3.3`) in `pyproject.toml` and `uv.lock` to resolve `pip-audit` CVEs (`CVE-2026-144333`–`CVE-2026-144405`).
+
 ## [0.37.0] — 2026-12-05 (CLI 0.37.0 / API 0.27.0 / Frontend 0.27.0)
 
 ### Added
