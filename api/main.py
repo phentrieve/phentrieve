@@ -152,7 +152,10 @@ async def lifespan(app: FastAPI):
                             "API Startup: Deferred default retriever/index warm-up failed: %s",
                             exc,
                         )
+                    finally:
+                        app.state.default_warmup_pending = False
 
+                app.state.default_warmup_pending = True
                 default_warmup_followup_task = asyncio.create_task(
                     _complete_default_startup(loading_task)
                 )
@@ -202,6 +205,7 @@ async def lifespan(app: FastAPI):
         if default_warmup_followup_task is not None:
             with suppress(asyncio.CancelledError):
                 await default_warmup_followup_task
+        app.state.default_warmup_pending = False
         # Shutdown — cancel outstanding loads, then clear caches
         await cleanup_model_caches()
         logger.info("Shutting down Phentrieve API...")
