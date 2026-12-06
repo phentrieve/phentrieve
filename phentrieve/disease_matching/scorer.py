@@ -70,14 +70,24 @@ def score(index: DiseaseIndex, weights: dict[int, float]) -> ScoredProfile | Non
     lane_w = lane_w / w_sum / index.self_ic[p_idx]
 
     k = len(present)
-    anc_ic = index.anc_ic_f32
-    starts = index.anc_ptr[:-1]
-    sim = np.empty((len(index.term_ids), k), dtype=np.float32)
-    mask = np.zeros(len(index.term_ids), dtype=bool)
+    ic_f32 = index.ic_f32
+    desc_ptr = index.desc_ptr
+    desc_idx = index.desc_idx
+    sim = np.zeros((len(index.term_ids), k), dtype=np.float32)
     for lane, p in enumerate(present):
-        mask[:] = False
-        mask[index.ancestors(p)] = True
-        sim[:, lane] = np.maximum.reduceat(anc_ic * mask[index.anc_idx], starts)
+        anc = index.ancestors(p)
+        anc_ic = ic_f32[anc]
+        nz = anc_ic > 0
+        if np.any(nz):
+            anc_nz = anc[nz]
+            ic_nz = anc_ic[nz]
+            ord_a = np.argsort(ic_nz)
+            col_view = sim[:, lane]
+            # Ascending IC scatter overwrites each descendant with its max shared-ancestor IC.
+            for a, val in zip(
+                anc_nz[ord_a].tolist(), ic_nz[ord_a].tolist(), strict=True
+            ):
+                col_view[desc_idx[desc_ptr[a] : desc_ptr[a + 1]]] = val
 
     reverse = sim.max(axis=1) * index.inv_ic
     n = index.n_diseases
@@ -97,11 +107,25 @@ def gene_scores(
     index: DiseaseIndex, scores: np.ndarray
 ) -> dict[str, tuple[float, int]]:
     """Gene -> (max score over its diseases, the disease that reaches it)."""
-    out: dict[str, tuple[float, int]] = {}
-    for gene, ds in index.gene_diseases.items():
-        best = max(ds, key=lambda d: (round(float(scores[d]), 12), -d))
-        out[gene] = (float(scores[best]), best)
-    return out
+    if not index.gene_names:
+        return {}
+    rounded = np.round(scores[index.gene_dis_idx], 12)
+    max_per_gene = np.fmax.reduceat(rounded, index.gene_ptr[:-1])
+    owner_max = max_per_gene[index.gene_owner_idx]
+    is_best = (rounded == owner_max) | np.isnan(owner_max)
+    best_edge = np.minimum.reduceat(
+        np.where(is_best, index.gene_edge_arange, index.gene_dis_idx.size),
+        index.gene_ptr[:-1],
+    )
+    best_dis = index.gene_dis_idx[best_edge]
+    best_sc = scores[best_dis]
+    return dict(
+        zip(
+            index.gene_names,
+            zip(best_sc.tolist(), best_dis.tolist(), strict=True),
+            strict=True,
+        )
+    )
 
 
 def _score_disease_prefixes(

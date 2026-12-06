@@ -25,40 +25,22 @@ _RESULT_KEYS = ("ids", "documents", "metadatas", "distances", "similarities")
 _NON_PHENOTYPE_OVERFETCH = 3
 
 
-def _add_negated_scope_candidates(
-    retriever: Any,
-    all_query_results: list[dict[str, Any]],
+def _collect_negated_scopes(
+    num_chunks: int,
     assertion_statuses: list[str | None] | None,
     chunk_negated_scope_texts: list[list[str]] | None,
-    n_results: int,
-) -> list[dict[str, Any]]:
-    """Also query each negated chunk's scope without its cue and merge (#472).
-
-    The chunk embedding includes the cue, which pulls retrieval toward unrelated
-    terms ("Seizures were ruled out" -> absence seizure). The chunk stays queried
-    because it can hold affirmed content outside the scope.
-    """
+) -> dict[int, str]:
+    """Return chunk_idx -> non-empty scope text for negated chunks."""
     if not assertion_statuses or not chunk_negated_scope_texts:
-        return all_query_results
-    scopes = {
-        idx: " ".join(chunk_negated_scope_texts[idx]).strip()
-        for idx, status in enumerate(assertion_statuses)
-        if status == "negated" and idx < len(chunk_negated_scope_texts)
-    }
-    scopes = {idx: scope for idx, scope in scopes.items() if scope}
-    if not scopes:
-        return all_query_results
-
-    scope_results = query_chunk_candidates(
-        retriever=retriever,
-        text_chunks=list(scopes.values()),
-        n_results=n_results,
-        include_similarities=True,
-    )
-    merged = list(all_query_results)
-    for idx, scope_result in zip(scopes, scope_results, strict=True):
-        merged[idx] = _merge_query_results(merged[idx], scope_result, n_results)
-    return merged
+        return {}
+    limit = min(num_chunks, len(assertion_statuses), len(chunk_negated_scope_texts))
+    scopes: dict[int, str] = {}
+    for idx in range(limit):
+        if assertion_statuses[idx] == "negated":
+            scope = " ".join(chunk_negated_scope_texts[idx]).strip()
+            if scope:
+                scopes[idx] = scope
+    return scopes
 
 
 def _merge_query_results(
@@ -152,19 +134,38 @@ def orchestrate_hpo_extraction(
         )
     else:
         fetch_n_results = num_results_per_chunk + _NON_PHENOTYPE_OVERFETCH
-        all_query_results = query_chunk_candidates(
-            retriever=retriever,
-            text_chunks=text_chunks,
-            n_results=fetch_n_results,
-            include_similarities=True,
-        )
-        all_query_results = _add_negated_scope_candidates(
-            retriever,
-            all_query_results,
-            assertion_statuses,
-            chunk_negated_scope_texts,
-            fetch_n_results,
-        )
+        if not text_chunks:
+            all_query_results = []
+        else:
+            # Coalesce primary chunks and unique negated scopes into one batch
+            # query to avoid a second encode + retrieval round-trip.
+            scopes = _collect_negated_scopes(
+                len(text_chunks),
+                assertion_statuses,
+                chunk_negated_scope_texts,
+            )
+            combined_texts = list(text_chunks)
+            text_to_idx: dict[str, int] = {}
+            for i, chunk_text in enumerate(text_chunks):
+                text_to_idx.setdefault(chunk_text, i)
+            for scope in scopes.values():
+                if scope not in text_to_idx:
+                    text_to_idx[scope] = len(combined_texts)
+                    combined_texts.append(scope)
+
+            combined_results = query_chunk_candidates(
+                retriever=retriever,
+                text_chunks=combined_texts,
+                n_results=fetch_n_results,
+                include_similarities=True,
+            )
+            all_query_results = list(combined_results[: len(text_chunks)])
+            for idx, scope in scopes.items():
+                all_query_results[idx] = _merge_query_results(
+                    all_query_results[idx],
+                    combined_results[text_to_idx[scope]],
+                    fetch_n_results,
+                )
 
     chunk_results = process_chunk_matches(
         text_chunks=text_chunks,

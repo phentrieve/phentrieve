@@ -33,9 +33,10 @@ Examples:
 """
 
 import logging
+import os
 import threading
 import warnings
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import torch
 from sentence_transformers import SentenceTransformer
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 # Index building and querying have to agree numerically, and every published index
 # was built in float32.
 _FORCE_FLOAT32_MODELS = frozenset({"Alibaba-NLP/gte-multilingual-base"})
+_VALID_EMBEDDING_BACKENDS = frozenset({"torch", "onnx", "openvino"})
 
 # Catch and log NVML warning nicely
 with warnings.catch_warnings(record=True) as caught_warnings:
@@ -78,6 +80,7 @@ def load_embedding_model(
     force_reload: bool = False,
     revision: str | None = None,
     code_revision: str | None = None,
+    backend: Literal["torch", "onnx", "openvino"] | None = None,
 ) -> SentenceTransformer:
     """
     Load a sentence transformer embedding model with caching and GPU support.
@@ -119,6 +122,18 @@ def load_embedding_model(
         This function is thread-safe. Concurrent calls will properly synchronize
         to ensure only one instance is loaded per model name.
     """
+    raw_backend = (
+        backend
+        if backend is not None
+        else os.environ.get("PHENTRIEVE_EMBEDDING_BACKEND", "torch")
+    )
+    resolved_backend = str(raw_backend).strip().lower() or "torch"
+    if resolved_backend not in _VALID_EMBEDDING_BACKENDS:
+        raise ValueError(
+            f"Unsupported embedding backend '{resolved_backend}'. "
+            f"Expected one of: {', '.join(sorted(_VALID_EMBEDDING_BACKENDS))}."
+        )
+
     # Use default model if None is provided
     if model_name is None:
         model_name = DEFAULT_BIOLORD_MODEL
@@ -144,9 +159,16 @@ def load_embedding_model(
             canonical_device = "cuda:0"
     else:
         canonical_device = normalized_device
+    backend_key = resolved_backend if resolved_backend != "torch" else None
     registry_key = "@".join(
         value
-        for value in (model_name, revision, code_revision, canonical_device)
+        for value in (
+            model_name,
+            revision,
+            code_revision,
+            canonical_device,
+            backend_key,
+        )
         if value
     )
 
@@ -156,21 +178,27 @@ def load_embedding_model(
             if cached_model is not None:
                 logging.debug(
                     f"Returning cached embedding model: {model_name} "
-                    f"(current device: {cached_model.device})"
+                    f"(current device: {getattr(cached_model, 'device', canonical_device)})"
                 )
                 return cached_model
 
         # No cached version available - load fresh
-        logging.info(f"Loading embedding model: {model_name} on {device}")
+        logging.info(
+            f"Loading embedding model: {model_name} on {device} (backend={resolved_backend})"
+        )
 
         try:
             model_kwargs: dict[str, Any] = {"device": device}
+            if resolved_backend != "torch":
+                model_kwargs["backend"] = resolved_backend
             if revision:
                 model_kwargs["revision"] = revision
             inner_kwargs: dict[str, Any] = {}
             if code_revision:
                 inner_kwargs["code_revision"] = code_revision
-            if model_name in _FORCE_FLOAT32_MODELS:
+            if resolved_backend == "onnx" and canonical_device == "cpu":
+                inner_kwargs["provider"] = "CPUExecutionProvider"
+            if resolved_backend == "torch" and model_name in _FORCE_FLOAT32_MODELS:
                 # Transformers 5 defaults dtype="auto", which honours the dtype declared
                 # in config.json. GTE declares float16, so it would silently load at half
                 # precision -- unlike the Transformers 4.x stack that built the published
@@ -192,9 +220,10 @@ def load_embedding_model(
                 logging.info(f"Loading model '{model_name}' on {device}")
                 model = SentenceTransformer(model_name, **model_kwargs)
 
-            # Move model to specified device
-            model.to(device)
-            _repair_gte_multilingual_position_ids(model_name, model)
+            # Move model to specified device and repair PyTorch-only non-persistent buffers
+            if resolved_backend == "torch":
+                model.to(device)
+                _repair_gte_multilingual_position_ids(model_name, model)
 
             # Store in registry for future reuse
             _MODEL_REGISTRY[registry_key] = model

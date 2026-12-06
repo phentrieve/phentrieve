@@ -5,6 +5,7 @@ This module provides functionality for querying the ChromaDB index to retrieve
 relevant HPO terms based on semantic similarity with input text.
 """
 
+import copy
 import logging
 import os
 import threading
@@ -21,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 if TYPE_CHECKING:
     import chromadb
     from sentence_transformers import SentenceTransformer
+
+    from phentrieve.retrieval.flat_index import FlatVectorCollection
 
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
@@ -59,6 +62,91 @@ MAX_SUBTREE_CACHE_ENTRIES = 16
 # Above this subtree size, pulling every vector into RAM is slower and riskier
 # than running an overfetched HNSW query and post-filtering.
 MAX_EXACT_SUBTREE_IDS = 2000
+
+# Bounded LRU cap for single-term query() and query_multi_vector() results.
+MAX_QUERY_CACHE_ENTRIES = 512
+
+_VALID_VECTOR_BACKENDS = frozenset({"auto", "flat", "chromadb"})
+_UNCACHEABLE = object()
+_FLAT_EXPORT_LOCKS_GUARD = threading.Lock()
+_FLAT_EXPORT_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _get_flat_export_lock(index_dir: Path, collection_name: str) -> threading.Lock:
+    key = (str(index_dir.resolve()), collection_name)
+    with _FLAT_EXPORT_LOCKS_GUARD:
+        lock = _FLAT_EXPORT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _FLAT_EXPORT_LOCKS[key] = lock
+        return lock
+
+
+def _format_device(device: Any) -> str | None:
+    if isinstance(device, str):
+        normalized = device.strip().lower()
+        if normalized in {"cpu", "mps", "cuda"} or normalized.startswith("cuda:"):
+            return normalized
+        return None
+    raw_type = getattr(device, "type", None)
+    if raw_type in {"cuda", "mps", "cpu"}:
+        raw_index = getattr(device, "index", None)
+        return (
+            f"{raw_type}:{raw_index}"
+            if isinstance(raw_index, int) and not isinstance(raw_index, bool)
+            else raw_type
+        )
+    return None
+
+
+def _resolve_model_device(model: Any) -> str:
+    """Resolve encode() device safely across PyTorch, ONNX, OpenVINO, and mocks."""
+    try:
+        raw_device = getattr(model, "device", None)
+    except StopIteration:
+        raw_device = None
+    resolved = _format_device(raw_device)
+    if resolved is not None:
+        return resolved
+
+    params_fn = getattr(model, "parameters", None)
+    if callable(params_fn):
+        first_param = next(iter(params_fn()), None)
+        if first_param is not None:
+            resolved = _format_device(getattr(first_param, "device", None))
+            if resolved is not None:
+                return resolved
+    return "cpu"
+
+
+def _freeze_cache_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        items = []
+        for k, v in sorted(value.items(), key=lambda pair: str(pair[0])):
+            frozen = _freeze_cache_value(v)
+            if frozen is _UNCACHEABLE:
+                return _UNCACHEABLE
+            items.append((str(k), frozen))
+        return ("dict", tuple(items))
+    if isinstance(value, (list, tuple)):
+        elems = []
+        for v in value:
+            frozen = _freeze_cache_value(v)
+            if frozen is _UNCACHEABLE:
+                return _UNCACHEABLE
+            elems.append(frozen)
+        return ("seq", tuple(elems))
+    if isinstance(value, (set, frozenset)):
+        elems = []
+        for v in value:
+            frozen = _freeze_cache_value(v)
+            if frozen is _UNCACHEABLE:
+                return _UNCACHEABLE
+            elems.append(frozen)
+        return ("set", frozenset(elems))
+    return _UNCACHEABLE
 
 
 class RetrievalError(RuntimeError):
@@ -254,7 +342,7 @@ class DenseRetriever:
     def __init__(
         self,
         model: "SentenceTransformer",
-        collection: "chromadb.Collection",
+        collection: "chromadb.Collection | FlatVectorCollection",
         min_similarity: float = MIN_SIMILARITY_THRESHOLD,
         client: Any | None = None,
     ):
@@ -263,7 +351,7 @@ class DenseRetriever:
 
         Args:
             model: SentenceTransformer model for encoding queries
-            collection: ChromaDB collection to query
+            collection: ChromaDB or FlatVectorCollection to query
             min_similarity: Minimum similarity threshold for results
             client: Optional owning ChromaDB PersistentClient to release on close()
         """
@@ -278,8 +366,13 @@ class DenseRetriever:
         self.index_base_path: Path | None = None
         self._index_type: str | None = None  # Cached index type
         self._subtree_cache: OrderedDict[frozenset[str], dict[str, Any]] = OrderedDict()
+        self._flat_subtree_rows_cache: OrderedDict[tuple[frozenset[str], Any], Any] = (
+            OrderedDict()
+        )
         self._subtree_cache_lock = threading.Lock()
         self._subtree_inflight: dict[frozenset[str], threading.Event] = {}
+        self._query_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._query_cache_lock = threading.Lock()
         meta = getattr(collection, "metadata", None)
         if isinstance(meta, Mapping):
             space = meta.get("hnsw:space")
@@ -290,9 +383,48 @@ class DenseRetriever:
                     _sanitize(space),
                 )
 
+    def _get_cached_query(self, key: tuple[Any, ...]) -> tuple[bool, Any]:
+        cache = getattr(self, "_query_cache", None)
+        lock = getattr(self, "_query_cache_lock", None)
+        if cache is None or lock is None:
+            return False, None
+        with lock:
+            if key not in cache:
+                return False, None
+            cache.move_to_end(key)
+            val = cache[key]
+        return True, copy.deepcopy(val)
+
+    def _put_cached_query(self, key: tuple[Any, ...], value: Any) -> None:
+        cache = getattr(self, "_query_cache", None)
+        lock = getattr(self, "_query_cache_lock", None)
+        if cache is None or lock is None:
+            return
+        cached_copy = copy.deepcopy(value)
+        with lock:
+            cache[key] = cached_copy
+            cache.move_to_end(key)
+            while len(cache) > MAX_QUERY_CACHE_ENTRIES:
+                cache.popitem(last=False)
+
     def close(self) -> None:
-        """Close the owning ChromaDB client if present (idempotent)."""
-        client = self._client
+        """Close the owning client/mmap handle and clear query caches (idempotent)."""
+        cache = getattr(self, "_query_cache", None)
+        lock = getattr(self, "_query_cache_lock", None)
+        if cache is not None and lock is not None:
+            with lock:
+                cache.clear()
+        subtree_lock = getattr(self, "_subtree_cache_lock", None)
+        flat_rows_cache = getattr(self, "_flat_subtree_rows_cache", None)
+        if flat_rows_cache is not None and subtree_lock is not None:
+            with subtree_lock:
+                flat_rows_cache.clear()
+        collection = getattr(self, "collection", None)
+        if getattr(collection, "_is_flat_exact", False) is True:
+            close_fn = getattr(collection, "close", None)
+            if callable(close_fn):
+                close_fn()
+        client = getattr(self, "_client", None)
         if client is not None:
             self._client = None
             _close_chroma_client(client)
@@ -430,8 +562,8 @@ class DenseRetriever:
         model_name: str,
         index_dir: str | Path | None = None,
         multi_vector: bool = False,
-    ) -> tuple["chromadb.Collection", Path] | None:
-        """Resolve index_dir and connect to the ChromaDB collection for model_name."""
+    ) -> tuple["chromadb.Collection | FlatVectorCollection", Path] | None:
+        """Resolve index_dir and connect to the flat or ChromaDB collection."""
         collection_name = generate_collection_name(model_name)
         if multi_vector:
             collection_name = f"{collection_name}_multi"
@@ -467,6 +599,35 @@ class DenseRetriever:
             )
             return None
 
+        backend = (
+            os.getenv("PHENTRIEVE_VECTOR_BACKEND", "auto").strip().lower() or "auto"
+        )
+        if backend not in _VALID_VECTOR_BACKENDS:
+            logging.warning(
+                "Unknown PHENTRIEVE_VECTOR_BACKEND='%s'; defaulting to 'auto'.",
+                _sanitize(backend),
+            )
+            backend = "auto"
+
+        if backend in {"auto", "flat"}:
+            from phentrieve.retrieval.flat_index import load_flat_index
+
+            flat_collection = load_flat_index(final_index_dir, collection_name)
+            if flat_collection is not None:
+                logging.info(
+                    "Connected to mmap flat index '%s' with %s docs",
+                    _sanitize(collection_name),
+                    _sanitize(flat_collection.count()),
+                )
+                return flat_collection, final_index_dir
+            if backend == "flat":
+                logging.error(
+                    "DenseRetriever: Flat index '%s' not found or invalid at '%s'.",
+                    _sanitize(collection_name),
+                    _sanitize(final_index_dir),
+                )
+                return None
+
         collection = connect_to_chroma(
             str(final_index_dir), collection_name, model_name
         )
@@ -477,6 +638,31 @@ class DenseRetriever:
                 _sanitize(final_index_dir),
             )
             return None
+
+        if backend == "auto":
+            owning_client = _extract_owning_client(collection)
+            if owning_client is not None and final_index_dir.is_dir():
+                from phentrieve.retrieval.flat_index import (
+                    export_flat_index_from_chroma,
+                    load_flat_index,
+                )
+
+                raw_name = getattr(collection, "name", None)
+                export_name = (
+                    raw_name
+                    if isinstance(raw_name, str) and raw_name
+                    else collection_name
+                )
+                with _get_flat_export_lock(final_index_dir, export_name):
+                    flat_collection = load_flat_index(final_index_dir, export_name)
+                    if flat_collection is None:
+                        flat_collection = export_flat_index_from_chroma(
+                            collection, final_index_dir
+                        )
+                    if flat_collection is not None:
+                        _close_chroma_client(owning_client)
+                        return flat_collection, final_index_dir
+
         return collection, final_index_dir
 
     @classmethod
@@ -610,6 +796,32 @@ class DenseRetriever:
                     self._subtree_inflight.pop(cache_key, None)
                     inflight.set()
 
+    def _get_flat_subtree_rows(
+        self,
+        allowed_key: frozenset[str],
+        where: Mapping[str, Any] | None,
+    ) -> Any:
+        where_key = _freeze_cache_value(where)
+        cache = getattr(self, "_flat_subtree_rows_cache", None)
+        lock = getattr(self, "_subtree_cache_lock", None)
+        cache_key = (allowed_key, where_key)
+        if where_key is not _UNCACHEABLE and cache is not None and lock is not None:
+            with lock:
+                if cache_key in cache:
+                    cache.move_to_end(cache_key)
+                    return cache[cache_key]
+
+        rows = cast(Any, self.collection).matching_rows_for_hpo_ids(
+            allowed_key, where=where
+        )
+        if where_key is not _UNCACHEABLE and cache is not None and lock is not None:
+            with lock:
+                cache[cache_key] = rows
+                cache.move_to_end(cache_key)
+                while len(cache) > MAX_SUBTREE_CACHE_ENTRIES:
+                    cache.popitem(last=False)
+        return rows
+
     def _query_allowed_term_ids(
         self,
         texts: list[str],
@@ -641,6 +853,106 @@ class DenseRetriever:
 
         if not allowed_term_ids:
             return [_empty_result() for _ in texts]
+
+        if getattr(self.collection, "_is_flat_exact", False) is True and hasattr(
+            self.collection, "matching_rows_for_hpo_ids"
+        ):
+            try:
+                import numpy as np
+
+                flat_col = cast(Any, self.collection)
+                vectors = flat_col.vectors
+                col_ids = flat_col._ids
+                col_docs = flat_col._documents
+                col_metas = flat_col._metadatas
+                if vectors.ndim != 2 or vectors.shape[0] == 0 or len(col_ids) == 0:
+                    return [_empty_result() for _ in texts]
+
+                rows = self._get_flat_subtree_rows(frozenset(allowed_term_ids), where)
+                if len(rows) == 0:
+                    return [_empty_result() for _ in texts]
+                if n_results is not None and n_results <= 0:
+                    return [_empty_result() for _ in texts]
+
+                device_name = _resolve_model_device(self.model)
+                query_embeddings = self.model.encode(texts, device=device_name)
+                query_matrix = np.asarray(query_embeddings, dtype=np.float32)
+                if query_matrix.ndim == 1:
+                    query_matrix = query_matrix.reshape(1, -1)
+                flat_q_norms = np.linalg.norm(query_matrix, axis=1, keepdims=True)
+                flat_query_unit = np.zeros_like(query_matrix, dtype=np.float32)
+                np.divide(
+                    query_matrix,
+                    flat_q_norms,
+                    out=flat_query_unit,
+                    where=flat_q_norms > 0.0,
+                )
+
+                total = len(rows)
+                if total <= 1024:
+                    sim_matrix = np.clip(flat_query_unit @ vectors[rows].T, -1.0, 1.0)
+                else:
+                    sim_matrix = np.clip(
+                        (flat_query_unit @ vectors.T)[:, rows], -1.0, 1.0
+                    )
+
+                flat_results_list: list[dict[str, Any]] = []
+                if n_results is None:
+                    res_ids_all = [col_ids[int(r)] for r in rows]
+                    res_docs_all = [col_docs[int(r)] for r in rows]
+                    res_metas_all = [col_metas[int(r)] for r in rows]
+                    for i in range(len(texts)):
+                        row_sims = sim_matrix[i]
+                        res_dists = [max(0.0, 1.0 - float(sim)) for sim in row_sims]
+                        flat_entry: dict[str, Any] = {
+                            "ids": [res_ids_all],
+                            "documents": [res_docs_all],
+                            "metadatas": [res_metas_all],
+                            "distances": [res_dists],
+                        }
+                        if include_similarities:
+                            flat_entry["similarities"] = [
+                                [calculate_similarity(d) for d in res_dists]
+                            ]
+                        flat_results_list.append(flat_entry)
+                else:
+                    k = min(int(n_results), total)
+                    for i in range(len(texts)):
+                        row_sims = sim_matrix[i]
+                        if k < total:
+                            cand = np.sort(np.argpartition(-row_sims, k - 1)[:k])
+                            top_local = cand[np.argsort(-row_sims[cand], kind="stable")]
+                        else:
+                            top_local = np.argsort(-row_sims, kind="stable")
+                        top_rows = rows[top_local]
+                        res_ids = [col_ids[int(r)] for r in top_rows]
+                        res_docs = [col_docs[int(r)] for r in top_rows]
+                        res_metas = [col_metas[int(r)] for r in top_rows]
+                        res_dists = [
+                            max(0.0, 1.0 - float(row_sims[int(loc)]))
+                            for loc in top_local
+                        ]
+                        flat_entry = {
+                            "ids": [res_ids],
+                            "documents": [res_docs],
+                            "metadatas": [res_metas],
+                            "distances": [res_dists],
+                        }
+                        if include_similarities:
+                            flat_entry["similarities"] = [
+                                [calculate_similarity(d) for d in res_dists]
+                            ]
+                        flat_results_list.append(flat_entry)
+
+                return flat_results_list
+            except Exception as e:
+                logging.error(
+                    "Error in subtree-restricted batch query to HPO index: %s",
+                    _sanitize(e),
+                )
+                raise RetrievalError(
+                    f"Subtree-restricted batch query to HPO index failed: {e}"
+                ) from e
 
         if len(allowed_term_ids) > MAX_EXACT_SUBTREE_IDS:
             logging.warning(
@@ -709,17 +1021,7 @@ class DenseRetriever:
             if stored_unit is None or not cached["ids"]:
                 return [_empty_result() for _ in texts]
 
-            device = next(self.model.parameters()).device
-            raw_device_type = getattr(device, "type", None)
-            raw_device_index = getattr(device, "index", None)
-            if raw_device_type in {"cuda", "mps", "cpu"}:
-                device_name = (
-                    f"{raw_device_type}:{raw_device_index}"
-                    if isinstance(raw_device_index, int)
-                    else raw_device_type
-                )
-            else:
-                device_name = "cpu"
+            device_name = _resolve_model_device(self.model)
             query_embeddings = self.model.encode(texts, device=device_name)
             query_matrix = np.asarray(query_embeddings, dtype=np.float32)
             if query_matrix.ndim == 1:
@@ -850,25 +1152,15 @@ class DenseRetriever:
 
         try:
             # Generate embeddings for all query texts at once (more efficient)
-            # Get the device the model is on
-            device = next(self.model.parameters()).device
-            raw_device_type = getattr(device, "type", None)
-            raw_device_index = getattr(device, "index", None)
-            if raw_device_type in {"cuda", "mps", "cpu"}:
-                device_name = (
-                    f"{raw_device_type}:{raw_device_index}"
-                    if isinstance(raw_device_index, int)
-                    else raw_device_type
-                )
-            else:
-                device_name = "cpu"
+            device_name = _resolve_model_device(self.model)
 
             # Encode all texts in one batch - this is much faster than encoding one at a time
             query_embeddings = self.model.encode(texts, device=device_name)
 
-            # Keep 3x overfetch even for multi-vector queries: hnswlib uses
-            # ef = max(ef_search, n_results), so shipped ef_search=100 indexes rely
-            # on this wider beam to preserve MRR/Hit@k recall on synonym-rich terms.
+            is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
+            # Keep 3x candidate margin even for flat exact: the full matmul already ran
+            # and argpartition of 3*k vs k costs <0.02ms while preventing under-returning
+            # after downstream phenotype filtering or multi-vector synonym aggregation.
             query_n_results = n_results * 3
             logging.debug(
                 "Batch querying %s texts with %s results each",
@@ -876,11 +1168,6 @@ class DenseRetriever:
                 _sanitize(query_n_results),
             )
 
-            # Query ChromaDB in slices of CHROMA_QUERY_BATCH_SIZE embeddings.
-            # Batch queries are much faster than sequential ones, but a single
-            # query with too many embeddings exceeds SQLite's bound-variable
-            # limit, so slice and concatenate the per-text result lists.
-            embeddings = [emb.tolist() for emb in query_embeddings]
             include_fields = (
                 ["documents", "metadatas", "distances"]
                 if _include_documents
@@ -892,21 +1179,42 @@ class DenseRetriever:
                 "metadatas": [],
                 "distances": [],
             }
-            for start in range(0, len(embeddings), CHROMA_QUERY_BATCH_SIZE):
-                query_kwargs: dict[str, Any] = {
-                    "query_embeddings": embeddings[
-                        start : start + CHROMA_QUERY_BATCH_SIZE
-                    ],
+            if is_flat_exact:
+                import numpy as np
+
+                flat_query_kwargs: dict[str, Any] = {
+                    "query_embeddings": np.asarray(query_embeddings, dtype=np.float32),
                     "n_results": query_n_results,
                     "include": cast(Any, include_fields),
                 }
                 if where is not None:
-                    query_kwargs["where"] = where
-                part = self.collection.query(**query_kwargs)
+                    flat_query_kwargs["where"] = where
+                part = self.collection.query(**flat_query_kwargs)
                 for key, values in batch_results.items():
                     if key == "documents" and not _include_documents:
                         continue
                     values.extend(cast(list[Any], part.get(key) or []))
+            else:
+                # Query ChromaDB in slices of CHROMA_QUERY_BATCH_SIZE embeddings.
+                # Batch queries are much faster than sequential ones, but a single
+                # query with too many embeddings exceeds SQLite's bound-variable
+                # limit, so slice and concatenate the per-text result lists.
+                embeddings = [emb.tolist() for emb in query_embeddings]
+                for start in range(0, len(embeddings), CHROMA_QUERY_BATCH_SIZE):
+                    query_kwargs: dict[str, Any] = {
+                        "query_embeddings": embeddings[
+                            start : start + CHROMA_QUERY_BATCH_SIZE
+                        ],
+                        "n_results": query_n_results,
+                        "include": cast(Any, include_fields),
+                    }
+                    if where is not None:
+                        query_kwargs["where"] = where
+                    part = self.collection.query(**query_kwargs)
+                    for key, values in batch_results.items():
+                        if key == "documents" and not _include_documents:
+                            continue
+                        values.extend(cast(list[Any], part.get(key) or []))
 
             # Convert batch results to list of individual results (one per text)
             # ChromaDB returns results as {"ids": [[...], [...]], "documents": [[...], [...]]}
@@ -974,6 +1282,7 @@ class DenseRetriever:
         allowed_term_ids: set[str] | frozenset[str] | None = None,
         where: dict[str, Any] | None = None,
         _include_documents: bool = True,
+        _use_cache: bool = True,
     ) -> dict[str, Any]:
         """
         Generate embedding for input text and query the HPO index.
@@ -993,6 +1302,25 @@ class DenseRetriever:
         """
         logging.info("Processing query text_chars=%s", _sanitize(len(text)))
 
+        frozen_where = _freeze_cache_value(where) if _use_cache else _UNCACHEABLE
+        cache_key: tuple[Any, ...] | None = (
+            (
+                "query",
+                text,
+                n_results,
+                include_similarities,
+                frozenset(allowed_term_ids) if allowed_term_ids is not None else None,
+                frozen_where,
+                _include_documents,
+            )
+            if _use_cache and frozen_where is not _UNCACHEABLE
+            else None
+        )
+        if cache_key is not None:
+            hit, cached_res = self._get_cached_query(cache_key)
+            if hit:
+                return cast(dict[str, Any], cached_res)
+
         # Use query_batch() internally to avoid code duplication
         extra_kwargs: dict[str, Any] = {}
         if allowed_term_ids is not None:
@@ -1006,7 +1334,7 @@ class DenseRetriever:
         )
 
         # Return the single result
-        return (
+        result = (
             batch_results[0]
             if batch_results
             else {
@@ -1016,6 +1344,9 @@ class DenseRetriever:
                 "distances": [],
             }
         )
+        if cache_key is not None:
+            self._put_cached_query(cache_key, result)
+        return result
 
     def filter_results(
         self,
@@ -1140,30 +1471,66 @@ class DenseRetriever:
             else AggregationStrategy(aggregation_strategy)
         )
 
+        weights_key = (
+            tuple(sorted(component_weights.items()))
+            if component_weights is not None
+            else None
+        )
+        mv_cache_key: tuple[Any, ...] = (
+            "multi_vector",
+            text,
+            n_results,
+            resolved_strategy.value,
+            weights_key,
+            custom_formula,
+            frozenset(allowed_term_ids) if allowed_term_ids is not None else None,
+        )
+        hit, cached_mv = self._get_cached_query(mv_cache_key)
+        if hit:
+            return cast(list[dict[str, Any]], cached_mv)
+
         # Do NOT push ChromaDB `where` filters for any strategy (including LABEL_ONLY):
         # in ChromaDB 1.5.x even equality filters trigger a ~50ms SQLite scan per query
-        # (13-32x slower on single queries), whereas unfiltered HNSW + Python filtering
-        # matches recall at full speed.
-        raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        # (13-32x slower on single queries), whereas on FlatVectorCollection precomputed
+        # _component_rows makes where={"component": "label"} an O(1) slice (~3x faster
+        # matmul and 100% exact top-k label recall).
+        is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
+        label_where: dict[str, Any] | None = (
+            {"component": "label"}
+            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
+            else None
+        )
+        raw_n_results = (
+            n_results
+            if label_where is not None
+            else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        )
 
-        # Query the index
+        # Query the index via query(..., _use_cache=False) so callers/tests mocking
+        # retriever.query keep working without double-caching raw dicts in _query_cache.
         if allowed_term_ids is None:
-            raw_results = self.query(
-                text,
-                n_results=raw_n_results,
-                include_similarities=True,
-                _include_documents=False,
-            )
+            query_kwargs: dict[str, Any] = {
+                "text": text,
+                "n_results": raw_n_results,
+                "include_similarities": True,
+                "_include_documents": False,
+                "_use_cache": False,
+            }
+            if label_where is not None:
+                query_kwargs["where"] = label_where
+            raw_results = self.query(**query_kwargs)
         else:
             # Score every cached vector of the allowed subset without truncation
             # so all component vectors participate in multi-vector aggregation.
-            raw_results = self._query_allowed_term_ids(
-                [text],
-                allowed_term_ids=allowed_term_ids,
-                n_results=None,
-                include_similarities=True,
-                overfetch_base=n_results,
-            )[0]
+            allowed_kwargs: dict[str, Any] = {
+                "allowed_term_ids": allowed_term_ids,
+                "n_results": None,
+                "include_similarities": True,
+                "overfetch_base": n_results,
+            }
+            if label_where is not None:
+                allowed_kwargs["where"] = label_where
+            raw_results = self._query_allowed_term_ids([text], **allowed_kwargs)[0]
 
         # Aggregate results by HPO ID without prematurely dropping low-scoring
         # candidates; callers apply their own threshold (matches query/query_batch).
@@ -1176,7 +1543,9 @@ class DenseRetriever:
         )
 
         # Return top n_results
-        return aggregated[:n_results]
+        top_results = aggregated[:n_results]
+        self._put_cached_query(mv_cache_key, top_results)
+        return top_results
 
     def query_batch_multi_vector(
         self,
@@ -1213,23 +1582,38 @@ class DenseRetriever:
                 _sanitize(index_type),
             )
 
-        raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
+        label_where: dict[str, Any] | None = (
+            {"component": "label"}
+            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
+            else None
+        )
+        raw_n_results = (
+            n_results
+            if label_where is not None
+            else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        )
 
         if allowed_term_ids is None:
-            raw_batch_results = self.query_batch(
-                texts=texts,
-                n_results=raw_n_results,
-                include_similarities=True,
-                _include_documents=False,
-            )
+            qb_kwargs: dict[str, Any] = {
+                "texts": texts,
+                "n_results": raw_n_results,
+                "include_similarities": True,
+                "_include_documents": False,
+            }
+            if label_where is not None:
+                qb_kwargs["where"] = label_where
+            raw_batch_results = self.query_batch(**qb_kwargs)
         else:
-            raw_batch_results = self._query_allowed_term_ids(
-                texts,
-                allowed_term_ids=allowed_term_ids,
-                n_results=None,
-                include_similarities=True,
-                overfetch_base=n_results,
-            )
+            allowed_kwargs: dict[str, Any] = {
+                "allowed_term_ids": allowed_term_ids,
+                "n_results": None,
+                "include_similarities": True,
+                "overfetch_base": n_results,
+            }
+            if label_where is not None:
+                allowed_kwargs["where"] = label_where
+            raw_batch_results = self._query_allowed_term_ids(texts, **allowed_kwargs)
 
         converted_results: list[dict[str, Any]] = []
         for raw_results in raw_batch_results:

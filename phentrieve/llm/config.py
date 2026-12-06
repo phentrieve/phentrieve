@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
 DEFAULT_LLM_LANGUAGE = "en"
 DEFAULT_LLM_MODE = "two_phase"
 DEFAULT_LLM_MODEL = "gemini-3.1-flash-lite"
@@ -23,6 +28,32 @@ DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS = 2
 # is stateless so concurrency is safe; tests with a sequential fake provider can
 # pin this to 1 for deterministic response consumption.
 DEFAULT_PHASE1_GROUP_MAX_WORKERS = 2
+MIN_LLM_MAX_WORKERS = 1
+MAX_LLM_MAX_WORKERS = 8
+LLM_MAX_WORKERS_ENV_VAR = "PHENTRIEVE_LLM_MAX_WORKERS"
+
+
+def resolve_llm_max_workers(
+    default: int = DEFAULT_PHASE1_GROUP_MAX_WORKERS,
+) -> int:
+    """Resolve concurrent LLM worker limit from env, clamped to [1, 8]."""
+    fallback = max(MIN_LLM_MAX_WORKERS, min(MAX_LLM_MAX_WORKERS, int(default)))
+    raw = os.environ.get(LLM_MAX_WORKERS_ENV_VAR)
+    if raw is None or not raw.strip():
+        return fallback
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; falling back to default %d",
+            LLM_MAX_WORKERS_ENV_VAR,
+            raw,
+            fallback,
+        )
+        return fallback
+    return max(MIN_LLM_MAX_WORKERS, min(MAX_LLM_MAX_WORKERS, parsed))
+
+
 DEFAULT_PROVIDER_TIMEOUT_SECONDS = 120
 DEFAULT_OPENAI_TIMEOUT_SECONDS = DEFAULT_PROVIDER_TIMEOUT_SECONDS
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
