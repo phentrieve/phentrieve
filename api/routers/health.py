@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from api.dependencies import LOADED_SBERT_MODELS, default_retriever_loaded
 from api.version import get_api_version
@@ -35,7 +35,7 @@ async def health_check() -> dict:
 
 
 @router.get("/ready", include_in_schema=False)
-async def readiness_check(response: Response) -> dict:
+async def readiness_check(request: Request, response: Response) -> dict:
     """
     Report whether the default embedding model and its retriever are loaded.
 
@@ -44,7 +44,12 @@ async def readiness_check(response: Response) -> dict:
     fail on its own (missing index). Liveness stays on the health route, so a slow
     model load does not mark the container unhealthy.
     """
-    ready = DEFAULT_MODEL in LOADED_SBERT_MODELS and default_retriever_loaded()
+    warmup_pending = bool(getattr(request.app.state, "default_warmup_pending", False))
+    ready = (
+        not warmup_pending
+        and DEFAULT_MODEL in LOADED_SBERT_MODELS
+        and default_retriever_loaded()
+    )
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         response.headers["Retry-After"] = "30"
