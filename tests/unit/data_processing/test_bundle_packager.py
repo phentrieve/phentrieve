@@ -722,3 +722,52 @@ class TestWalAndChromaLifecycle:
             assert col.count() == 1
         finally:
             live_client.close()
+
+    def test_verify_bundle_checksums_tolerates_auto_exported_flat_sidecars(
+        self, tmp_path
+    ):
+        """Auto-exported flat mmap sidecars in indexes/ must not break bundle verification."""
+        from phentrieve.data_processing.bundle_packager import (
+            BundleManifest,
+            _verify_bundle_checksums,
+            compute_directory_checksum,
+        )
+
+        indexes_dir = tmp_path / "indexes"
+        indexes_dir.mkdir()
+        db_path = indexes_dir / "chroma.sqlite3"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE acquire_write (id INTEGER PRIMARY KEY, val TEXT)")
+        conn.execute("CREATE TABLE collections (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO collections VALUES ('col1')")
+        conn.commit()
+        conn.close()
+
+        expected = compute_directory_checksum(indexes_dir)
+        manifest = BundleManifest(
+            hpo_version="v2026-01-01",
+            checksums={"indexes/": expected},
+        )
+
+        # First verification records the stable checksum
+        verified_initial = _verify_bundle_checksums(manifest, tmp_path)
+        assert "indexes/" in verified_initial
+
+        # Simulate auto-export of flat mmap sidecars + a Chroma lock-row write
+        (indexes_dir / "phentrieve_test_multi.vectors.npy").write_bytes(b"fake-npy")
+        (indexes_dir / "phentrieve_test_multi.meta.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("INSERT INTO acquire_write VALUES (1, 'open')")
+        conn.commit()
+        conn.close()
+
+        # Verification must still succeed with the same stable identity
+        verified_after = _verify_bundle_checksums(manifest, tmp_path)
+        assert verified_after["indexes/"] == verified_initial["indexes/"]
+
+        # Unrelated tampering inside indexes/ must still fail verification
+        (indexes_dir / "tampered.bin").write_bytes(b"evil")
+        with pytest.raises(ValueError, match="Checksum verification failed"):
+            _verify_bundle_checksums(manifest, tmp_path)

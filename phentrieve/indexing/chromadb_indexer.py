@@ -8,16 +8,24 @@ for HPO terms, allowing efficient semantic search.
 import logging
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import chromadb
+import numpy as np
 from chromadb.api.types import Metadatas
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
 from phentrieve.config import VectorStoreConfig
+from phentrieve.retrieval.dense_retriever import _resolve_model_device
+from phentrieve.retrieval.flat_index import (
+    delete_flat_index,
+    export_flat_index_from_chroma,
+    load_flat_index,
+    write_flat_index,
+)
 from phentrieve.utils import get_embedding_dimension, get_model_slug
 
 
@@ -162,6 +170,7 @@ def build_chromadb_index(
                     f"Deleting existing collection: {vector_store_config.collection_name}"
                 )
                 client.delete_collection(name=vector_store_config.collection_name)
+                delete_flat_index(index_dir, vector_store_config.collection_name)
             else:
                 logging.info(
                     f"Collection {vector_store_config.collection_name} already exists with {existing_count} documents"
@@ -201,6 +210,17 @@ def build_chromadb_index(
                     return finish(False)
                 if existing_count == len(documents):
                     logging.info("Using an existing complete, matching collection")
+                    existing_flat = load_flat_index(
+                        index_dir, vector_store_config.collection_name
+                    )
+                    if existing_flat is not None:
+                        existing_flat.close()
+                    else:
+                        exported_flat = export_flat_index_from_chroma(
+                            existing_collection, index_dir
+                        )
+                        if exported_flat is not None:
+                            exported_flat.close()
                     return finish(True)
                 logging.error(
                     "Existing collection has %d documents; expected %d. "
@@ -213,6 +233,9 @@ def build_chromadb_index(
             # Collection didn't exist or some other error
             logging.debug(f"Note: {e}")
 
+        # Always remove any pre-existing flat sidecar before creating a new collection
+        delete_flat_index(index_dir, vector_store_config.collection_name)
+
         # Check model embedding dimension
         model_dimension = _resolve_model_dimension(model, model_name)
         logging.info(
@@ -220,20 +243,21 @@ def build_chromadb_index(
         )
 
         formatted_index_roots = format_index_roots_metadata(index_roots)
+        collection_metadata: dict[str, Any] = {
+            "hpo_version": hpo_version,
+            "hpo_source_sha256": hpo_source_sha256 or "",
+            "model": model_name,
+            "model_revision": model_revision or "unpinned",
+            "dimension": model_dimension,
+            "expected_document_count": len(documents),
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "hnsw:space": vector_store_config.distance_metric,
+            "index_type": index_type,
+            "index_roots": formatted_index_roots,
+        }
         collection = client.create_collection(
             name=vector_store_config.collection_name,
-            metadata={
-                "hpo_version": hpo_version,
-                "hpo_source_sha256": hpo_source_sha256 or "",
-                "model": model_name,
-                "model_revision": model_revision or "unpinned",
-                "dimension": model_dimension,
-                "expected_document_count": len(documents),
-                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "hnsw:space": vector_store_config.distance_metric,
-                "index_type": index_type,
-                "index_roots": formatted_index_roots,
-            },
+            metadata=collection_metadata,
         )
         logging.info(
             f"Created new collection: {vector_store_config.collection_name} with dimension {model_dimension}"
@@ -243,17 +267,7 @@ def build_chromadb_index(
         return finish(False)
 
     # Get the device the model is on
-    device = next(model.parameters()).device
-    raw_device_type = getattr(device, "type", None)
-    raw_device_index = getattr(device, "index", None)
-    if raw_device_type in {"cuda", "mps", "cpu"}:
-        device_name = (
-            f"{raw_device_type}:{raw_device_index}"
-            if isinstance(raw_device_index, int)
-            else raw_device_type
-        )
-    else:
-        device_name = "cpu"
+    device_name = _resolve_model_device(model)
 
     # Generate embeddings and add to ChromaDB in batches
     total_batches = len(documents) // batch_size + (
@@ -262,6 +276,8 @@ def build_chromadb_index(
     logging.info(
         f"Computing embeddings for {len(documents)} HPO terms using {device_name}..."
     )
+
+    all_embedding_batches: list[np.ndarray] = []
 
     # Add a clear progress bar for batch processing
     for i in tqdm(
@@ -277,12 +293,19 @@ def build_chromadb_index(
         try:
             # Generate embeddings for the batch
             embeddings = model.encode(batch_docs, device=device_name)
+            batch_emb_list = embeddings.tolist()
+            batch_emb_array = (
+                np.asarray(embeddings, dtype=np.float32)
+                if isinstance(embeddings, np.ndarray)
+                else np.asarray(batch_emb_list, dtype=np.float32)
+            )
+            all_embedding_batches.append(batch_emb_array)
 
             # Add to ChromaDB
             # Cast to satisfy ChromaDB's strict type requirements
             collection.add(
                 documents=batch_docs,
-                embeddings=embeddings.tolist(),
+                embeddings=batch_emb_list,
                 metadatas=list(batch_meta),
                 ids=batch_ids,
             )
@@ -298,9 +321,28 @@ def build_chromadb_index(
                     vector_store_config.collection_name,
                     cleanup_err,
                 )
+            delete_flat_index(index_dir, vector_store_config.collection_name)
             return finish(False)
 
-    persisted_count = collection.count()
+    try:
+        persisted_count = collection.count()
+    except Exception as count_err:
+        logging.error(
+            "Failed to verify persisted document count for '%s': %s",
+            vector_store_config.collection_name,
+            count_err,
+        )
+        try:
+            client.delete_collection(name=vector_store_config.collection_name)
+        except Exception as cleanup_err:
+            logging.warning(
+                "Failed to delete unverified collection '%s': %s",
+                vector_store_config.collection_name,
+                cleanup_err,
+            )
+        delete_flat_index(index_dir, vector_store_config.collection_name)
+        return finish(False)
+
     if persisted_count != len(documents):
         logging.error(
             "Incomplete index build: collection contains %d documents; expected %d",
@@ -315,7 +357,26 @@ def build_chromadb_index(
                 vector_store_config.collection_name,
                 cleanup_err,
             )
+        delete_flat_index(index_dir, vector_store_config.collection_name)
         return finish(False)
+
+    try:
+        write_flat_index(
+            index_dir,
+            vector_store_config.collection_name,
+            embeddings=np.vstack(all_embedding_batches),
+            ids=ids,
+            metadatas=[dict(m) if isinstance(m, Mapping) else {} for m in metadatas],
+            documents=documents,
+            collection_metadata=collection_metadata,
+        )
+    except Exception as flat_err:
+        logging.warning(
+            "Failed to write flat vector sidecar for '%s': %s",
+            vector_store_config.collection_name,
+            flat_err,
+        )
+        delete_flat_index(index_dir, vector_store_config.collection_name)
 
     end_time = time.time()
     logging.info(f"Index built successfully in {end_time - start_time:.2f} seconds!")

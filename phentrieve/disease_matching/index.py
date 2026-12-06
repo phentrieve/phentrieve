@@ -72,7 +72,14 @@ class DiseaseIndex:
     disease_genes: list[list[str]] = field(init=False, repr=False)
     twin_of: dict[int, list[int]] = field(init=False, repr=False)
     other_term_set: frozenset[str] = field(init=False, repr=False)
-    anc_ic_f32: np.ndarray = field(init=False, repr=False)
+    ic_f32: np.ndarray = field(init=False, repr=False)
+    desc_ptr: np.ndarray = field(init=False, repr=False)
+    desc_idx: np.ndarray = field(init=False, repr=False)
+    gene_names: list[str] = field(init=False, repr=False)
+    gene_ptr: np.ndarray = field(init=False, repr=False)
+    gene_dis_idx: np.ndarray = field(init=False, repr=False)
+    gene_edge_arange: np.ndarray = field(init=False, repr=False)
+    gene_owner_idx: np.ndarray = field(init=False, repr=False)
     inv_ic: np.ndarray = field(init=False, repr=False)
     nonempty: np.ndarray = field(init=False, repr=False)
     starts_nonempty: np.ndarray = field(init=False, repr=False)
@@ -98,7 +105,47 @@ class DiseaseIndex:
                 twin_of.setdefault(o, []).append(d)
         self.twin_of = twin_of
         self.other_term_set = frozenset(self.other_terms)
-        self.anc_ic_f32 = self.ic[self.anc_idx].astype(np.float32)
+        n_terms = len(self.term_ids)
+        self.ic_f32 = self.ic.astype(np.float32)
+        if n_terms == 0 or self.anc_idx.size == 0:
+            self.desc_ptr = np.zeros(n_terms + 1, dtype=np.int32)
+            self.desc_idx = np.empty(0, dtype=np.int32)
+        else:
+            term_of_edge = np.repeat(
+                np.arange(n_terms, dtype=np.int32), np.diff(self.anc_ptr)
+            )
+            order = np.argsort(self.anc_idx, kind="stable")
+            self.desc_idx = term_of_edge[order]
+            desc_counts = np.bincount(self.anc_idx, minlength=n_terms)
+            self.desc_ptr = np.empty(n_terms + 1, dtype=np.int32)
+            self.desc_ptr[0] = 0
+            np.cumsum(desc_counts, out=self.desc_ptr[1:])
+        gene_names: list[str] = []
+        gene_counts: list[int] = []
+        gene_dis_parts: list[int] = []
+        for gene, ds in self.gene_diseases.items():
+            if not ds:
+                continue
+            gene_names.append(gene)
+            sorted_ds = sorted(ds)
+            gene_counts.append(len(sorted_ds))
+            gene_dis_parts.extend(sorted_ds)
+        self.gene_names = gene_names
+        if gene_names:
+            counts_arr = np.asarray(gene_counts, dtype=np.int32)
+            self.gene_ptr = np.empty(len(gene_names) + 1, dtype=np.int32)
+            self.gene_ptr[0] = 0
+            np.cumsum(counts_arr, out=self.gene_ptr[1:])
+            self.gene_dis_idx = np.asarray(gene_dis_parts, dtype=np.int32)
+            self.gene_edge_arange = np.arange(self.gene_dis_idx.size, dtype=np.int32)
+            self.gene_owner_idx = np.repeat(
+                np.arange(len(gene_names), dtype=np.int32), counts_arr
+            )
+        else:
+            self.gene_ptr = np.zeros(1, dtype=np.int32)
+            self.gene_dis_idx = np.empty(0, dtype=np.int32)
+            self.gene_edge_arange = np.empty(0, dtype=np.int32)
+            self.gene_owner_idx = np.empty(0, dtype=np.int32)
         with np.errstate(divide="ignore"):
             self.inv_ic = np.where(self.self_ic > 0, 1.0 / self.self_ic, 0.0)
         self.nonempty = np.diff(self.dis_ptr) > 0

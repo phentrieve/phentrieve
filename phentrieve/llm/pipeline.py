@@ -5,10 +5,10 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, TypeVar
 
 from phentrieve.llm.config import (
     DEFAULT_GROUNDED_PHASE1_BASE_OUTPUT_TOKENS,
@@ -32,6 +32,7 @@ from phentrieve.llm.config import (
     DEFAULT_SIMILARITY_THRESHOLD,
     NEGATED_ASSERTION,
     PRESENT_ASSERTION,
+    resolve_llm_max_workers,
 )
 from phentrieve.llm.evidence_offsets import (
     EvidenceLocator,
@@ -220,6 +221,106 @@ def _grounded_phase1_output_token_budget(chunk_count: int) -> int:
         DEFAULT_GROUNDED_PHASE1_MAX_OUTPUT_TOKENS,
         max(DEFAULT_GROUNDED_PHASE1_MIN_OUTPUT_TOKENS, proportional),
     )
+
+
+_TItem = TypeVar("_TItem")
+_TResult = TypeVar("_TResult")
+
+
+class _SiblingAborted(LLMRequestCancelledError):
+    """Internal sentinel raised when a queued batch is skipped after sibling abort."""
+
+
+def _run_indexed_batches(
+    items: Sequence[_TItem],
+    worker: Callable[[_TItem], _TResult],
+    *,
+    max_workers: int,
+    extract_usage: Callable[[_TResult], tuple[dict[str, int], int]] | None = None,
+) -> list[_TResult]:
+    """Run work items sequentially or in a bounded thread pool in input order.
+
+    On any unhandled exception, signals sibling workers to abort, cancels
+    queued futures, and waits for in-flight workers to finish cleanly before
+    re-raising. When ``extract_usage`` is given and an ``LLMPipelinePhaseError``
+    is raised, usage and request counts from completed siblings are merged into
+    the exception.
+    """
+    if not items:
+        return []
+    if len(items) == 1 or max_workers <= 1:
+        results: list[_TResult] = []
+        for item in items:
+            try:
+                results.append(worker(item))
+            except LLMPipelinePhaseError as exc:
+                if extract_usage is not None:
+                    usage: dict[str, int] = {}
+                    requests = 0
+                    for done in results:
+                        done_usage, done_reqs = extract_usage(done)
+                        usage = _sum_usage_dicts(usage, done_usage)
+                        requests += done_reqs
+                    exc.usage = _sum_usage_dicts(usage, exc.usage)
+                    exc.request_count = requests + exc.request_count
+                raise
+        return results
+
+    abort = threading.Event()
+
+    def _run_one(item: _TItem) -> _TResult:
+        if abort.is_set():
+            raise _SiblingAborted("Batch cancelled after sibling abort")
+        try:
+            return worker(item)
+        except BaseException:
+            abort.set()
+            raise
+
+    indexed_results: list[tuple[int, _TResult]] = []
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    futures: dict[Future[_TResult], int] = {}
+    failed_future: Future[_TResult] | None = None
+    try:
+        futures = {
+            executor.submit(_run_one, item): index for index, item in enumerate(items)
+        }
+        for future in as_completed(futures):
+            failed_future = future
+            try:
+                indexed_results.append((futures[future], future.result()))
+            except _SiblingAborted:
+                continue
+    except BaseException as exc:
+        abort.set()
+        for pending in futures:
+            pending.cancel()
+        executor.shutdown(wait=True, cancel_futures=True)
+        if extract_usage is not None and isinstance(exc, LLMPipelinePhaseError):
+            usage = {}
+            requests = 0
+            for other in futures:
+                if other is failed_future or not other.done() or other.cancelled():
+                    continue
+                try:
+                    other_res = other.result()
+                except LLMPipelinePhaseError as other_exc:
+                    usage = _sum_usage_dicts(usage, other_exc.usage)
+                    requests += other_exc.request_count
+                    continue
+                except BaseException:
+                    continue
+                other_usage, other_reqs = extract_usage(other_res)
+                usage = _sum_usage_dicts(usage, other_usage)
+                requests += other_reqs
+            exc.usage = _sum_usage_dicts(usage, exc.usage)
+            exc.request_count = requests + exc.request_count
+        raise
+    else:
+        executor.shutdown(wait=True)
+
+    indexed_results.sort(key=lambda pair: pair[0])
+    return [result for _index, result in indexed_results]
 
 
 @dataclass
@@ -1423,100 +1524,78 @@ class TwoPhaseLLMPipeline:
             {"group_index": index, **dict(group)}
             for index, group in enumerate(extraction_groups)
         ]
-        indexed_results: list[
-            tuple[
-                int,
-                dict[str, Any],
-                list[dict[str, Any]] | None,
-                dict[str, int] | None,
-                int,
-                float,
-                dict[str, Any] | None,
-                LLMPipelinePhaseError | None,
-                bool,
-            ]
-        ] = []
-        max_workers = min(len(indexed_groups), DEFAULT_PHASE1_GROUP_MAX_WORKERS) or 1
+        max_workers = (
+            min(
+                len(indexed_groups),
+                resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS),
+            )
+            or 1
+        )
         retry_budget = (
             threading.Semaphore(DEFAULT_GROUNDED_PHASE1_MAX_TRUNCATION_RETRIES)
             if retry_truncated_groups
             else None
         )
-        abort = threading.Event()
 
-        def _run_group(group: dict[str, Any]) -> Any:
-            if abort.is_set():
-                raise LLMRequestCancelledError(
-                    "Phase 1 group cancelled after sibling abort"
+        def _run_group(
+            group: dict[str, Any],
+        ) -> tuple[
+            dict[str, Any],
+            list[dict[str, Any]] | None,
+            dict[str, int] | None,
+            int,
+            float,
+            dict[str, Any] | None,
+            LLMPipelinePhaseError | None,
+            bool,
+        ]:
+            try:
+                (
+                    group_extracted,
+                    group_usage,
+                    group_request_count,
+                    group_elapsed,
+                    phase1_debug,
+                    truncation_retried,
+                ) = self._run_phase1_group_with_truncation_retry(
+                    retry_budget=retry_budget,
+                    extraction_group=group,
+                    text=text,
+                    extraction_prompt=extraction_prompt,
+                    chunk_lookup=chunk_lookup,
+                    capture_debug=capture_debug,
+                    extract_modifiers=extract_modifiers,
                 )
-            return self._run_phase1_group_with_truncation_retry(
-                retry_budget=retry_budget,
-                extraction_group=group,
-                text=text,
-                extraction_prompt=extraction_prompt,
-                chunk_lookup=chunk_lookup,
-                capture_debug=capture_debug,
-                extract_modifiers=extract_modifiers,
+            except LLMPipelinePhaseError as exc:
+                return (
+                    group,
+                    None,
+                    exc.usage,
+                    exc.request_count,
+                    float(exc.elapsed_seconds or 0.0),
+                    None,
+                    exc,
+                    exc.truncation_retried,
+                )
+            return (
+                group,
+                group_extracted,
+                group_usage,
+                group_request_count,
+                group_elapsed,
+                phase1_debug,
+                None,
+                truncation_retried,
             )
 
-        executor = ThreadPoolExecutor(max_workers=max_workers)
-        futures = {
-            executor.submit(_run_group, group): group for group in indexed_groups
-        }
-        try:
-            for future in as_completed(futures):
-                group = futures[future]
-                group_index = int(group.get("group_index", 0))
-                try:
-                    (
-                        group_extracted,
-                        group_usage,
-                        group_request_count,
-                        group_elapsed,
-                        phase1_debug,
-                        truncation_retried,
-                    ) = future.result()
-                    indexed_results.append(
-                        (
-                            group_index,
-                            group,
-                            group_extracted,
-                            group_usage,
-                            group_request_count,
-                            group_elapsed,
-                            phase1_debug,
-                            None,
-                            truncation_retried,
-                        )
-                    )
-                except LLMPipelinePhaseError as exc:
-                    indexed_results.append(
-                        (
-                            group_index,
-                            group,
-                            None,
-                            exc.usage,
-                            exc.request_count,
-                            float(exc.elapsed_seconds or 0.0),
-                            None,
-                            exc,
-                            exc.truncation_retried,
-                        )
-                    )
-        except BaseException:
-            abort.set()
-            for pending in futures:
-                pending.cancel()
-            executor.shutdown(wait=True, cancel_futures=True)
-            raise
-        else:
-            executor.shutdown(wait=True)
-
-        indexed_results.sort(key=lambda item: item[0])
+        group_results = _run_indexed_batches(
+            indexed_groups,
+            _run_group,
+            max_workers=max_workers,
+        )
         first_group_error: LLMPipelinePhaseError | None = None
 
         for (
-            _group_index,
             group,
             group_extracted_opt,
             group_usage_opt,
@@ -1525,7 +1604,7 @@ class TwoPhaseLLMPipeline:
             phase1_debug,
             group_error,
             truncation_retried,
-        ) in indexed_results:
+        ) in group_results:
             group_chunk_ids = [int(chunk_id) for chunk_id in group.get("chunk_ids", [])]
             retry_trace = {"truncation_retry": True} if truncation_retried else {}
             if group_error is not None:
@@ -2568,23 +2647,15 @@ class TwoPhaseLLMPipeline:
             len(unique_unresolved) > 1 and self.mapping_batch_size > 1
         )
 
-        abort = threading.Event()
-
         def _execute_batch(
-            batch_index: int,
             batch: list[dict[str, Any]],
         ) -> tuple[
-            int,
             list[dict[str, Any]],
             list[dict[str, Any]],
             LLMMappingSelection | LLMBatchMappingSelections,
             dict[str, int],
             int,
         ]:
-            if abort.is_set():
-                raise LLMRequestCancelledError(
-                    "Mapping batch cancelled after sibling failure"
-                )
             # The model chooses among the candidates it is shown; local matching
             # and the fallback below keep the full retrieved list (#523).
             prompt_batch = [self._mapping_prompt_item(item) for item in batch]
@@ -2609,7 +2680,6 @@ class TwoPhaseLLMPipeline:
                 getattr(self.provider, "last_request_count", 0) or 0
             )
             return (
-                batch_index,
                 batch,
                 prompt_batch,
                 mapping_response,
@@ -2617,77 +2687,17 @@ class TwoPhaseLLMPipeline:
                 batch_request_count,
             )
 
-        max_workers = min(len(batches), DEFAULT_PHASE1_GROUP_MAX_WORKERS)
-        completed_usage: dict[str, int] = {}
-        completed_requests = 0
-        if len(batches) > 1 and max_workers > 1:
-            batch_results = []
-            completed_indices: set[int] = set()
-            executor = ThreadPoolExecutor(max_workers=max_workers)
-            futures = [
-                executor.submit(_execute_batch, batch_index, batch)
-                for batch_index, batch in enumerate(batches)
-            ]
-            failed_future = None
-            try:
-                for future in as_completed(futures):
-                    failed_future = future
-                    result = future.result()
-                    batch_results.append(result)
-                    completed_indices.add(result[0])
-                    completed_usage = _sum_usage_dicts(completed_usage, result[4])
-                    completed_requests += result[5]
-            except LLMPipelinePhaseError as exc:
-                abort.set()
-                for pending in futures:
-                    pending.cancel()
-                executor.shutdown(wait=True, cancel_futures=True)
-                for other in futures:
-                    if other is failed_future or not other.done() or other.cancelled():
-                        continue
-                    try:
-                        other_res = other.result()
-                    except LLMPipelinePhaseError as other_exc:
-                        completed_usage = _sum_usage_dicts(
-                            completed_usage, other_exc.usage
-                        )
-                        completed_requests += other_exc.request_count
-                        continue
-                    except BaseException:
-                        continue
-                    if other_res[0] not in completed_indices:
-                        completed_indices.add(other_res[0])
-                        completed_usage = _sum_usage_dicts(
-                            completed_usage, other_res[4]
-                        )
-                        completed_requests += other_res[5]
-                exc.usage = _sum_usage_dicts(completed_usage, exc.usage)
-                exc.request_count = completed_requests + exc.request_count
-                raise
-            except BaseException:
-                abort.set()
-                for pending in futures:
-                    pending.cancel()
-                executor.shutdown(wait=True, cancel_futures=True)
-                raise
-            else:
-                executor.shutdown(wait=True)
-            batch_results.sort(key=lambda item: item[0])
-        else:
-            batch_results = []
-            for batch_index, batch in enumerate(batches):
-                try:
-                    result = _execute_batch(batch_index, batch)
-                except LLMPipelinePhaseError as exc:
-                    exc.usage = _sum_usage_dicts(completed_usage, exc.usage)
-                    exc.request_count = completed_requests + exc.request_count
-                    raise
-                batch_results.append(result)
-                completed_usage = _sum_usage_dicts(completed_usage, result[4])
-                completed_requests += result[5]
+        max_workers = min(
+            len(batches), resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS)
+        )
+        batch_results = _run_indexed_batches(
+            batches,
+            _execute_batch,
+            max_workers=max_workers,
+            extract_usage=lambda result: (result[3], result[4]),
+        )
 
         for (
-            _batch_index,
             batch,
             prompt_batch,
             mapping_response,
@@ -3312,10 +3322,22 @@ class TwoPhaseLLMPipeline:
                 len(deferred_tasks) > 1 and self.modifier_mapping_batch_size > 1
             )
             phase2b_llm_start = time.perf_counter()
-            for start in range(
-                0, len(deferred_tasks), self.modifier_mapping_batch_size
-            ):
-                batch = deferred_tasks[start : start + self.modifier_mapping_batch_size]
+            modifier_batches = [
+                deferred_tasks[start : start + self.modifier_mapping_batch_size]
+                for start in range(
+                    0, len(deferred_tasks), self.modifier_mapping_batch_size
+                )
+            ]
+
+            def _execute_modifier_batch(
+                batch: list[dict[str, Any]],
+            ) -> tuple[
+                list[dict[str, Any]],
+                LLMMappingSelection | LLMBatchMappingSelections | None,
+                dict[str, int],
+                int,
+                Exception | None,
+            ]:
                 try:
                     mapping_response, batch_usage = run_modifier_mapping_batch(
                         provider=self.provider,
@@ -3329,13 +3351,41 @@ class TwoPhaseLLMPipeline:
                     batch_reqs = int(
                         getattr(self.provider, "last_request_count", 0) or 0
                     )
-                    outcome.request_count += batch_reqs
-                    outcome.phase2b_llm_requests += batch_reqs
+                    return (batch, None, {}, batch_reqs, exc)
+                batch_reqs = int(getattr(self.provider, "last_request_count", 0) or 0)
+                return (
+                    batch,
+                    mapping_response,
+                    batch_usage,
+                    batch_reqs,
+                    None,
+                )
+
+            max_workers = min(
+                len(modifier_batches),
+                resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS),
+            )
+            modifier_batch_results = _run_indexed_batches(
+                modifier_batches,
+                _execute_modifier_batch,
+                max_workers=max_workers,
+            )
+
+            for (
+                batch,
+                mapping_response,
+                batch_usage,
+                batch_reqs,
+                batch_error,
+            ) in modifier_batch_results:
+                outcome.request_count += batch_reqs
+                outcome.phase2b_llm_requests += batch_reqs
+                if batch_error is not None:
                     logger.warning(
                         "Modifier mapping batch failed; continuing without LLM "
                         "mappings for %d modifier(s): %s",
                         len(batch),
-                        exc,
+                        batch_error,
                     )
                     for mod_item in batch:
                         llm_trace.append(
@@ -3343,13 +3393,11 @@ class TwoPhaseLLMPipeline:
                                 "phrase": mod_item["phrase"],
                                 "finding_term_id": mod_item["finding_term"]["id"],
                                 "term_id": None,
-                                "error": type(exc).__name__,
+                                "error": type(batch_error).__name__,
                             }
                         )
                     continue
-                batch_reqs = int(getattr(self.provider, "last_request_count", 0) or 0)
-                outcome.request_count += batch_reqs
-                outcome.phase2b_llm_requests += batch_reqs
+                assert mapping_response is not None
                 outcome.token_usage = _sum_usage_dicts(outcome.token_usage, batch_usage)
                 outcome.prompt_tokens += int(batch_usage.get("prompt_tokens", 0) or 0)
                 outcome.completion_tokens += int(

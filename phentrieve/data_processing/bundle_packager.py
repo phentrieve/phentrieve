@@ -621,7 +621,17 @@ def _reject_symlink_components(target_dir: Path, target: Path) -> None:
 # also verifies index-vs-table consistency) reports ``ok`` (issue #398).
 _CHROMA_SQLITE_FILENAME = "chroma.sqlite3"
 _CHROMA_LOCK_ROW_PREFIX = 'INSERT INTO "acquire_write"'
+_FLAT_SIDECAR_SUFFIXES = (".vectors.npy", ".meta.json")
 STABLE_CHECKSUMS_FILENAME = ".bundle_stable_checksums.json"
+
+
+def _is_derived_flat_sidecar(file_name: str) -> bool:
+    """True for flat mmap sidecars (or their in-flight .part files) derived from ChromaDB."""
+    if file_name.endswith(_FLAT_SIDECAR_SUFFIXES):
+        return True
+    return file_name.endswith(".part") and (
+        ".vectors.npy." in file_name or ".meta.json." in file_name
+    )
 
 
 def _chroma_sqlite_logical_checksum(path: Path) -> str:
@@ -655,10 +665,14 @@ def _sqlite_integrity_ok(path: Path) -> bool:
 
 
 def _stable_directory_checksum(dir_path: Path) -> str:
-    """Like ``compute_directory_checksum`` but tolerant of Chroma lock rows."""
+    """Like ``compute_directory_checksum`` but tolerant of Chroma lock rows and flat sidecars."""
     hasher = hashlib.sha256()
     for file_path in sorted(dir_path.rglob("*")):
         if file_path.is_file():
+            if file_path.parent == dir_path and _is_derived_flat_sidecar(
+                file_path.name
+            ):
+                continue
             hasher.update(file_path.relative_to(dir_path).as_posix().encode("utf-8"))
             if file_path.name == _CHROMA_SQLITE_FILENAME:
                 file_hash = _chroma_sqlite_logical_checksum(file_path)
