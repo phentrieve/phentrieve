@@ -81,6 +81,9 @@ Assertion detection uses both keyword-based and dependency-based approaches with
 2. Context-specific keywords have second priority
 3. General negation/uncertainty keywords have lowest priority
 
+!!! note "Standard Backend Scope vs. LLM Extraction"
+    The deterministic standard backend embeds every syntactic chunk directly against HPO without a separate mention/abnormality detection step and assigns a single assertion status per chunk. Consequently, normal-exam descriptions (such as `"EEG ohne ..."` or unremarkable clinical findings) can still match nearby HPO terms as false positives, and chunks combining affirmed and negated clauses in one span can be over-negated. When clinical notes contain frequent normal-exam phrasing or complex negation scope, use the LLM extraction backend (`--extraction-backend llm`).
+
 ## Processing Clinical Text
 
 ### Basic Usage

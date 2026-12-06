@@ -3,8 +3,9 @@
 - Date: 2026-11-23
 - Spec: `.planning/specs/2026-11-23-disease-ranking-design.md`
 - Branch: `feat/disease-ranking` (from `main`), one PR, one commit per layer
-- Status: active (implemented on `feat/disease-ranking`, PR open; gates in the spec
-  still decide public enablement)
+- Status: completed (shipped behind feature flag in PR #557 / `v0.34.0`; upgraded
+  to index v2 with empirical `p_value` calibration and `phentrieve disease rank` CLI
+  in PR #598 / `v0.37.0`; gates in the spec still decide public enablement)
 
 ## Ground rules
 

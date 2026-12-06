@@ -100,6 +100,10 @@ issues. `STATUS.md` only points back here.
 
 ## Current Specs
 
+- `specs/2026-11-23-disease-ranking-design.md` - design specification for
+  phenotype-based rare disease and gene ranking (implemented behind
+  `PHENTRIEVE_DISEASE_RANKING_ENABLED`; v1 shipped in PR #557 / `v0.34.0`, v2
+  index + `phentrieve disease rank` CLI in PR #598 / `v0.37.0`).
 - `specs/2026-09-18-hpo-v2026-09-01-r1-data-release-design.md` -
   design specification for HPO `v2026-09-01-r1` data release, including exact
   upstream SHA-256, active term (19,894) and multi-vector document (63,586)
@@ -143,6 +147,11 @@ issues. `STATUS.md` only points back here.
 
 ## Recently Completed
 
+- `completed/2026-11-23-disease-ranking-plan.md` - disease and gene ranking
+  library, local index builder, flagged API/frontend integration (PR #557,
+  `v0.34.0`), plus index v2 empirical `p_value` calibration and
+  `phentrieve disease rank` CLI (PR #598, `v0.37.0`); public enablement remains
+  gated.
 - `completed/2026-07-15-hpo-data-release-separation-plan.md` - separated HPO
   data releases from software releases: immutable release contract, provenance
   checks, `scripts/verify_data_release.py`, and publication from
