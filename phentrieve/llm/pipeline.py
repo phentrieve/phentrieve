@@ -187,6 +187,7 @@ from phentrieve.ontology_profiles import (
     OntologyProfile,
     get_default_ontology_profile,
 )
+from phentrieve.utils import resolve_language
 
 logger = logging.getLogger(__name__)
 
@@ -414,7 +415,9 @@ class TwoPhaseLLMPipeline:
                 f"Unsupported LLM mode: {config.mode!r}. Expected 'two_phase'."
             )
 
-        language = config.language or DEFAULT_LLM_LANGUAGE
+        language = resolve_language(
+            config.language, text, default_lang=DEFAULT_LLM_LANGUAGE
+        )
         extract_modifiers = bool(config.extract_modifiers)
         profile = config.ontology_profile or get_default_ontology_profile()
         guard_map = load_guard_map()
@@ -2449,38 +2452,32 @@ class TwoPhaseLLMPipeline:
         return resolved, unresolved, counts
 
     def _decide_phase2_routing(self, *, item: dict[str, Any], language: str) -> str:
+        normalized_language = (language or "").strip().lower()
+        base_lang = normalized_language.split("-", 1)[0]
+        if base_lang != "en":
+            return "defer"
+
         candidates = list(item.get("candidates", []))
         local_match = self._try_local_match(str(item["phrase"]), candidates)
         if local_match is None:
             return "defer"
 
-        normalized_language = (language or "").strip().lower()
         phrase_clean = _clean_text(str(item["phrase"]))
         term_clean = _clean_text(_candidate_match_text(local_match))
         phrase_tokens = _tokenize(str(item["phrase"]))
         term_tokens = _tokenize(_candidate_match_text(local_match))
         match_score = float(local_match.get("score", 0.0) or 0.0)
 
-        if normalized_language == "en":
-            if phrase_clean == term_clean or (
-                phrase_tokens and term_tokens and phrase_tokens == term_tokens
-            ):
-                return "local" if match_score >= 0.85 else "defer"
-            if term_clean and re.search(rf"\b{re.escape(term_clean)}\b", phrase_clean):
-                return "local" if match_score >= 0.85 else "defer"
-            if token_sort_similarity(phrase_clean, term_clean) >= max(
-                self.local_match_threshold, 90.0
-            ):
-                return "local" if match_score >= 0.85 else "defer"
-            return "defer"
-
-        if normalized_language == "de":
-            if phrase_clean == term_clean or (
-                phrase_tokens and term_tokens and phrase_tokens == term_tokens
-            ):
-                return "local"
-            return "defer"
-
+        if phrase_clean == term_clean or (
+            phrase_tokens and term_tokens and phrase_tokens == term_tokens
+        ):
+            return "local" if match_score >= 0.85 else "defer"
+        if term_clean and re.search(rf"\b{re.escape(term_clean)}\b", phrase_clean):
+            return "local" if match_score >= 0.85 else "defer"
+        if token_sort_similarity(phrase_clean, term_clean) >= max(
+            self.local_match_threshold, 90.0
+        ):
+            return "local" if match_score >= 0.85 else "defer"
         return "defer"
 
     def _try_local_match(
@@ -2526,18 +2523,81 @@ class TwoPhaseLLMPipeline:
             if len(unresolved_groups[dedupe_key]) == 1:
                 unique_unresolved.append(item)
 
-        for start in range(0, len(unique_unresolved), self.mapping_batch_size):
-            batch = unique_unresolved[start : start + self.mapping_batch_size]
+        batches = [
+            unique_unresolved[start : start + self.mapping_batch_size]
+            for start in range(0, len(unique_unresolved), self.mapping_batch_size)
+        ]
+        force_batch_template = (
+            len(unique_unresolved) > 1 and self.mapping_batch_size > 1
+        )
+
+        def _execute_batch(
+            batch_index: int,
+            batch: list[dict[str, Any]],
+        ) -> tuple[
+            int,
+            list[dict[str, Any]],
+            list[dict[str, Any]],
+            LLMMappingSelection | LLMBatchMappingSelections,
+            dict[str, int],
+            int,
+        ]:
             # The model chooses among the candidates it is shown; local matching
             # and the fallback below keep the full retrieved list (#523).
             prompt_batch = [self._mapping_prompt_item(item) for item in batch]
-            mapping_response, batch_usage = self._run_mapping_batch(
-                batch=prompt_batch,
-                mapping_prompt=mapping_prompt,
-            )
-            request_count_total += int(
+            try:
+                mapping_response, batch_usage = self._run_mapping_batch(
+                    batch=prompt_batch,
+                    mapping_prompt=mapping_prompt,
+                    force_batch_template=force_batch_template,
+                )
+            except Exception as exc:
+                raise LLMPipelinePhaseError(
+                    "phase2b",
+                    "Phase 2 mapping failed",
+                    usage=dict(getattr(self.provider, "last_usage", {}) or {}),
+                    request_count=int(
+                        getattr(self.provider, "last_request_count", 0) or 0
+                    ),
+                ) from exc
+            batch_request_count = int(
                 getattr(self.provider, "last_request_count", 0) or 0
             )
+            return (
+                batch_index,
+                batch,
+                prompt_batch,
+                mapping_response,
+                batch_usage,
+                batch_request_count,
+            )
+
+        max_workers = min(len(batches), DEFAULT_PHASE1_GROUP_MAX_WORKERS)
+        if len(batches) > 1 and max_workers > 1:
+            batch_results = []
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(_execute_batch, batch_index, batch)
+                    for batch_index, batch in enumerate(batches)
+                ]
+                for future in as_completed(futures):
+                    batch_results.append(future.result())
+            batch_results.sort(key=lambda item: item[0])
+        else:
+            batch_results = [
+                _execute_batch(batch_index, batch)
+                for batch_index, batch in enumerate(batches)
+            ]
+
+        for (
+            _batch_index,
+            batch,
+            prompt_batch,
+            mapping_response,
+            batch_usage,
+            batch_request_count,
+        ) in batch_results:
+            request_count_total += batch_request_count
             token_usage_total = _sum_usage_dicts(token_usage_total, batch_usage)
             prompt_tokens_total += int(batch_usage.get("prompt_tokens", 0) or 0)
             completion_tokens_total += int(batch_usage.get("completion_tokens", 0) or 0)
@@ -2628,11 +2688,13 @@ class TwoPhaseLLMPipeline:
         *,
         batch: list[dict[str, Any]],
         mapping_prompt,
+        force_batch_template: bool = False,
     ) -> tuple[LLMMappingSelection | LLMBatchMappingSelections, dict[str, int]]:
         return run_mapping_batch(
             provider=self.provider,
             batch=batch,
             mapping_prompt=mapping_prompt,
+            force_batch_template=force_batch_template,
         )
 
     def _resolve_mapping_selection(
@@ -3149,6 +3211,9 @@ class TwoPhaseLLMPipeline:
                 if len(deferred_tasks) > 1 and self.modifier_mapping_batch_size > 1
                 else get_modifier_mapping_prompt(language)
             )
+            force_modifier_batch_template = (
+                len(deferred_tasks) > 1 and self.modifier_mapping_batch_size > 1
+            )
             phase2b_llm_start = time.perf_counter()
             for start in range(
                 0, len(deferred_tasks), self.modifier_mapping_batch_size
@@ -3159,6 +3224,7 @@ class TwoPhaseLLMPipeline:
                         provider=self.provider,
                         batch=batch,
                         mapping_prompt=modifier_mapping_prompt,
+                        force_batch_template=force_modifier_batch_template,
                     )
                 except Exception as exc:
                     batch_reqs = int(

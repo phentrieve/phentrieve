@@ -311,11 +311,22 @@ class OpenAIStructuredOutputProvider(LLMProvider):
         total_tokens = int(
             getattr(usage, "total_tokens", prompt_tokens + completion_tokens) or 0
         )
-        return {
+        extracted = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
         }
+        input_details = getattr(usage, "input_tokens_details", None) or getattr(
+            usage, "prompt_tokens_details", None
+        )
+        cached_tokens = 0
+        if isinstance(input_details, dict):
+            cached_tokens = int(input_details.get("cached_tokens", 0) or 0)
+        elif input_details is not None:
+            cached_tokens = int(getattr(input_details, "cached_tokens", 0) or 0)
+        if cached_tokens:
+            extracted["cached_content_tokens"] = cached_tokens
+        return extracted
 
     @staticmethod
     def _extract_finish_reason(response: Any) -> str | None:

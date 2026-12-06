@@ -49,7 +49,8 @@ def test_modifier_extraction_prompt_loads_and_stays_compact() -> None:
     assert "{chunk_index}" in mod.grounded_user_prompt_template
 
     rendered_system = mod.render_system_prompt()
-    assert UNTRUSTED_DOCUMENT_INSTRUCTION in rendered_system
+    assert "Security and trust boundary:" in rendered_system
+    assert UNTRUSTED_DOCUMENT_INSTRUCTION not in rendered_system
 
 
 def test_modifier_extraction_prompt_falls_back_to_english_for_other_languages() -> None:
@@ -83,7 +84,8 @@ def test_modifier_mapping_prompts_load_with_payload_safety_and_rules(
     )
 
     rendered_system = template.render_system_prompt(language=template.language)
-    assert UNTRUSTED_PAYLOAD_INSTRUCTION in rendered_system
+    assert "Security and trust boundary:" in rendered_system
+    assert UNTRUSTED_PAYLOAD_INSTRUCTION not in rendered_system
     assert "The input may be in de" in rendered_system
     assert "finding_term" in rendered_system
     assert "No double encoding" in rendered_system

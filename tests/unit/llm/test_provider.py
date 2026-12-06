@@ -1715,7 +1715,13 @@ def test_anthropic_structured_prompt_uses_output_config_json_schema(
     create_kwargs = fake_messages.create_calls[0]
     assert result.phenotypes[0].phrase == "recurrent seizures"
     assert create_kwargs["model"] == "claude-sonnet-4-6"
-    assert create_kwargs["system"] == "system"
+    assert create_kwargs["system"] == [
+        {
+            "type": "text",
+            "text": "system",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
     assert create_kwargs["messages"] == [{"role": "user", "content": "user"}]
     assert create_kwargs["output_config"]["format"]["type"] == "json_schema"
     assert (
@@ -1801,7 +1807,13 @@ def test_anthropic_complete_uses_messages_api(monkeypatch) -> None:
 
     create_kwargs = fake_messages.create_calls[0]
     assert result.content == "ok"
-    assert create_kwargs["system"] == "system"
+    assert create_kwargs["system"] == [
+        {
+            "type": "text",
+            "text": "system",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
     assert create_kwargs["messages"] == [{"role": "user", "content": "hello"}]
     assert provider.last_finish_reason == "end_turn"
 

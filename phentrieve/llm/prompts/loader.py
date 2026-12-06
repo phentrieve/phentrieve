@@ -77,6 +77,8 @@ class PromptTemplate:
         return UNTRUSTED_DOCUMENT_INSTRUCTION
 
     def _with_safety_instruction(self, prompt: str) -> str:
+        if "security and trust boundary" in prompt.lower():
+            return prompt
         instruction = self._safety_instruction()
         if not instruction or instruction.lower() in prompt.lower():
             return prompt

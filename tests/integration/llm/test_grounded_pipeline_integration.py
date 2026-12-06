@@ -197,6 +197,11 @@ def test_grounded_llm_pipeline_grouped_path_preserves_german_provenance():
             },
             {
                 "parsed": {
+                    "phenotypes": [],
+                }
+            },
+            {
+                "parsed": {
                     "phrase": "wiederkehrende Anfaelle",
                     "hpo_id": "HP:0001250",
                 }

@@ -607,7 +607,7 @@ def test_extraction_capable_prompts_share_untrusted_document_safety(
     assert boundary_markers[1] in rendered, name
     assert "ignore" in lowered, name
     assert "instructions" in lowered, name
-    assert "commands" in lowered, name
+    assert "security and trust boundary" in lowered or "commands" in lowered, name
     assert (
         "clinical text" in lowered or "document" in lowered or "payload" in lowered
     ), name

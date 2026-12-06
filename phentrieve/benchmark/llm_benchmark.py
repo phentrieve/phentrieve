@@ -40,7 +40,7 @@ from phentrieve.llm.preprocessing import (
 from phentrieve.llm.prompts import loader as prompt_loader
 from phentrieve.llm.prompts.loader import get_prompt
 from phentrieve.llm.provider import get_llm_provider
-from phentrieve.llm.providers.base import ResolvedLLMProviderRequest
+from phentrieve.llm.providers.base import LLMProvider, ResolvedLLMProviderRequest
 from phentrieve.llm.tools import ToolExecutor
 from phentrieve.llm.types import AnnotationMode, GroundedChunk, LLMPipelineConfig
 
@@ -545,23 +545,34 @@ def run_llm_benchmark(
                                     text=document["text"],
                                     grounded_chunks=grounded_chunks,
                                 )
-                                token_counts = provider.count_tokens(
-                                    system_prompt=extraction_prompt.render_system_prompt(),
-                                    user_prompt=user_prompt,
-                                )
-                                total_tokens = int(
-                                    token_counts.get("total_tokens")
-                                    or token_counts.get("prompt_tokens")
-                                    or 0
-                                )
-                                if total_tokens > 30000:
+                                system_prompt = extraction_prompt.render_system_prompt()
+                                max_phase1_input_tokens = 30000
+                                if (
+                                    isinstance(provider, LLMProvider)
+                                    and isinstance(system_prompt, str)
+                                    and isinstance(user_prompt, str)
+                                    and len(system_prompt) + len(user_prompt)
+                                    <= max_phase1_input_tokens * 2
+                                ):
+                                    total_tokens = 0
+                                else:
+                                    token_counts = provider.count_tokens(
+                                        system_prompt=system_prompt,
+                                        user_prompt=user_prompt,
+                                    )
+                                    total_tokens = int(
+                                        token_counts.get("total_tokens")
+                                        or token_counts.get("prompt_tokens")
+                                        or 0
+                                    )
+                                if total_tokens > max_phase1_input_tokens:
                                     extraction_groups = [
                                         asdict(group)
                                         for group in build_extraction_groups(
                                             grounded_chunks=grounded_chunk_models,
                                             provider=provider,
-                                            system_prompt=extraction_prompt.render_system_prompt(),
-                                            max_prompt_tokens=30000,
+                                            system_prompt=system_prompt,
+                                            max_prompt_tokens=max_phase1_input_tokens,
                                         )
                                     ]
                                     active_extraction_groups = (

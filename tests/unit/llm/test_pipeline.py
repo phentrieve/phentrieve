@@ -22,7 +22,6 @@ from phentrieve.llm.types import (
     LLMExtractedPhenotypes,
     LLMExtractionResult,
     LLMGroundedExtractedPhenotype,
-    LLMMappingSelection,
     LLMPhenotype,
     LLMPhenotypeEvidence,
     LLMPipelineConfig,
@@ -2463,7 +2462,6 @@ def test_batch_mapping_prompt_compacts_items_into_payload_list() -> None:
             {
                 "item_id": "item_2",
                 "primary_chunk_text": "Sleep disturbances were reported.",
-                "neighbor_chunk_texts": [],
                 "phrase": "sleep disturbances",
                 "category": "abnormal",
                 "candidates": [
@@ -2529,7 +2527,6 @@ def test_mapping_prompt_keeps_shared_english_template_for_german_language() -> N
     assert "de" in structured_call["system_prompt"]
     assert extract_mapping_payload_from_prompt(structured_call["user_prompt"]) == {
         "primary_chunk_text": "deutliche skoliose der wirbelsaeule",
-        "neighbor_chunk_texts": [],
         "phrase": "deutliche skoliose",
         "category": "abnormal",
         "candidates": [
@@ -4031,9 +4028,10 @@ def test_two_phase_pipeline_falls_back_to_local_match_after_invalid_mapping_sele
     ]
 
 
-def test_two_phase_pipeline_uses_single_mapping_prompt_for_final_one_item_slice() -> (
-    None
-):
+def test_two_phase_pipeline_keeps_batch_mapping_prompt_for_final_one_item_slice(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(pipeline_module, "DEFAULT_PHASE1_GROUP_MAX_WORKERS", 1)
     provider = FakeProvider(
         responses=[
             {
@@ -4057,8 +4055,9 @@ def test_two_phase_pipeline_uses_single_mapping_prompt_for_final_one_item_slice(
             },
             {
                 "parsed": {
-                    "phrase": "balance issues",
-                    "hpo_id": "HP:0001251",
+                    "mappings": [
+                        {"item_id": "item_1", "hpo_id": "HP:0001251"},
+                    ]
                 }
             },
         ]
@@ -4159,23 +4158,28 @@ def test_two_phase_pipeline_uses_single_mapping_prompt_for_final_one_item_slice(
         ]
     }
 
-    assert final_mapping_call["response_model"] is LLMMappingSelection
-    assert final_mapping_call["system_prompt"] == get_mapping_prompt(
+    assert final_mapping_call["response_model"] is LLMBatchMappingSelections
+    assert final_mapping_call["system_prompt"] == get_batch_mapping_prompt(
         "en"
     ).render_system_prompt(language="en")
     assert extract_mapping_payload_from_prompt(final_mapping_call["user_prompt"]) == {
-        "primary_chunk_text": "Balance issues were also noted.",
-        "neighbor_chunk_texts": ["Sleep disturbances were reported."],
-        "phrase": "balance issues",
-        "category": "abnormal",
-        "retrieval_query": "balance issues",
-        "candidates": [
+        "items": [
             {
-                "id": "HP:0001251",
-                "term": "Ataxia",
-                "retrieval_score": 0.95,
+                "item_id": "item_1",
+                "primary_chunk_text": "Balance issues were also noted.",
+                "neighbor_chunk_texts": ["Sleep disturbances were reported."],
+                "phrase": "balance issues",
+                "category": "abnormal",
+                "retrieval_query": "balance issues",
+                "candidates": [
+                    {
+                        "id": "HP:0001251",
+                        "term": "Ataxia",
+                        "retrieval_score": 0.95,
+                    }
+                ],
             }
-        ],
+        ]
     }
     assert result.meta.phase_request_counts["phase2b_llm_requests"] == 2
     assert [term.term_id for term in result.terms] == [
