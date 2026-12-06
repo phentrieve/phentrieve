@@ -129,6 +129,51 @@ def _get_cached_assertion_detector(
     return detector_cls(language=language, preference=preference)
 
 
+def detect_query_assertion_multilingual(
+    text: str,
+    language: str | None = None,
+    preference: str = DEFAULT_ASSERTION_PREFERENCE,
+) -> tuple[AssertionStatus, dict[str, Any] | None]:
+    """Detect query assertion in ``language`` or across bundled rule languages.
+
+    When ``language`` is None, empty, or ``"auto"``, short queries defeat
+    statistical language detection, so every language in ``_ASSERTION_LANGUAGES``
+    is tried and the first non-affirmed hit wins (ignoring foreign matches whose
+    cues are English words already ruled on by the English pass).
+    """
+    normalized = language.strip().lower() if isinstance(language, str) else ""
+    explicit_language = None if (not normalized or normalized == "auto") else normalized
+    assertion_languages = (
+        (explicit_language,) if explicit_language else _ASSERTION_LANGUAGES
+    )
+    detected_status = AssertionStatus.AFFIRMED
+    detected_details: dict[str, Any] | None = None
+    for assertion_language in assertion_languages:
+        logger.info(
+            "Using language '%s' for assertion detection",
+            _sanitize(assertion_language),
+        )
+        assertion_detector = _get_cached_assertion_detector(
+            CombinedAssertionDetector,
+            assertion_language,
+            preference,
+        )
+        status, status_details = assertion_detector.detect(text)
+        if status == AssertionStatus.AFFIRMED:
+            continue
+        # English already ruled on its own words: French "non" must not
+        # re-read the English "non ambulatory" as a negation.
+        if (
+            not explicit_language
+            and assertion_language != "en"
+            and _cues_are_english_words(status_details)
+        ):
+            continue
+        detected_status, detected_details = status, status_details
+        break
+    return detected_status, detected_details
+
+
 def execute_hpo_retrieval_for_api(
     text: str,
     language: str | None,
@@ -194,35 +239,14 @@ def execute_hpo_retrieval_for_api(
         # language. With neither (auto), short queries defeat language detection,
         # so try every language with cue rules and keep the first non-affirmed hit.
         explicit_language = query_assertion_language or language
-        assertion_languages = (
-            (explicit_language,) if explicit_language else _ASSERTION_LANGUAGES
-        )
         try:
-            original_query_assertion_status = AssertionStatus.AFFIRMED
-            for assertion_language in assertion_languages:
-                logger.info(
-                    "Using language '%s' for assertion detection",
-                    _sanitize(assertion_language),
+            original_query_assertion_status, details = (
+                detect_query_assertion_multilingual(
+                    text=text,
+                    language=explicit_language,
+                    preference=query_assertion_preference,
                 )
-                assertion_detector = _get_cached_assertion_detector(
-                    CombinedAssertionDetector,
-                    assertion_language,
-                    query_assertion_preference,
-                )
-                status, status_details = assertion_detector.detect(text)
-                if status == AssertionStatus.AFFIRMED:
-                    continue
-                # English already ruled on its own words: French "non" must not
-                # re-read the English "non ambulatory" as a negation.
-                if (
-                    not explicit_language
-                    and assertion_language != "en"
-                    and _cues_are_english_words(status_details)
-                ):
-                    continue
-                original_query_assertion_status, details = status, status_details
-                break
-
+            )
             logger.info(
                 "Query assertion status detected: %s",
                 _sanitize(original_query_assertion_status),

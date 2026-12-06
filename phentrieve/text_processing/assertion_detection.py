@@ -654,13 +654,22 @@ class KeywordAssertionDetector(AssertionDetector):
                         _sanitize(rule.literal),
                     )
 
-        # Third pass: Process NEGATED_EXISTENCE and other categories
-        for rule in rules:
+        # Third pass: Process NEGATED_EXISTENCE and other categories.
+        # Match longer cues first and skip overlapping negation cue spans so
+        # overlapping rules (e.g. "were ruled out" vs "ruled out", or "n'a pas"
+        # vs "pas de") do not emit duplicate negated scope texts (#126).
+        matched_negation_spans: list[tuple[int, int]] = []
+        active_rules = sorted(
+            (
+                rule
+                for rule in rules
+                if rule.direction not in (Direction.PSEUDO, Direction.TERMINATE)
+            ),
+            key=lambda rule: len(rule.literal),
+            reverse=True,
+        )
+        for rule in active_rules:
             cue_lower = rule.literal.lower()
-
-            # Skip PSEUDO and TERMINATE rules in this pass
-            if rule.direction in (Direction.PSEUDO, Direction.TERMINATE):
-                continue
 
             for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
                 overlaps_pseudo = False
@@ -681,6 +690,18 @@ class KeywordAssertionDetector(AssertionDetector):
                 if overlaps_pseudo:
                     continue
 
+                if rule.category == TriggerCategory.NEGATED_EXISTENCE and any(
+                    cue_index < neg_end and cue_end > neg_start
+                    for neg_start, neg_end in matched_negation_spans
+                ):
+                    logger.debug(
+                        "Skipping '%s' at %s-%s - overlaps with matched negation cue",
+                        _sanitize(rule.literal),
+                        cue_index,
+                        cue_end,
+                    )
+                    continue
+
                 # Found a match - extract scope based on direction with TERMINATE boundaries
                 scope_text = self._extract_scope(
                     text_lower,
@@ -693,6 +714,7 @@ class KeywordAssertionDetector(AssertionDetector):
                 if scope_text:
                     # Categorize by TriggerCategory
                     if rule.category == TriggerCategory.NEGATED_EXISTENCE:
+                        matched_negation_spans.append((cue_index, cue_end))
                         negated_scopes.append(f"{rule.literal}: {scope_text}")
                         negated_scope_texts.append(scope_text)
                         is_negated = True

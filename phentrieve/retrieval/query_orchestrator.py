@@ -28,10 +28,29 @@ from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
 
 # Note: CombinedAssertionDetector is imported lazily when needed
 # to avoid requiring spacy (optional dependency) for basic query operations
-from phentrieve.utils import (
-    detect_language,
-    generate_collection_name,
-)
+from phentrieve.utils import generate_collection_name
+
+
+class _AutoLanguageQueryAssertionDetector:
+    """Query assertion detector that checks all bundled rule languages (#126)."""
+
+    language = "auto"
+    enable_keyword = True
+    enable_dependency = True
+
+    def __init__(self, preference: str) -> None:
+        self.preference = preference
+
+    def detect(self, text: str) -> tuple[Any, dict[str, Any] | None]:
+        from phentrieve.retrieval.api_helpers import (
+            detect_query_assertion_multilingual,
+        )
+
+        return detect_query_assertion_multilingual(
+            text=text,
+            language=None,
+            preference=self.preference,
+        )
 
 
 # Module-level state container for interactive mode
@@ -591,34 +610,32 @@ def orchestrate_query(
         output_func(f"Similarity threshold: {similarity_threshold}")
 
         # Initialize assertion detector for the query if requested
-        query_assertion_detector_to_use = None
+        query_assertion_detector_to_use: Any = None
 
         if detect_query_assertion:
-            # Lazy import to avoid requiring spacy for basic queries
-            from phentrieve.text_processing.assertion_detection import (
-                CombinedAssertionDetector,
+            normalized_lang = (
+                query_assertion_language.strip().lower()
+                if isinstance(query_assertion_language, str)
+                else ""
             )
-
-            actual_query_assertion_lang = query_assertion_language
-            if not actual_query_assertion_lang and query_text:
-                actual_query_assertion_lang = detect_language(
-                    query_text, default_lang="en"
+            if not normalized_lang or normalized_lang == "auto":
+                actual_query_assertion_lang = "auto"
+                query_assertion_detector_to_use = _AutoLanguageQueryAssertionDetector(
+                    preference=str(query_assertion_preference),
                 )
-            elif not actual_query_assertion_lang:
-                actual_query_assertion_lang = "en"  # Fallback for interactive_setup
+            else:
+                # Lazy import to avoid requiring spacy for basic queries
+                from phentrieve.text_processing.assertion_detection import (
+                    CombinedAssertionDetector,
+                )
 
-            assertion_config_for_query = {
-                "enable_keyword": True,  # Keep these simple for query, or make configurable later
-                "enable_dependency": True,
-                "preference": query_assertion_preference,
-            }
-            query_assertion_detector_to_use = CombinedAssertionDetector(
-                language=actual_query_assertion_lang,
-                # Pass only the expected kwargs to CombinedAssertionDetector
-                enable_keyword=bool(assertion_config_for_query["enable_keyword"]),
-                enable_dependency=bool(assertion_config_for_query["enable_dependency"]),
-                preference=str(assertion_config_for_query["preference"]),
-            )
+                actual_query_assertion_lang = normalized_lang
+                query_assertion_detector_to_use = CombinedAssertionDetector(
+                    language=actual_query_assertion_lang,
+                    enable_keyword=True,
+                    enable_dependency=True,
+                    preference=str(query_assertion_preference),
+                )
             if not interactive_setup:  # Avoid logging during mere setup
                 output_func(
                     f"Query assertion detection enabled (lang: {actual_query_assertion_lang}, pref: {query_assertion_preference})"

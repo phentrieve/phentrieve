@@ -20,6 +20,9 @@ from phentrieve.text_processing.orchestration_result import OrchestrationResult
 logger = logging.getLogger(__name__)
 
 _RESULT_KEYS = ("ids", "documents", "metadatas", "distances", "similarities")
+# Small over-fetch buffer so skipping non-phenotype hits (e.g. clinical
+# modifiers like HP:0033349) does not shrink num_results_per_chunk=1 to 0 (#468).
+_NON_PHENOTYPE_OVERFETCH = 3
 
 
 def _add_negated_scope_candidates(
@@ -143,10 +146,11 @@ def orchestrate_hpo_extraction(
             len(all_query_results),
         )
     else:
+        fetch_n_results = num_results_per_chunk + _NON_PHENOTYPE_OVERFETCH
         all_query_results = query_chunk_candidates(
             retriever=retriever,
             text_chunks=text_chunks,
-            n_results=num_results_per_chunk,
+            n_results=fetch_n_results,
             include_similarities=True,
         )
         all_query_results = _add_negated_scope_candidates(
@@ -154,7 +158,7 @@ def orchestrate_hpo_extraction(
             all_query_results,
             assertion_statuses,
             chunk_negated_scope_texts,
-            num_results_per_chunk,
+            fetch_n_results,
         )
 
     chunk_results = process_chunk_matches(

@@ -356,7 +356,9 @@ class TestRetrieverInteraction:
         retriever.query_batch.assert_called_once()
         kwargs = retriever.query_batch.call_args.kwargs
         assert kwargs["texts"] == ["a", "b"]
-        assert kwargs["n_results"] == 7
+        assert (
+            kwargs["n_results"] == 10
+        )  # num_results_per_chunk (7) + 3 over-fetch (#468)
         assert kwargs["include_similarities"] is True
 
     def test_multi_vector_retriever_uses_query_batch_multi_vector(self):
@@ -378,7 +380,7 @@ class TestRetrieverInteraction:
 
         retriever.query_batch_multi_vector.assert_called_once_with(
             texts=["Patient had seizures."],
-            n_results=3,
+            n_results=6,  # num_results_per_chunk (3) + 3 over-fetch (#468)
         )
         retriever.query_batch.assert_not_called()
         assert [term["id"] for term in result.aggregated_results] == ["HP:0001250"]
@@ -397,7 +399,7 @@ class TestRetrieverInteraction:
 
         retriever.query_batch.assert_called_once_with(
             texts=["Patient had seizures."],
-            n_results=4,
+            n_results=7,  # num_results_per_chunk (4) + 3 over-fetch (#468)
             include_similarities=True,
         )
         retriever.query_batch_multi_vector.assert_not_called()
