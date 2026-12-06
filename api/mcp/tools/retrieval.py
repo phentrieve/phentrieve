@@ -73,15 +73,10 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         annotations=READ_ONLY_OPEN_WORLD,
         output_schema=SEARCH_SCHEMA,
         description=(
-            "Map a short research phenotype phrase to ranked HPO candidates by "
-            "dense retrieval. Use for single phrases, not documents. Each hit "
-            "carries a confidence_band (high>=0.7, moderate>=0.4, else low) and "
-            "the response sets no_high_confidence_match=true when the top hit is "
-            "below 0.7, so a nearest-neighbour match for out-of-domain text is not "
-            "mistaken for a real one. Research use only; not for diagnosis, "
-            "treatment, triage, patient management, or clinical decision support. "
-            "Signature: search_hpo_terms(text, language=, num_results=, "
-            "similarity_threshold=, include_details=, response_mode=)."
+            "Map a short phenotype phrase to ranked HPO candidates by dense "
+            "retrieval (single phrases, not documents). Hits include "
+            "confidence_band and no_high_confidence_match (<0.7). Research "
+            "use only; not for clinical use."
         ),
     )
     async def search_hpo_terms(
@@ -132,12 +127,10 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         annotations=READ_ONLY_OPEN_WORLD,
         output_schema=EXTRACT_SCHEMA,
         description=(
-            "Returns HPO terms extracted from multi-sentence text by deterministic "
-            "retrieval (chunking + assertion detection + aggregation), no LLM calls. For full abstracts or syndrome/eponym-heavy text prefer "
-            "extract_hpo_terms_llm. Research use only; not for clinical "
-            "use. Signature: extract_hpo_terms(text, language=, "
-            "include_details=, include_chunk_positions=, num_results_per_chunk=, "
-            "chunk_retrieval_threshold=, research_use_acknowledged=, response_mode=)."
+            "Extract HPO terms from multi-sentence text via deterministic "
+            "local retrieval (chunking, assertion detection, aggregation; no "
+            "LLM calls). Prefer extract_hpo_terms_llm for full abstracts or "
+            "syndrome-heavy text. Research use only; not for clinical use."
         ),
     )
     async def extract_hpo_terms(
@@ -222,17 +215,11 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         annotations=READ_ONLY_OPEN_WORLD,
         output_schema=EXTRACT_SCHEMA,
         description=(
-            "Returns HPO terms extracted by LLM-assisted two-phase extraction, for "
-            "full abstracts, publication-style annotation, syndrome/eponym-heavy "
-            "text, and review workflows. "
-            "Uses only the server-configured LLM target; clients cannot override "
-            "provider/model/base URL. Subject to a daily quota in hosted mode; set "
-            "allow_standard_fallback=true to fall back to deterministic extraction. "
-            "Research use only; not for clinical use. Signature: "
-            "extract_hpo_terms_llm(text, language=, llm_internal_mode=, "
-            "allow_standard_fallback=, include_details=, include_chunk_positions=, "
-            "num_results_per_chunk=, chunk_retrieval_threshold=, "
-            "research_use_acknowledged=, response_mode=)."
+            "Extract HPO terms using server-configured external LLM "
+            "two-phase extraction; best for full abstracts and "
+            "syndrome/eponym-heavy text. Subject to daily quota (use "
+            "allow_standard_fallback=true for deterministic fallback). Sends "
+            "text to external LLM; research use only."
         ),
     )
     async def extract_hpo_terms_llm(

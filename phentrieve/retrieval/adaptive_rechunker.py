@@ -385,6 +385,10 @@ def _aggregate(
     )
 
     text_chunks = [c.get("text", "") for c in chunks]
+    chunk_negated_scope_texts: list[list[str]] = [
+        list((c.get("assertion_details") or {}).get("negated_scope_texts") or [])
+        for c in chunks
+    ]
     return orchestrate_hpo_extraction(
         text_chunks=text_chunks,
         retriever=retriever,
@@ -395,6 +399,7 @@ def _aggregate(
         assertion_statuses=assertion_statuses,
         include_details=include_details,
         precomputed_query_results=raw,  # KEY: skips query_batch.
+        chunk_negated_scope_texts=chunk_negated_scope_texts,
     )
 
 

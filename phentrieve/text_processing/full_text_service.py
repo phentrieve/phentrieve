@@ -39,10 +39,11 @@ from phentrieve.llm.prompts.loader import (
     get_modifier_extraction_prompt,
     get_prompt,
 )
-from phentrieve.llm.provider import get_llm_provider
+from phentrieve.llm.provider import LLMProvider, get_llm_provider
 from phentrieve.llm.tools import ToolExecutor
 from phentrieve.llm.types import AnnotationMode, LLMPipelineConfig
 from phentrieve.text_processing.cleaners import RejoinedText, rejoin_line_break_hyphens
+from phentrieve.utils import resolve_language
 
 StableBackendResponse = dict[str, Any]
 BackendCallable = Callable[..., StableBackendResponse | Mapping[str, Any] | None]
@@ -142,26 +143,36 @@ def preprocess_grounded_document(
             phase1_user_prompt_chars = (
                 len(user_prompt) if isinstance(user_prompt, str) else 0
             )
-            token_counts = provider.count_tokens(
-                system_prompt=extraction_prompt.render_system_prompt(),
-                user_prompt=user_prompt,
-            )
-            if isinstance(token_counts, Mapping):
-                phase1_token_counts = {
-                    str(key): int(value or 0) for key, value in token_counts.items()
-                }
-            total_tokens = int(
-                (phase1_token_counts or {}).get("total_tokens")
-                or (phase1_token_counts or {}).get("prompt_tokens")
-                or 0
-            )
+            system_prompt = extraction_prompt.render_system_prompt()
+            if (
+                isinstance(provider, LLMProvider)
+                and isinstance(system_prompt, str)
+                and isinstance(user_prompt, str)
+                and len(system_prompt) + len(user_prompt)
+                <= MAX_GROUNDED_PHASE1_INPUT_TOKENS * 2
+            ):
+                total_tokens = 0
+            else:
+                token_counts = provider.count_tokens(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                )
+                if isinstance(token_counts, Mapping):
+                    phase1_token_counts = {
+                        str(key): int(value or 0) for key, value in token_counts.items()
+                    }
+                total_tokens = int(
+                    (phase1_token_counts or {}).get("total_tokens")
+                    or (phase1_token_counts or {}).get("prompt_tokens")
+                    or 0
+                )
             if total_tokens > MAX_GROUNDED_PHASE1_INPUT_TOKENS:
                 extraction_groups = [
                     asdict(group)
                     for group in build_extraction_groups(
                         grounded_chunks=grounded_chunks,
                         provider=provider,
-                        system_prompt=extraction_prompt.render_system_prompt(),
+                        system_prompt=system_prompt,
                         max_prompt_tokens=MAX_GROUNDED_PHASE1_INPUT_TOKENS,
                     )
                 ]
@@ -975,7 +986,9 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         )
     extract_modifiers = bool(kwargs.get("extract_modifiers", False))
     ontology_profile = kwargs.get("ontology_profile")
-    resolved_language = kwargs.get("language") or DEFAULT_LANGUAGE
+    resolved_language = resolve_language(
+        kwargs.get("language"), text, default_lang=DEFAULT_LANGUAGE
+    )
     extraction_prompt = (
         get_modifier_extraction_prompt(resolved_language)
         if extract_modifiers
@@ -1095,7 +1108,7 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
             model=resolved_model_name,
             base_url=resolved_base_url,
             mode=llm_mode,
-            language=kwargs.get("language"),
+            language=resolved_language,
             extract_modifiers=extract_modifiers,
             ontology_profile=ontology_profile,
         ),
@@ -1292,7 +1305,7 @@ def _stop_when_cancelled(
     def guarded(*args: Any, **kwargs: Any) -> Any:
         if cancel_event.is_set():
             raise LLMRequestCancelledError("LLM request cancelled by caller")
-        # ponytail: unlocked += from parallel phase-1 threads may undercount; only > 0 matters
+        # shortcut: unlocked += from parallel phase-1 threads may undercount; only > 0 matters, add threading.Lock if exact LLM call count is ever logged or billed concurrently
         cancel_event.llm_calls_started += 1
         return call(*args, **kwargs)
 

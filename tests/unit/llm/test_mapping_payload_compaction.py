@@ -234,7 +234,9 @@ class _RecordingProvider:
     def __init__(self) -> None:
         self.user_prompts: list[str] = []
 
-    def run_structured_prompt(self, *, system_prompt, user_prompt, response_model):
+    def run_structured_prompt(
+        self, *, system_prompt, user_prompt, response_model, max_output_tokens=None
+    ):
         self.user_prompts.append(user_prompt)
         return None
 

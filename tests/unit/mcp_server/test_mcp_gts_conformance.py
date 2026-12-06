@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import tomllib
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
+from api.mcp.envelope import MAX_RESPONSE_BYTES, run_mcp_tool
 from api.mcp.facade import create_phentrieve_mcp
 from api.mcp.server import build_mcp_asgi, mount_phentrieve_mcp_facade
 from api.version import get_api_version
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 pytestmark = pytest.mark.unit
 
@@ -107,3 +113,57 @@ def test_mounted_facade_serves_mcp_without_redirect():
         resp = c.post("/mcp", json=_INIT, headers=_HEADERS, follow_redirects=False)
     assert resp.status_code == 200
     assert resp.json()["result"]["serverInfo"]["name"] == "phentrieve"
+
+
+def test_every_tool_description_fits_genefoundry_budget():
+    """GeneFoundry community admission requires len(description) <= 300."""
+    for tool in _tools():
+        assert tool.description, tool.name
+        assert len(tool.description) <= 300, (
+            f"{tool.name} description is {len(tool.description)} chars (> 300)"
+        )
+
+
+def test_server_json_registry_manifest():
+    """Root server.json stays synced with api/pyproject.toml and registered tools."""
+    manifest = json.loads((_REPO_ROOT / "server.json").read_text(encoding="utf-8"))
+    api_pyproject = tomllib.loads(
+        (_REPO_ROOT / "api" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    assert manifest["version"] == api_pyproject["project"]["version"]
+    assert manifest["remotes"][0]["url"] == "https://phentrieve.org/mcp"
+
+    gf = manifest["_meta"]["io.modelcontextprotocol.registry/publisher-provided"][
+        "genefoundry"
+    ]
+    registered_names = {t.name for t in _tools()}
+    free_text_tools = gf["data_egress"]["tools_sending_free_text"]
+    assert free_text_tools
+    assert set(free_text_tools) <= registered_names
+
+
+def test_well_known_genefoundry_metadata():
+    """frontend/public/.well-known/genefoundry.json declares namespace and consent."""
+    path = _REPO_ROOT / "frontend" / "public" / ".well-known" / "genefoundry.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["namespace"] == "phentrieve"
+    assert isinstance(data["github_login"], str) and data["github_login"].strip()
+    assert data["probe_consent"] is True
+
+
+def test_response_size_guard_rejects_oversized_payload():
+    """Responses exceeding the 256 KiB ceiling fail with a structured error envelope."""
+
+    async def oversized_call():
+        return {"result": {"blob": "x" * (MAX_RESPONSE_BYTES + 1024)}}
+
+    res = asyncio.run(
+        run_mcp_tool("export_phenopacket", oversized_call, response_mode="full")
+    )
+    assert res.is_error is True
+    envelope = res.structured_content
+    assert envelope["success"] is False
+    assert envelope["error_code"] == "invalid_input"
+    assert envelope["recovery_action"] == "reformulate_input"
+    assert envelope["_meta"]["tool"] == "export_phenopacket"
+    assert len(json.dumps(envelope).encode("utf-8")) <= MAX_RESPONSE_BYTES

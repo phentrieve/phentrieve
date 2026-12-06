@@ -2,7 +2,7 @@
 
 - Date: 2026-11-23
 - Author: Jan-Paul Lerch
-- Status: Draft
+- Status: Implemented (flagged; v1 shipped in PR #557 / `v0.34.0`, v2 index and `phentrieve disease rank` CLI shipped in PR #598 / `v0.37.0`; public enablement still gated)
 - Related: #451 (evaluation), #452 (PoC), #508 (confirmation run review),
   branch `eval/scoring-variants-451` (`POSTHOC.md` sections 9 and 10)
 

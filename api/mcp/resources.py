@@ -88,7 +88,7 @@ def get_llm_capability_defaults() -> dict[str, Any]:
         "recommended_backend_for_full_text": "llm",
         **get_public_llm_capabilities(),
         "llm_guidance": (
-            "Prefer phentrieve.extract_hpo_terms_llm for full abstracts, "
+            "Prefer extract_hpo_terms_llm for full abstracts, "
             "publication-style annotation, syndrome/eponym-heavy text, and review "
             "work where retrieval-only noise should be suppressed. Use standard "
             "extraction for quick deterministic screening."

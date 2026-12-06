@@ -192,7 +192,13 @@ class AnthropicStructuredOutputProvider(LLMProvider):
                     "messages": [{"role": "user", "content": user_prompt}],
                 }
                 if system_prompt:
-                    create_kwargs["system"] = system_prompt
+                    create_kwargs["system"] = [
+                        {
+                            "type": "text",
+                            "text": system_prompt,
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ]
                 if self._supports_sampling_parameters():
                     create_kwargs["temperature"] = self.temperature
                 if output_schema is not None:
@@ -243,13 +249,23 @@ class AnthropicStructuredOutputProvider(LLMProvider):
         usage = getattr(response, "usage", None)
         if usage is None:
             return {}
-        prompt_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+        cache_read_tokens = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+        cache_creation_tokens = int(
+            getattr(usage, "cache_creation_input_tokens", 0) or 0
+        )
+        prompt_tokens = input_tokens + cache_read_tokens + cache_creation_tokens
         completion_tokens = int(getattr(usage, "output_tokens", 0) or 0)
-        return {
+        extracted = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
         }
+        if cache_read_tokens:
+            extracted["cached_content_tokens"] = cache_read_tokens
+        if cache_creation_tokens:
+            extracted["cache_creation_input_tokens"] = cache_creation_tokens
+        return extracted
 
     @staticmethod
     def _extract_finish_reason(response: Any) -> str | None:

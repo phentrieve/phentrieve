@@ -558,13 +558,15 @@ def interactive_text_mode(
 
             # Extract HPO terms from the processed chunks
             try:
-                # Extract text and assertion statuses from processed chunks
+                # Extract text, assertion statuses, and negated scopes from processed chunks
                 text_chunks: list[str] = []
                 assertion_statuses: list[str | None] = []
+                chunk_negated_scope_texts: list[list[str]] = []
                 for chunk in processed_chunks:
                     if isinstance(chunk, str):
                         text_chunks.append(chunk)
                         assertion_statuses.append(None)
+                        chunk_negated_scope_texts.append([])
                     else:
                         text_chunks.append(chunk.get("text", str(chunk)))
                         status = chunk.get("status")
@@ -572,6 +574,14 @@ def interactive_text_mode(
                             status = status.value
                         assertion_statuses.append(
                             str(status) if status is not None else None
+                        )
+                        chunk_negated_scope_texts.append(
+                            list(
+                                (chunk.get("assertion_details") or {}).get(
+                                    "negated_scope_texts"
+                                )
+                                or []
+                            )
                         )
 
                 aggregated_results, chunk_results = orchestrate_hpo_extraction(
@@ -583,6 +593,7 @@ def interactive_text_mode(
                     top_term_per_chunk=top_term_per_chunk,
                     min_confidence_for_aggregated=aggregated_term_confidence,
                     assertion_statuses=assertion_statuses,
+                    chunk_negated_scope_texts=chunk_negated_scope_texts,
                 )
             except Exception as e:
                 console.print(f"[red]Error extracting HPO terms: {e}[/red]")

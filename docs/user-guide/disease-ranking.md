@@ -25,6 +25,11 @@ at its shipped setting. In short:
   an excluded term, or one of its descendants, gets a conflict note.
 - **Uncertain terms** are not scored unless you switch on "Include uncertain terms". They
   then count like present terms.
+- **Empirical `p_value` (index v2):** a display-only Phipson-Smyth empirical p-value
+  computed from a precomputed, query-size-stratified null score table (2,000 random
+  antichain draws per profile size `k = 1..20`, separate disease and gene tables). It
+  contextualizes raw scores across profile sizes, **never changes rank order**, and is not
+  a calibrated diagnostic probability.
 
 ### ORPHA merge
 
@@ -88,6 +93,37 @@ The frontend shows the action only when `GET /api/v1/info` reports
 
 While the panel is open, the ranking updates automatically when the collection changes.
 Profiles and results are not stored.
+
+## CLI
+
+You can also run ranking offline against a local disease index with `phentrieve disease rank`:
+
+```bash
+# Rank diseases for a GA4GH Phenopacket v2 or HPO profile JSON
+phentrieve disease rank case.json --level disease --top-k 20
+
+# Batch-rank a directory of Phenopackets or JSONL file to TSV without explanations
+phentrieve disease rank cases_dir/ --level gene --top-k all --no-explanations \
+  --output-format tsv --output ranked_genes.tsv
+
+# Read a JSON profile or JSONL stream from stdin
+cat profile.json | phentrieve disease rank - --output-format jsonl
+```
+
+Accepted inputs are GA4GH Phenopacket v2 JSON (`phenotypicFeatures`), HPO profile JSON
+(`terms`, `aggregated_hpo_terms`, `hpo_terms`, `hpo_ids`, or a bare JSON list), `.jsonl`
+batches, directories of `*.json`, or `-` for stdin.
+
+Key options:
+
+- `--level`, `-l`: `disease` (default) or `gene`.
+- `--top-k`, `-k`: number of ranked rows to return (default `20`), or `all` for the full universe.
+- `--include-uncertain`: score uncertain terms as present.
+- `--explanations` / `--no-explanations`: include or omit per-row term-match explanations
+  (use `--no-explanations` for fast `--top-k all` batch runs).
+- `--output-format`, `-f`: `json` (default), `jsonl`, or `tsv` (includes `score` and `p_value`).
+- `--output`, `-o`: write to a file instead of stdout.
+- `--data-dir` / `--index-dir`: override the default disease index location.
 
 ## API
 

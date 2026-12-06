@@ -147,9 +147,9 @@ def test_resolve_with_mapping_prompt_normalizes_phrase_before_llm_call():
     assert resolved_terms
     assert prompt_tokens == 10
     assert completion_tokens == 5
-    assert '"phrase": "frequent falls"' in provider.structured_calls[0]["user_prompt"]
+    assert '"phrase":"frequent falls"' in provider.structured_calls[0]["user_prompt"]
     assert (
-        '"matched_text": "Difficulty walking"'
+        '"matched_text":"Difficulty walking"'
         in provider.structured_calls[0]["user_prompt"]
     )
 

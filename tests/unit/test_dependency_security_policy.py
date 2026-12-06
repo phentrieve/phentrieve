@@ -185,7 +185,7 @@ def test_transitive_security_floors_are_pinned_in_constraints() -> None:
         "oauthlib": Version("4.0.1"),  # CVE-2026-49272 and friends
         "virtualenv": Version("21.14.9"),  # GHSA-c978-59m8-c77v and friends
         "pillow": Version("13.0.0"),  # GHSA-5x8w-8jj5-q52h and friends
-        "filelock": Version("4.2.1"),  # GHSA-v4x8-3wr5-3wq8 and friends
+        "filelock": Version("4.3.0"),  # GHSA-v4x8-3wr5-3wq8, CVE-2026-144333..144405
         "fsspec": Version("2026.6.0"),  # GHSA-27vj-qcqg-25rc
         "opentelemetry-api": Version("1.45.2"),  # GHSA-xcq7-p3pf-p88h, CVE-2026-126360
         "certifi": Version("2026.10.19"),  # PYSEC-2026-4320

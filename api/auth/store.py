@@ -411,7 +411,7 @@ class UserStore:
                     """,
                     (token_hash,),
                 ).fetchone()
-                # ponytail: any revocation (rotation/logout/reset) gets the grace.
+                # shortcut: single revoked_at column gives 30s reuse grace to logout/reset revocations too, add revoked_reason column if security policy requires immediate kill-switch on post-logout replay.
                 if (
                     row is None
                     or (row["revoked_at"] is None and row["expires_at"] <= now)

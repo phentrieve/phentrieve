@@ -1,8 +1,8 @@
 """Build the disease index from HPO release files and MONDO.
 
-Parsing follows the issue #451 proof of concept (``scripts/disease_ranking_451/scorer.py``),
-which reproduces the VarLens phenotype scoring v2 tables (HPO DB builder v6): the
-conformance test checks that an index built without the ORPHA merge scores exactly like it.
+Parsing reproduces the VarLens phenotype scoring v2 tables (HPO DB builder v6;
+issue #451): the conformance test checks that an index built without the ORPHA
+merge scores identically to the frozen VarLens reference output.
 """
 
 from __future__ import annotations
@@ -60,7 +60,8 @@ LICENCE_NOTES = {
     "The HPO docs ask for OMIM's permission to reuse OMIM-derived annotations in other "
     "software products.",
     "orphanet": "Orphanet annotations (Orphadata Science, CC BY 4.0). Modified: merged "
-    "into the annotations of MONDO-equivalent OMIM diseases.",
+    "into the annotations of MONDO-equivalent OMIM diseases. Disclose AI-assisted or "
+    "automated reuse per Orphanet's CC BY 4.0 AI-use statement.",
     "mondo": "MONDO Disease Ontology (CC BY 4.0), used for OMIM-ORPHA equivalence only.",
 }
 

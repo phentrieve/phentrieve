@@ -191,6 +191,12 @@ class HPOExtractor:
 
         text_chunks = [chunk["text"] for chunk in processed_chunks]
         assertion_statuses = [chunk["status"].value for chunk in processed_chunks]
+        chunk_negated_scope_texts: list[list[str]] = [
+            list(
+                (chunk.get("assertion_details") or {}).get("negated_scope_texts") or []
+            )
+            for chunk in processed_chunks
+        ]
 
         # Extract HPO terms - NOW CAPTURE chunk_results!
         orchestration_result = orchestrate_hpo_extraction(
@@ -203,6 +209,7 @@ class HPOExtractor:
             min_confidence_for_aggregated=self.config.min_confidence_for_aggregated,
             assertion_statuses=assertion_statuses,
             include_details=False,
+            chunk_negated_scope_texts=chunk_negated_scope_texts,
         )
         aggregated_results = orchestration_result.aggregated_results
         chunk_results = orchestration_result.chunk_results

@@ -601,7 +601,7 @@ def process_text_for_hpo_command(
     import time
 
     from phentrieve.config import DEFAULT_MODEL
-    from phentrieve.utils import detect_language, setup_logging_cli
+    from phentrieve.utils import resolve_language, setup_logging_cli
 
     logger = logging.getLogger(__name__)
     start_time = time.time()
@@ -641,13 +641,10 @@ def process_text_for_hpo_command(
 
     raw_text = load_text_from_input(text, input_file)
 
-    if not language:
-        try:
-            language = detect_language(raw_text, default_lang=DEFAULT_LANGUAGE)
-            typer.echo(f"Auto-detected language: {language}", err=True)
-        except ImportError:
-            language = DEFAULT_LANGUAGE
-            typer.echo(f"Using default language: {language}", err=True)
+    was_auto_language = not language or language.strip().lower() == "auto"
+    language = resolve_language(language, raw_text, default_lang=DEFAULT_LANGUAGE)
+    if was_auto_language:
+        typer.echo(f"Auto-detected language: {language}", err=True)
 
     chunking_pipeline_config = resolve_chunking_pipeline_config(
         chunking_pipeline_config_file=chunking_pipeline_config_file,
@@ -981,7 +978,7 @@ def chunk_text_command(
         DEFAULT_MODEL,
     )
     from phentrieve.text_processing.pipeline import TextProcessingPipeline
-    from phentrieve.utils import detect_language, setup_logging_cli
+    from phentrieve.utils import resolve_language, setup_logging_cli
 
     setup_logging_cli(debug=debug)
 
@@ -989,14 +986,10 @@ def chunk_text_command(
     raw_text = load_text_from_input(text, input_file)
 
     # Detect or set the language
-    if not language:
-        # Try to auto-detect the language
-        try:
-            language = detect_language(raw_text, default_lang=DEFAULT_LANGUAGE)
-            typer.echo(f"Auto-detected language: {language}", err=True)
-        except ImportError:
-            language = DEFAULT_LANGUAGE
-            typer.echo(f"Using default language: {language}", err=True)
+    was_auto_language = not language or language.strip().lower() == "auto"
+    language = resolve_language(language, raw_text, default_lang=DEFAULT_LANGUAGE)
+    if was_auto_language:
+        typer.echo(f"Auto-detected language: {language}", err=True)
 
     # Get chunking pipeline configuration using helper function
     chunking_pipeline_config = resolve_chunking_pipeline_config(

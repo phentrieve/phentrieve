@@ -51,7 +51,7 @@ from phentrieve.text_processing.full_text_service import (
     run_full_text_service,
 )
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
-from phentrieve.utils import detect_language, normalize_id
+from phentrieve.utils import normalize_id, resolve_language
 
 McpResult = dict[str, Any]
 
@@ -97,7 +97,7 @@ async def search_hpo_terms_service(
     result = await run_in_threadpool(
         execute_hpo_retrieval_for_api,
         text=text,
-        language=language or DEFAULT_LANGUAGE,
+        language=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE),
         retriever=retriever,
         num_results=num_results,
         similarity_threshold=similarity_threshold,
@@ -150,9 +150,9 @@ def extract_hpo_terms_service(
     result: McpResult = service(
         text=text,
         extraction_backend="standard",
-        # language=None means "autodetect" per the tool contract; resolve it here
-        # because the chunking pipeline requires a concrete language string.
-        language=language or detect_language(text, default_lang=DEFAULT_LANGUAGE),
+        # language=None or "auto" means autodetect per the tool contract; resolve
+        # it here because the chunking pipeline requires a concrete language code.
+        language=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE),
         include_details=include_details,
         include_positions=include_chunk_positions,
         num_results_per_chunk=num_results_per_chunk,
@@ -206,7 +206,7 @@ def extract_hpo_terms_llm_service(
     service: Any = run_full_text_service,
 ) -> McpResult:
     target = resolve_public_llm_target()
-    actual_language = language or detect_language(text, default_lang=DEFAULT_LANGUAGE)
+    actual_language = resolve_language(language, text, default_lang=DEFAULT_LANGUAGE)
     active_cancel_event = cancel_event or LLMCancelToken()
     extra_kwargs = (
         _cached_retriever_kwargs() if service is run_full_text_service else {}
@@ -586,7 +586,7 @@ def chunk_text_service(
 
     try:
         pipeline = TextProcessingPipeline(
-            language=language or DEFAULT_LANGUAGE,
+            language=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE),
             chunking_pipeline_config=config,
             assertion_config={"disable": True},
             sbert_model_for_semantic_chunking=sbert_model,

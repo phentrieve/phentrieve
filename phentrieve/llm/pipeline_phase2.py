@@ -80,13 +80,16 @@ def _assertion_cue_pattern(language: str) -> re.Pattern[str] | None:
     # Imported here: phentrieve.text_processing imports this package.
     from phentrieve.text_processing.resource_loader import load_language_resource
 
+    base_lang = (language or "").strip().lower().split("-", 1)[0]
+    if not base_lang:
+        return None
     cues: set[str] = set()
     for filename, config_key in (
         ("negation_prefixes.json", "negation_prefixes_file"),
         ("normality_cues.json", "normality_cues_file"),
     ):
         resource = load_language_resource(filename, config_key)
-        cues.update(cue.strip() for cue in resource.get(language, []) if cue.strip())
+        cues.update(cue.strip() for cue in resource.get(base_lang, []) if cue.strip())
     if not cues:
         return None
     alternatives = "|".join(
@@ -100,7 +103,8 @@ def _assertion_cue_pattern(language: str) -> re.Pattern[str] | None:
 
 def strip_assertion_cue(phrase: str, language: str) -> str:
     """``phrase`` without a leading or trailing negation/normality cue."""
-    pattern = _assertion_cue_pattern((language or "").strip().lower())
+    base_lang = (language or "").strip().lower().split("-", 1)[0]
+    pattern = _assertion_cue_pattern(base_lang)
     if pattern is None:
         return phrase
     return " ".join(pattern.sub(" ", phrase).split())
@@ -257,10 +261,11 @@ def compact_mapping_item(
         "primary_chunk_text": normalize_grounded_text(
             grounded_context.get("primary_chunk_text")
         ),
-        "neighbor_chunk_texts": neighbor_texts,
-        "phrase": str(item["phrase"]).lower().replace("-", " ").strip(),
-        "category": item["category"],
     }
+    if neighbor_texts:
+        compact_item["neighbor_chunk_texts"] = neighbor_texts
+    compact_item["phrase"] = str(item["phrase"]).lower().replace("-", " ").strip()
+    compact_item["category"] = item["category"]
     # Token compaction, lossless in meaning: a candidate without its own
     # ``retrieval_query`` was retrieved with the item-level one, and a candidate
     # without ``matched_text`` matched on its ``term`` (or the retriever gave no
@@ -395,13 +400,15 @@ def run_mapping_batch(
     provider,
     batch: list[dict[str, Any]],
     mapping_prompt,
+    force_batch_template: bool = False,
 ) -> tuple[LLMMappingSelection | LLMBatchMappingSelections, dict[str, int]]:
     response_model: type[LLMMappingSelection] | type[LLMBatchMappingSelections]
-    if len(batch) == 1:
+    if len(batch) == 1 and not force_batch_template:
         batch_mapping_prompt = get_mapping_prompt(mapping_prompt.language)
         candidate_payload = json.dumps(
             compact_mapping_item(batch[0]),
             ensure_ascii=False,
+            separators=(",", ":"),
         )
         response_model = LLMMappingSelection
     else:
@@ -417,8 +424,10 @@ def run_mapping_batch(
                 ]
             },
             ensure_ascii=False,
+            separators=(",", ":"),
         )
         response_model = LLMBatchMappingSelections
+    max_output_tokens = min(4096, max(512, 256 * len(batch)))
     response = provider.run_structured_prompt(
         system_prompt=batch_mapping_prompt.render_system_prompt(
             language=batch_mapping_prompt.language
@@ -428,6 +437,7 @@ def run_mapping_batch(
             language=batch_mapping_prompt.language,
         ),
         response_model=response_model,
+        max_output_tokens=max_output_tokens,
     )
     usage = dict(getattr(provider, "last_usage", {}) or {})
     return response, usage
@@ -438,13 +448,15 @@ def run_modifier_mapping_batch(
     provider,
     batch: list[dict[str, Any]],
     mapping_prompt,
+    force_batch_template: bool = False,
 ) -> tuple[LLMMappingSelection | LLMBatchMappingSelections, dict[str, int]]:
     response_model: type[LLMMappingSelection] | type[LLMBatchMappingSelections]
-    if len(batch) == 1:
+    if len(batch) == 1 and not force_batch_template:
         batch_mapping_prompt = get_modifier_mapping_prompt(mapping_prompt.language)
         candidate_payload = json.dumps(
             compact_modifier_mapping_item(batch[0]),
             ensure_ascii=False,
+            separators=(",", ":"),
         )
         response_model = LLMMappingSelection
     else:
@@ -462,8 +474,10 @@ def run_modifier_mapping_batch(
                 ]
             },
             ensure_ascii=False,
+            separators=(",", ":"),
         )
         response_model = LLMBatchMappingSelections
+    max_output_tokens = min(4096, max(512, 256 * len(batch)))
     response = provider.run_structured_prompt(
         system_prompt=batch_mapping_prompt.render_system_prompt(
             language=batch_mapping_prompt.language
@@ -473,6 +487,7 @@ def run_modifier_mapping_batch(
             language=batch_mapping_prompt.language,
         ),
         response_model=response_model,
+        max_output_tokens=max_output_tokens,
     )
     usage = dict(getattr(provider, "last_usage", {}) or {})
     return response, usage
@@ -609,14 +624,13 @@ def select_candidate_ids(
     mapping_response: LLMMappingSelection | LLMBatchMappingSelections,
     batch: list[dict[str, Any]],
 ) -> dict[str, str | None]:
-    if len(batch) == 1:
-        item = batch[0]
-        if not isinstance(mapping_response, LLMMappingSelection):
-            return {mapping_batch_item_id(0): None}
+    if isinstance(mapping_response, LLMMappingSelection):
+        if len(batch) != 1:
+            return {mapping_batch_item_id(index): None for index, _ in enumerate(batch)}
         return {
             mapping_batch_item_id(0): select_candidate_id(
                 mapping_response=mapping_response,
-                candidates=item["candidates"],
+                candidates=batch[0]["candidates"],
             )
         }
 

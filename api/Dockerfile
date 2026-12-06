@@ -162,7 +162,7 @@ ENV UV_PROJECT_ENVIRONMENT=$VIRTUAL_ENV \
 # --inexact keeps the venv's pip, which the data-bundle stage still uses.
 # The deployment is CPU-only: skip the locked CUDA torch, triton and nvidia-* wheels
 # (~4.6 GB) and install the CPU build of the same locked torch version instead.
-# ponytail: the CPU torch wheel is pinned by exact version over HTTPS, not by hash.
+# shortcut: CPU torch wheel pinned by exact version over HTTPS (not hash) to skip 4.6 GB CUDA wheels, upgrade to uv hash-pinned CPU index if compliance requires full wheel hashes.
 RUN --mount=type=cache,target=/root/.cache/uv \
     set -eu; \
     EXTRAS="--extra api --extra mcp --extra llm"; \

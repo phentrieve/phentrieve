@@ -18,8 +18,9 @@ from pathlib import Path
 import yaml
 
 try:
-    from langdetect import LangDetectException, detect
+    from langdetect import DetectorFactory, LangDetectException, detect
 
+    DetectorFactory.seed = 0
     LANGDETECT_AVAILABLE = True
 except ImportError:
     LANGDETECT_AVAILABLE = False
@@ -523,3 +524,15 @@ def detect_language(text: str, default_lang: str = "en") -> str:
             f"Language detection failed: {str(e)}. Using default: {default_lang}"
         )
         return default_lang
+
+
+def resolve_language(
+    language: str | None,
+    text: str,
+    default_lang: str = "en",
+) -> str:
+    """Resolve an optional language code, auto-detecting on None, empty, or 'auto'."""
+    normalized = language.strip().lower() if isinstance(language, str) else ""
+    if not normalized or normalized == "auto":
+        return detect_language(text, default_lang=default_lang)
+    return normalized

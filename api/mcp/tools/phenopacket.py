@@ -53,11 +53,9 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
         annotations=READ_ONLY_OPEN_WORLD,
         output_schema=PHENOPACKET_SCHEMA,
         description=(
-            "Returns a GA4GH Phenopacket v2 JSON bundle serialized from an HPO "
-            "annotation set (optionally with an annotation sidecar). Research use only; "
-            "not for clinical record generation. Signature: "
-            "export_phenopacket(case_id, phenotypes, case_label=, "
-            "input_text=, subject=, include_annotation_sidecar=, response_mode=)."
+            "Serialize an HPO annotation set into a GA4GH Phenopacket v2 "
+            "JSON bundle (with optional Phentrieve annotation sidecar). "
+            "Research use only; not for clinical record generation."
         ),
     )
     async def export_phenopacket(

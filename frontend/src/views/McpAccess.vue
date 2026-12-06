@@ -115,9 +115,7 @@
               </v-btn>
             </div>
             <p class="text-body-2 text-medium-emphasis mt-3 mb-0">
-              Transport: MCP Streamable HTTP. Use this same address in every client below. Some
-              clients need a trailing slash (<code>{{ mcpEndpoint }}/</code>) if they do not follow
-              HTTP redirects.
+              Transport: MCP Streamable HTTP. Use this same address in every client below.
             </p>
           </v-card-text>
         </v-card>

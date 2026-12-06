@@ -32,6 +32,9 @@ from api.llm_quota import QuotaExceededError
 
 logger = logging.getLogger("phentrieve.mcp")
 
+# Hard 256 KiB ceiling on serialized UTF-8 MCP tool responses (GeneFoundry gateway).
+MAX_RESPONSE_BYTES = 262_144
+
 # The closed error_code enum of the GeneFoundry response envelope v1.2. Anything
 # else is a violation, so codes entering the envelope are clamped to this set.
 ERROR_CODES: set[str] = {
@@ -241,6 +244,16 @@ async def run_mcp_tool(
                 **body_meta,
             },
         }
+        encoded_bytes = len(json.dumps(result, default=str).encode("utf-8"))
+        if encoded_bytes > MAX_RESPONSE_BYTES:
+            raise McpToolError(
+                "invalid_input",
+                (
+                    f"Response payload ({encoded_bytes} bytes) exceeds the "
+                    f"{MAX_RESPONSE_BYTES}-byte limit. Retry with "
+                    "response_mode='compact' or smaller input."
+                ),
+            )
         logger.info(
             "mcp_tool_completed",
             extra={"tool": tool_name, "request_id": request_id, "elapsed_ms": elapsed},
