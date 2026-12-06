@@ -18,6 +18,13 @@ together:
 
 ## [Unreleased]
 
+## [0.37.5] — 2026-12-06 (CLI 0.37.5 / API 0.27.5 / Frontend 0.27.5)
+
+### Fixed
+
+- **Deferred startup readiness race (#608).**
+  - Kept `/api/v1/health/ready` at `503 Service Unavailable` (`status: "loading"`) while `_complete_default_startup` is still finishing the deferred default index warm-up query, preventing traffic or shutdown from racing ahead of index warm-up after a slow SBERT model load.
+
 ## [0.37.4] — 2026-12-06 (CLI 0.37.4 / API 0.27.4 / Frontend 0.27.4)
 
 ### Added
