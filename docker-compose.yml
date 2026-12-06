@@ -119,6 +119,10 @@ services:
       - PYTHONPATH=/app
       - PYTHONDONTWRITEBYTECODE=1
       - PYTHONUNBUFFERED=1
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
+      - MKL_NUM_THREADS=${MKL_NUM_THREADS:-2}
+      - OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-2}
+      - TOKENIZERS_PARALLELISM=false
       # Keep 127.0.0.1. The API resolves the client IP itself for LLM quota
       # (PHENTRIEVE_TRUSTED_PROXY_CIDRS) and expects request.client.host to be
       # the immediate proxy peer; letting uvicorn rewrite it from X-Forwarded-For

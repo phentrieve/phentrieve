@@ -15,6 +15,7 @@ Following DRY, KISS, SOLID principles:
 - Cached for performance (lru_cache)
 """
 
+import importlib.metadata
 import logging
 import os
 from datetime import UTC, datetime
@@ -65,6 +66,16 @@ def _read_version_from_toml(pyproject_path: Path, component: str) -> str:
         return "unknown"
 
 
+def _read_version_from_metadata(*package_names: str) -> str:
+    """Fall back to installed package metadata when pyproject.toml is absent."""
+    for pkg in package_names:
+        try:
+            return importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return "unknown"
+
+
 @lru_cache(maxsize=1)
 def get_api_version() -> str:
     """
@@ -83,7 +94,10 @@ def get_api_version() -> str:
     """
     api_dir = Path(__file__).parent
     pyproject_path = api_dir / "pyproject.toml"
-    return _read_version_from_toml(pyproject_path, "API")
+    version = _read_version_from_toml(pyproject_path, "API")
+    if version == "unknown":
+        return _read_version_from_metadata("phentrieve-api", "phentrieve")
+    return version
 
 
 @lru_cache(maxsize=1)
@@ -104,7 +118,10 @@ def get_cli_version() -> str:
     """
     api_dir = Path(__file__).parent
     pyproject_path = api_dir.parent / "pyproject.toml"
-    return _read_version_from_toml(pyproject_path, "CLI")
+    version = _read_version_from_toml(pyproject_path, "CLI")
+    if version == "unknown":
+        return _read_version_from_metadata("phentrieve")
+    return version
 
 
 def get_all_versions() -> dict[str, Any]:

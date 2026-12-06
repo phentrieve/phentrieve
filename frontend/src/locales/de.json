@@ -56,7 +56,15 @@
         "light": "Design: hell. Klicken für dunkel",
         "dark": "Design: dunkel. Klicken, um dem System zu folgen"
       },
-      "more": "Weitere Links"
+      "more": "Weitere Links",
+      "versionTooltip": "Version und API-Status"
+    },
+    "versionDialog": {
+      "title": "Versionsinformationen",
+      "refresh": "Versionsinformationen aktualisieren",
+      "apiOnline": "API Online",
+      "apiOffline": "API Offline",
+      "environment": "Umgebung"
     }
   },
   "disclaimerDialog": {
@@ -153,6 +161,7 @@
         "present": "Vorhanden",
         "absent": "Nicht vorhanden",
         "negated": "Verneint",
+        "uncertain": "Unsicher",
         "unknown": "Unbekannt"
       },
       "aria": {
@@ -293,7 +302,8 @@
     "wordCount": "{count} Wort | {count} Wörter",
     "modifierEyebrow": "Klinischer Modifikator",
     "modifierOf": "Modifiziert: {finding}",
-    "modifierAriaLabel": "Klinischer Modifikator {label} zu {finding}"
+    "modifierAriaLabel": "Klinischer Modifikator {label} zu {finding}",
+    "linkedPhenotype": "Verknüpfter Phänotyp"
   },
   "hpoTermPicker": {
     "changeTitle": "HPO-Begriff ändern",
@@ -567,6 +577,8 @@
       "verified": "Bestätigt",
       "unverified": "Nicht bestätigt",
       "resendVerification": "Bestätigungs-E-Mail erneut senden",
+      "verificationSent": "Bestätigungs-E-Mail gesendet. Bitte Posteingang prüfen.",
+      "verificationError": "Bestätigungs-E-Mail konnte nicht gesendet werden. Bitte erneut versuchen.",
       "logout": "Abmelden",
       "quotaToday": "Volltext-Kontingent heute: {remaining} von {limit} übrig"
     },

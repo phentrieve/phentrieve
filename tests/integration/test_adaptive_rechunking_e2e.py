@@ -33,7 +33,7 @@ def _try_run_standard(text: str, **kwargs: object) -> dict[str, object]:
 
     try:
         return run_standard_backend(text=text, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - tolerate missing index / model in CI
+    except (FileNotFoundError, OSError, ConnectionError) as exc:
         pytest.skip(
             f"Skipping e2e test: standard backend unavailable in this "
             f"environment ({type(exc).__name__}: {exc})."

@@ -1,6 +1,7 @@
+import math
 from typing import Annotated
 
-from pydantic import BaseModel, Field, WithJsonSchema, model_validator
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
@@ -14,6 +15,7 @@ from phentrieve.retrieval.aggregation import AggregationStrategy
 
 # Queries are phrases/sentences; longer input belongs on /text/process.
 MAX_QUERY_CHARS = 10_000
+_VALID_COMPONENT_WEIGHT_KEYS = frozenset({"label", "synonyms", "definition"})
 
 # Validate against the AggregationStrategy enum but keep the inline string-enum
 # JSON schema the API has always published (no separate $ref component).
@@ -94,6 +96,29 @@ class QueryRequest(BaseModel):
 
     # Add sentence_mode if you want to expose it directly, default to False for whole text processing by the API
     # sentence_mode: bool = Field(False, description="Process text sentence by sentence. If false, whole input text is processed as one query.")
+
+    @field_validator("component_weights")
+    @classmethod
+    def validate_component_weights(
+        cls, value: dict[str, float] | None
+    ) -> dict[str, float] | None:
+        if value is None:
+            return None
+        unknown_keys = set(value) - _VALID_COMPONENT_WEIGHT_KEYS
+        if unknown_keys:
+            allowed = ", ".join(sorted(_VALID_COMPONENT_WEIGHT_KEYS))
+            raise ValueError(
+                f"Unknown component_weights keys: {sorted(unknown_keys)}. "
+                f"Allowed keys: {allowed}."
+            )
+        total = 0.0
+        for key, weight in value.items():
+            if not math.isfinite(weight) or weight < 0.0:
+                raise ValueError(f"Weight for '{key}' must be a finite number >= 0.0.")
+            total += weight
+        if total <= 0.0:
+            raise ValueError("Sum of component_weights must be > 0.")
+        return value
 
     @model_validator(mode="after")
     def validate_num_results_with_details(self) -> "QueryRequest":

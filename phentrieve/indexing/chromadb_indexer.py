@@ -49,6 +49,17 @@ def parse_index_roots_metadata(raw: str | None) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def _resolve_model_dimension(model: Any, model_name: str) -> int:
+    """Resolve embedding dimension from the loaded model before name-based fallback."""
+    for method_name in ("get_embedding_dimension", "get_sentence_embedding_dimension"):
+        getter = getattr(model, method_name, None)
+        if callable(getter):
+            dim = getter()
+            if isinstance(dim, int) and not isinstance(dim, bool) and dim > 0:
+                return dim
+    return get_embedding_dimension(model_name)
+
+
 def build_chromadb_index(
     documents: list[str],
     metadatas: Metadatas,
@@ -203,7 +214,7 @@ def build_chromadb_index(
             logging.debug(f"Note: {e}")
 
         # Check model embedding dimension
-        model_dimension = get_embedding_dimension(model_name)
+        model_dimension = _resolve_model_dimension(model, model_name)
         logging.info(
             f"Using embedding dimension {model_dimension} for model {model_name}"
         )

@@ -28,6 +28,7 @@ path, later retries at DEBUG), and an LLM run under a profile with
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -64,7 +65,10 @@ def _load_ancestors_map(db_path) -> dict[str, frozenset[str]]:
 
     with HPODatabase(db_path) as db:
         ancestors, _ = db.load_graph_data()
-    return {term: frozenset(anc) for term, anc in ancestors.items()}
+    return {
+        sys.intern(term): frozenset(sys.intern(a) for a in anc)
+        for term, anc in ancestors.items()
+    }
 
 
 def _ancestors_map() -> dict[str, frozenset[str]]:

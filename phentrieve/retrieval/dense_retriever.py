@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
 from phentrieve.config import (
+    DEFAULT_AGGREGATION_STRATEGY,
     MIN_SIMILARITY_THRESHOLD,
     MULTI_VECTOR_RESULT_MULTIPLIER,
     VectorStoreConfig,
@@ -54,6 +55,10 @@ CHROMA_SUBTREE_GET_BATCH_SIZE = 200
 
 # Bounded LRU cap for in-memory subtree vector caches on long-lived retrievers.
 MAX_SUBTREE_CACHE_ENTRIES = 16
+
+# Above this subtree size, pulling every vector into RAM is slower and riskier
+# than running an overfetched HNSW query and post-filtering.
+MAX_EXACT_SUBTREE_IDS = 2000
 
 
 class RetrievalError(RuntimeError):
@@ -203,6 +208,15 @@ class DenseRetriever:
         self._index_type: str | None = None  # Cached index type
         self._subtree_cache: OrderedDict[frozenset[str], dict[str, Any]] = OrderedDict()
         self._subtree_cache_lock = threading.Lock()
+        meta = getattr(collection, "metadata", None)
+        if isinstance(meta, Mapping):
+            space = meta.get("hnsw:space")
+            if isinstance(space, str) and space != "cosine":
+                logging.warning(
+                    "Collection uses distance space '%s' instead of 'cosine'; "
+                    "similarity conversion (1 - distance) may be inaccurate.",
+                    _sanitize(space),
+                )
 
     def get_index_roots(self) -> tuple[str, ...]:
         """Return the canonical index_roots stored on the ChromaDB collection.
@@ -332,6 +346,61 @@ class DenseRetriever:
         return self._index_type
 
     @classmethod
+    def connect_collection(
+        cls,
+        model_name: str,
+        index_dir: str | Path | None = None,
+        multi_vector: bool = False,
+    ) -> tuple["chromadb.Collection", Path] | None:
+        """Resolve index_dir and connect to the ChromaDB collection for model_name."""
+        collection_name = generate_collection_name(model_name)
+        if multi_vector:
+            collection_name = f"{collection_name}_multi"
+        final_index_dir: Path
+        if index_dir is not None:
+            final_index_dir = Path(index_dir)
+            logging.info(
+                "DenseRetriever.connect_collection: Using explicit index_dir: %s",
+                _sanitize(final_index_dir),
+            )
+        else:
+            # This will use get_default_index_dir(), which checks ENV VARS first
+            final_index_dir = resolve_data_path(
+                config_key="index_dir",  # Check phentrieve.yaml for 'index_dir' key
+                default_func=get_default_index_dir,
+            )
+            logging.info(
+                "DenseRetriever.connect_collection: Resolved index dir: %s",
+                _sanitize(final_index_dir),
+            )
+
+        if not final_index_dir.exists() or not final_index_dir.is_dir():
+            logging.error(
+                "DenseRetriever: Index dir '%s' not found or not a directory.",
+                _sanitize(final_index_dir),
+            )
+            env_index_dir_val = os.getenv("PHENTRIEVE_INDEX_DIR")
+            env_data_root_val = os.getenv("PHENTRIEVE_DATA_ROOT_DIR")
+            logging.error(
+                "  ENV VARS: PHENTRIEVE_INDEX_DIR='%s', PHENTRIEVE_DATA_ROOT_DIR='%s'",
+                _sanitize(env_index_dir_val),
+                _sanitize(env_data_root_val),
+            )
+            return None
+
+        collection = connect_to_chroma(
+            str(final_index_dir), collection_name, model_name
+        )
+        if not collection:
+            logging.error(
+                "DenseRetriever: Failed to connect to Chroma collection '%s' at '%s'.",
+                _sanitize(collection_name),
+                _sanitize(final_index_dir),
+            )
+            return None
+        return collection, final_index_dir
+
+    @classmethod
     def from_model_name(
         cls,
         model: "SentenceTransformer",
@@ -353,57 +422,18 @@ class DenseRetriever:
         Returns:
             DenseRetriever instance or None if connection failed
         """
-        collection_name = generate_collection_name(model_name)
-        if multi_vector:
-            collection_name = f"{collection_name}_multi"
-        final_index_dir: Path
-        if index_dir is not None:
-            final_index_dir = Path(index_dir)
-            logging.info(
-                "DenseRetriever.from_model_name: Using explicit index_dir: %s",
-                _sanitize(final_index_dir),
-            )
-        else:
-            # This will use get_default_index_dir(), which checks ENV VARS first
-            final_index_dir = resolve_data_path(
-                config_key="index_dir",  # Check phentrieve.yaml for 'index_dir' key
-                default_func=get_default_index_dir,
-            )
-            logging.info(
-                "DenseRetriever.from_model_name: Resolved index dir: %s",
-                _sanitize(final_index_dir),
-            )
-
-        if not final_index_dir.exists() or not final_index_dir.is_dir():
-            logging.error(
-                "DenseRetriever: Index dir '%s' not found or not a directory.",
-                _sanitize(final_index_dir),
-            )
-            env_index_dir_val = os.getenv("PHENTRIEVE_INDEX_DIR")
-            env_data_root_val = os.getenv("PHENTRIEVE_DATA_ROOT_DIR")
-            logging.error(
-                "  ENV VARS: PHENTRIEVE_INDEX_DIR='%s', PHENTRIEVE_DATA_ROOT_DIR='%s'",
-                _sanitize(env_index_dir_val),
-                _sanitize(env_data_root_val),
-            )
-            return None
-
-        collection = connect_to_chroma(
-            str(final_index_dir), collection_name, model_name
+        connected = cls.connect_collection(
+            model_name=model_name,
+            index_dir=index_dir,
+            multi_vector=multi_vector,
         )
-
-        if collection:
-            instance = cls(model, collection, min_similarity)
-            instance.model_name = model_name  # Store for reference
-            instance.index_base_path = final_index_dir  # Store resolved path
-            return instance
-        else:
-            logging.error(
-                "DenseRetriever: Failed to connect to Chroma collection '%s' at '%s'.",
-                _sanitize(collection_name),
-                _sanitize(final_index_dir),
-            )
+        if connected is None:
             return None
+        collection, final_index_dir = connected
+        instance = cls(model, collection, min_similarity)
+        instance.model_name = model_name  # Store for reference
+        instance.index_base_path = final_index_dir  # Store resolved path
+        return instance
 
     def _cache_subtree_entry(
         self, cache_key: frozenset[str], entry: dict[str, Any]
@@ -481,6 +511,8 @@ class DenseRetriever:
         allowed_term_ids: set[str] | frozenset[str],
         n_results: int | None,
         include_similarities: bool = True,
+        overfetch_base: int = 10,
+        where: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Run exact in-memory cosine search restricted to ``allowed_term_ids``.
 
@@ -503,6 +535,65 @@ class DenseRetriever:
 
         if not allowed_term_ids:
             return [_empty_result() for _ in texts]
+
+        if len(allowed_term_ids) > MAX_EXACT_SUBTREE_IDS:
+            logging.warning(
+                "Subtree filter has %s allowed term IDs (exceeds MAX_EXACT_SUBTREE_IDS=%s); "
+                "falling back to overfetched HNSW search with post-filtering.",
+                _sanitize(len(allowed_term_ids)),
+                _sanitize(MAX_EXACT_SUBTREE_IDS),
+            )
+            overfetch_n = (
+                max(n_results * 4, 20)
+                if n_results is not None
+                else max(overfetch_base, 10) * MULTI_VECTOR_RESULT_MULTIPLIER
+            )
+            fallback_kwargs: dict[str, Any] = {
+                "texts": texts,
+                "n_results": overfetch_n,
+                "include_similarities": include_similarities,
+            }
+            if where is not None:
+                fallback_kwargs["where"] = where
+            raw_batch = self.query_batch(**fallback_kwargs)
+            filtered_batch: list[dict[str, Any]] = []
+            for raw_res in raw_batch:
+                r_ids = (raw_res.get("ids") or [[]])[0]
+                r_docs = (raw_res.get("documents") or [[]])[0]
+                r_metas = (raw_res.get("metadatas") or [[]])[0]
+                r_dists = (raw_res.get("distances") or [[]])[0]
+                r_sims = (raw_res.get("similarities") or [[]])[0]
+                kept: list[int] = []
+                for j, meta in enumerate(r_metas):
+                    term_id = (
+                        meta.get("hpo_id") or meta.get("id")
+                        if isinstance(meta, Mapping)
+                        else None
+                    )
+                    if term_id is None and j < len(r_ids):
+                        term_id = r_ids[j]
+                    if term_id in allowed_term_ids:
+                        kept.append(j)
+                if n_results is not None:
+                    kept = kept[: max(n_results, 0)]
+                entry: dict[str, Any] = {
+                    "ids": [[r_ids[j] for j in kept if j < len(r_ids)]],
+                    "documents": [[r_docs[j] for j in kept if j < len(r_docs)]],
+                    "metadatas": [[r_metas[j] for j in kept if j < len(r_metas)]],
+                    "distances": [[r_dists[j] for j in kept if j < len(r_dists)]],
+                }
+                if include_similarities:
+                    entry["similarities"] = [
+                        [
+                            r_sims[j]
+                            if j < len(r_sims)
+                            else calculate_similarity(r_dists[j])
+                            for j in kept
+                            if j < len(r_dists) or j < len(r_sims)
+                        ]
+                    ]
+                filtered_batch.append(entry)
+            return filtered_batch
 
         try:
             import numpy as np
@@ -536,6 +627,22 @@ class DenseRetriever:
             stored_ids: list[str] = cached["ids"]
             stored_docs: list[str] = cached["documents"]
             stored_metas: list[dict[str, Any]] = cached["metadatas"]
+
+            if where:
+                keep_indices = [
+                    idx
+                    for idx, meta in enumerate(stored_metas)
+                    if all(
+                        isinstance(meta, Mapping) and meta.get(k) == v
+                        for k, v in where.items()
+                    )
+                ]
+                if not keep_indices:
+                    return [_empty_result() for _ in texts]
+                sim_matrix = sim_matrix[:, keep_indices]
+                stored_ids = [stored_ids[idx] for idx in keep_indices]
+                stored_docs = [stored_docs[idx] for idx in keep_indices]
+                stored_metas = [stored_metas[idx] for idx in keep_indices]
 
             results_list: list[dict[str, Any]] = []
             for i in range(len(texts)):
@@ -583,6 +690,7 @@ class DenseRetriever:
         n_results: int = 10,
         include_similarities: bool = True,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
+        where: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Generate embeddings for multiple texts and query the HPO index in batch.
@@ -599,6 +707,7 @@ class DenseRetriever:
             include_similarities: Whether to include similarity scores in results
             allowed_term_ids: Optional set of HPO IDs to restrict retrieval to via
                 cached exact cosine search. When None, searches the full collection.
+            where: Optional ChromaDB metadata filter forwarded to collection.query.
 
         Returns:
             List of dictionaries, one per input text, each containing query results
@@ -610,12 +719,24 @@ class DenseRetriever:
         if not texts:
             return []
 
+        max_len = getattr(self.model, "max_seq_length", None)
+        if isinstance(max_len, int) and not isinstance(max_len, bool) and max_len > 0:
+            over_limit = sum(1 for t in texts if len(t.split()) > max_len)
+            if over_limit:
+                logging.warning(
+                    "%s of %s query text(s) exceed model max_seq_length=%s words and may be truncated.",
+                    _sanitize(over_limit),
+                    _sanitize(len(texts)),
+                    _sanitize(max_len),
+                )
+
         if allowed_term_ids is not None:
             return self._query_allowed_term_ids(
                 texts,
                 allowed_term_ids=allowed_term_ids,
                 n_results=n_results,
                 include_similarities=include_similarities,
+                where=where,
             )
 
         logging.info("Processing batch query with %s texts", _sanitize(len(texts)))
@@ -658,13 +779,16 @@ class DenseRetriever:
                 "distances": [],
             }
             for start in range(0, len(embeddings), CHROMA_QUERY_BATCH_SIZE):
-                part = self.collection.query(
-                    query_embeddings=embeddings[
+                query_kwargs: dict[str, Any] = {
+                    "query_embeddings": embeddings[
                         start : start + CHROMA_QUERY_BATCH_SIZE
                     ],
-                    n_results=query_n_results,
-                    include=cast(Any, ["documents", "metadatas", "distances"]),
-                )
+                    "n_results": query_n_results,
+                    "include": cast(Any, ["documents", "metadatas", "distances"]),
+                }
+                if where is not None:
+                    query_kwargs["where"] = where
+                part = self.collection.query(**query_kwargs)
                 for key, values in batch_results.items():
                     values.extend(cast(list[Any], part.get(key) or []))
 
@@ -728,6 +852,7 @@ class DenseRetriever:
         n_results: int = 10,
         include_similarities: bool = True,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
+        where: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Generate embedding for input text and query the HPO index.
@@ -740,6 +865,7 @@ class DenseRetriever:
             n_results: Number of results to retrieve
             include_similarities: Whether to include similarity scores in result
             allowed_term_ids: Optional set of HPO IDs to restrict retrieval to.
+            where: Optional ChromaDB metadata filter forwarded to query_batch.
 
         Returns:
             Dictionary containing query results with distances and/or similarities
@@ -747,15 +873,14 @@ class DenseRetriever:
         logging.info("Processing query text_chars=%s", _sanitize(len(text)))
 
         # Use query_batch() internally to avoid code duplication
-        if allowed_term_ids is None:
-            batch_results = self.query_batch([text], n_results, include_similarities)
-        else:
-            batch_results = self.query_batch(
-                [text],
-                n_results,
-                include_similarities,
-                allowed_term_ids=allowed_term_ids,
-            )
+        extra_kwargs: dict[str, Any] = {}
+        if allowed_term_ids is not None:
+            extra_kwargs["allowed_term_ids"] = allowed_term_ids
+        if where is not None:
+            extra_kwargs["where"] = where
+        batch_results = self.query_batch(
+            [text], n_results, include_similarities, **extra_kwargs
+        )
 
         # Return the single result
         return (
@@ -838,8 +963,7 @@ class DenseRetriever:
         self,
         text: str,
         n_results: int = 10,
-        aggregation_strategy: str
-        | AggregationStrategy = AggregationStrategy.LABEL_SYNONYMS_MAX,
+        aggregation_strategy: str | AggregationStrategy = DEFAULT_AGGREGATION_STRATEGY,
         component_weights: dict[str, float] | None = None,
         custom_formula: str | None = None,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
@@ -887,15 +1011,34 @@ class DenseRetriever:
             _sanitize(str(aggregation_strategy)),
         )
 
-        # Request more results to ensure we get enough unique HPO IDs
-        # Multi-vector index has ~5-10x more documents per HPO term
-        raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        resolved_strategy = (
+            aggregation_strategy
+            if isinstance(aggregation_strategy, AggregationStrategy)
+            else AggregationStrategy(aggregation_strategy)
+        )
+
+        # LABEL_ONLY can push an equality filter to ChromaDB and skip overfetch.
+        # Do NOT push $in filters for LABEL_SYNONYMS_* (much slower in ChromaDB 1.5.x).
+        if resolved_strategy == AggregationStrategy.LABEL_ONLY:
+            raw_n_results = n_results
+            where_filter: dict[str, Any] | None = {"component": "label"}
+        else:
+            raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+            where_filter = None
 
         # Query the index
         if allowed_term_ids is None:
-            raw_results = self.query(
-                text, n_results=raw_n_results, include_similarities=True
-            )
+            if where_filter is not None:
+                raw_results = self.query(
+                    text,
+                    n_results=raw_n_results,
+                    include_similarities=True,
+                    where=where_filter,
+                )
+            else:
+                raw_results = self.query(
+                    text, n_results=raw_n_results, include_similarities=True
+                )
         else:
             # Score every cached vector of the allowed subset without truncation
             # so all component vectors participate in multi-vector aggregation.
@@ -904,13 +1047,15 @@ class DenseRetriever:
                 allowed_term_ids=allowed_term_ids,
                 n_results=None,
                 include_similarities=True,
+                overfetch_base=n_results,
+                where=where_filter,
             )[0]
 
         # Aggregate results by HPO ID without prematurely dropping low-scoring
         # candidates; callers apply their own threshold (matches query/query_batch).
         aggregated = aggregate_multi_vector_results(
             results=raw_results,
-            strategy=aggregation_strategy,
+            strategy=resolved_strategy,
             weights=component_weights,
             custom_formula=custom_formula,
             min_similarity=0.0,
@@ -923,8 +1068,7 @@ class DenseRetriever:
         self,
         texts: list[str],
         n_results: int = 10,
-        aggregation_strategy: str
-        | AggregationStrategy = AggregationStrategy.LABEL_SYNONYMS_MAX,
+        aggregation_strategy: str | AggregationStrategy = DEFAULT_AGGREGATION_STRATEGY,
         component_weights: dict[str, float] | None = None,
         custom_formula: str | None = None,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
@@ -942,6 +1086,12 @@ class DenseRetriever:
         if not texts:
             return []
 
+        resolved_strategy = (
+            aggregation_strategy
+            if isinstance(aggregation_strategy, AggregationStrategy)
+            else AggregationStrategy(aggregation_strategy)
+        )
+
         index_type = self.detect_index_type()
         if index_type != "multi_vector":
             logging.warning(
@@ -949,26 +1099,42 @@ class DenseRetriever:
                 _sanitize(index_type),
             )
 
-        raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+        if resolved_strategy == AggregationStrategy.LABEL_ONLY:
+            raw_n_results = n_results
+            where_filter: dict[str, Any] | None = {"component": "label"}
+        else:
+            raw_n_results = n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+            where_filter = None
+
         if allowed_term_ids is None:
-            raw_batch_results = self.query_batch(
-                texts=texts,
-                n_results=raw_n_results,
-                include_similarities=True,
-            )
+            if where_filter is not None:
+                raw_batch_results = self.query_batch(
+                    texts=texts,
+                    n_results=raw_n_results,
+                    include_similarities=True,
+                    where=where_filter,
+                )
+            else:
+                raw_batch_results = self.query_batch(
+                    texts=texts,
+                    n_results=raw_n_results,
+                    include_similarities=True,
+                )
         else:
             raw_batch_results = self._query_allowed_term_ids(
                 texts,
                 allowed_term_ids=allowed_term_ids,
                 n_results=None,
                 include_similarities=True,
+                overfetch_base=n_results,
+                where=where_filter,
             )
 
         converted_results: list[dict[str, Any]] = []
         for raw_results in raw_batch_results:
             aggregated = aggregate_multi_vector_results(
                 results=raw_results,
-                strategy=aggregation_strategy,
+                strategy=resolved_strategy,
                 weights=component_weights,
                 custom_formula=custom_formula,
                 min_similarity=0.0,

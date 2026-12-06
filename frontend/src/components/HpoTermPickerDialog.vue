@@ -44,7 +44,7 @@
             :variant="assertionValue === 'affirmed' ? 'flat' : 'outlined'"
             :color="assertionValue === 'affirmed' ? 'success' : undefined"
             :aria-pressed="assertionValue === 'affirmed' ? 'true' : 'false'"
-            @click="assertionValue = 'affirmed'"
+            @click="selectAssertion('affirmed')"
           >
             <v-icon start size="small">mdi-check-circle-outline</v-icon>
             {{ t('hpoTermPicker.assertionAffirmed') }}
@@ -56,7 +56,7 @@
             :variant="assertionValue === 'negated' ? 'flat' : 'outlined'"
             :color="assertionValue === 'negated' ? 'error' : undefined"
             :aria-pressed="assertionValue === 'negated' ? 'true' : 'false'"
-            @click="assertionValue = 'negated'"
+            @click="selectAssertion('negated')"
           >
             <v-icon start size="small">mdi-block-helper</v-icon>
             {{ t('hpoTermPicker.assertionNegated') }}
@@ -65,12 +65,30 @@
       </div>
 
       <v-card-text class="hpo-term-picker__results">
-        <div v-if="loading" class="d-flex align-center justify-center py-6 text-medium-emphasis">
+        <div
+          v-if="loading"
+          role="status"
+          aria-live="polite"
+          class="d-flex align-center justify-center py-6 text-medium-emphasis"
+        >
           <v-progress-circular indeterminate size="22" class="mr-2" />
           {{ t('hpoTermPicker.loading') }}
         </div>
+        <v-alert
+          v-else-if="error"
+          type="error"
+          role="alert"
+          data-testid="hpo-picker-error"
+          density="compact"
+          variant="tonal"
+          class="my-2"
+        >
+          {{ t('resultsDisplay.defaultError') }}
+        </v-alert>
         <div
           v-else-if="candidates.length === 0"
+          role="status"
+          aria-live="polite"
           data-testid="hpo-picker-empty"
           class="text-medium-emphasis py-6 text-center"
         >
@@ -78,13 +96,18 @@
         </div>
         <v-list v-else role="listbox" density="comfortable" class="hpo-term-picker__list">
           <v-list-item
-            v-for="candidate in candidates"
+            v-for="(candidate, idx) in candidates"
             :key="candidate.hpo_id"
             data-testid="hpo-candidate"
             role="option"
+            tabindex="0"
             :aria-selected="candidate.hpo_id === selectedId"
             :active="candidate.hpo_id === selectedId"
             @click="selectedId = candidate.hpo_id"
+            @keydown.enter.prevent.stop="selectedId = candidate.hpo_id"
+            @keydown.space.prevent.stop="selectedId = candidate.hpo_id"
+            @keydown.down.prevent.stop="focusCandidate(idx + 1, $event)"
+            @keydown.up.prevent.stop="focusCandidate(idx - 1, $event)"
           >
             <template #prepend>
               <v-icon size="small">
@@ -124,7 +147,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -133,6 +156,7 @@ const props = defineProps({
   spanText: { type: String, default: '' },
   candidates: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
+  error: { type: Boolean, default: false },
   assertion: { type: String, default: 'affirmed' },
 });
 
@@ -148,10 +172,11 @@ function t(key) {
   return i18n ? i18n.t(key) : key;
 }
 
-const titleId = `hpo-term-picker-title-${Math.round(performance.now())}`;
+const titleId = `hpo-term-picker-title-${useId()}`;
 const searchText = ref(props.spanText);
 const selectedId = ref(null);
 const assertionValue = ref(props.assertion || 'affirmed');
+const userTouchedAssertion = ref(false);
 
 let debounceTimer = null;
 
@@ -168,6 +193,7 @@ watch(
     if (open) {
       searchText.value = props.spanText;
       selectedId.value = null;
+      userTouchedAssertion.value = false;
       assertionValue.value = props.assertion || 'affirmed';
     }
   }
@@ -176,9 +202,26 @@ watch(
 watch(
   () => props.assertion,
   (next) => {
-    assertionValue.value = next || 'affirmed';
+    if (!userTouchedAssertion.value) {
+      assertionValue.value = next || 'affirmed';
+    }
   }
 );
+
+function selectAssertion(next) {
+  userTouchedAssertion.value = true;
+  assertionValue.value = next;
+}
+
+function focusCandidate(nextIndex, event) {
+  const list =
+    event?.currentTarget?.closest?.('[role="listbox"]') || event?.currentTarget?.parentElement;
+  const items = list?.querySelectorAll('[data-testid="hpo-candidate"]');
+  if (items && nextIndex >= 0 && nextIndex < items.length) {
+    // eslint-disable-next-line security/detect-object-injection
+    items[nextIndex].focus();
+  }
+}
 
 const selectedCandidate = computed(
   () => props.candidates.find((c) => c.hpo_id === selectedId.value) || null

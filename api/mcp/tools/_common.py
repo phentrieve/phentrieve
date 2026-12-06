@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field
 
+from api.schemas.query_schemas import MAX_QUERY_CHARS
 from api.schemas.text_processing_schemas import MAX_TEXT_CHARS
 
 
@@ -57,6 +58,18 @@ TextArg = Annotated[
         description="Clinical or biomedical research text. Do not submit "
         "identifiable patient data to public demo instances.",
         examples=["progressive muscle weakness and seizures"],
+    ),
+    AfterValidator(_reject_blank_text),
+]
+
+QueryTextArg = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_QUERY_CHARS,
+        description="Short clinical or biomedical phenotype phrase to search. "
+        "Do not submit identifiable patient data to public demo instances.",
+        examples=["progressive muscle weakness"],
     ),
     AfterValidator(_reject_blank_text),
 ]

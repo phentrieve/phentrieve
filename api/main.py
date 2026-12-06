@@ -142,7 +142,7 @@ async def lifespan(app: FastAPI):
     if api_config.PHENTRIEVE_AUTH_ENABLED:
         from api.auth.seed import seed_user_from_config
 
-        seed_user_from_config()
+        await run_in_threadpool(seed_user_from_config)
 
     # Mount MCP if enabled (moved from module-level to lifespan)
     _try_mount_mcp(app)

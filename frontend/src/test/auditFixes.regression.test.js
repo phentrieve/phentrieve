@@ -97,7 +97,7 @@ describe('Audit fixes frontend regressions', () => {
 
   it('T4: redacts unticked PII findings in durable history even when sent unredacted', async () => {
     const flow = usePiiReviewFlow();
-    const scan = flow.scanSubmissionForPii({
+    const scan = await flow.scanSubmissionForPii({
       text: 'Email john@example.com with seizures',
       locale: 'en',
     });

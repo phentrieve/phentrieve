@@ -89,12 +89,20 @@ class TestDefaultMapResolution:
         result = runner.invoke(_make_app(captured), ["cmd"])
         assert result.exit_code == 0, result.output
 
-        # No --language flag => language defaulted from default_map.
-        # Built-in 'default' profile is empty and YAML is empty, so the
-        # fallback constant supplies the value.
-        assert captured["language_param_source"] == ParameterSource.DEFAULT_MAP
-        assert captured["sources"]["language"].startswith("const:")
-        assert "DEFAULT_LANGUAGE" in captured["sources"]["language"]
+        # Language intentionally has no constant fallback so auto-detection
+        # remains active when neither a profile nor YAML sets default_language.
+        assert captured["language"] is None
+        assert captured["language_param_source"] == ParameterSource.DEFAULT
+        assert "language" not in captured["sources"]
+
+        # Options with constant fallbacks resolve from default_map with const: labels.
+        assert captured["chunk_param_source"] == ParameterSource.DEFAULT_MAP
+        assert (
+            captured["sources"]["chunk_retrieval_threshold"]
+            == "const:DEFAULT_CHUNK_RETRIEVAL_THRESHOLD"
+        )
+        assert captured["num_results_param_source"] == ParameterSource.DEFAULT_MAP
+        assert captured["sources"]["num_results"] == "const:DEFAULT_TOP_K"
 
     def test_yaml_value_when_no_profile_no_flag(self, monkeypatch, tmp_path):
         """Top-level YAML supplies a value; no profile preset, no flag.

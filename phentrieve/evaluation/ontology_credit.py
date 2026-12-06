@@ -15,6 +15,12 @@ from phentrieve.evaluation.metrics import (
 
 logger = logging.getLogger(__name__)
 
+_UNINFORMATIVE_ROOTS: frozenset[str] = frozenset({"HP:0000001", "HP:0000118"})
+
+
+def _is_informative_ancestor(term_id: str, depths: dict[str, int]) -> bool:
+    return term_id not in _UNINFORMATIVE_ROOTS and depths.get(term_id, 1) != 0
+
 
 class MatchKind(str, Enum):  # noqa: UP042 - Python 3.10 compatible enum.
     EXACT = "exact"
@@ -134,6 +140,10 @@ def calculate_pair_credit(
         )
     if _is_descendant(gold_id, predicted_id, ancestors):
         similarity = _safe_similarity(predicted_id, gold_id, config)
+        if not _is_informative_ancestor(predicted_id, depths):
+            return PairCredit(
+                predicted_id, gold_id, 0.0, MatchKind.UNRELATED, similarity, distance
+            )
         credit = max(
             config.ancestor_min,
             config.ancestor_base - config.ancestor_step_penalty * ((distance or 1) - 1),
@@ -272,13 +282,17 @@ def _sibling_or_cousin(
     depths: dict[str, int],
     parents_cache: dict[str, set[str]] | None = None,
 ) -> MatchKind | None:
+    # shortcut: DAG alone cannot separate clinical-opposite siblings (e.g. hypo/hypertonia); upgrade with antonym/polarity table if curated.
     parents_cache = parents_cache if parents_cache is not None else {}
     parents_a = _parents_of(term_a, ancestors, parents_cache)
     parents_b = _parents_of(term_b, ancestors, parents_cache)
     if not parents_a or not parents_b:
         return None
 
-    if parents_a.intersection(parents_b):
+    if any(
+        _is_informative_ancestor(anc, depths)
+        for anc in parents_a.intersection(parents_b)
+    ):
         return MatchKind.SIBLING
 
     for parent_a in parents_a:
@@ -286,8 +300,11 @@ def _sibling_or_cousin(
         if not grand_parents_a:
             continue
         for parent_b in parents_b:
-            if grand_parents_a.intersection(
-                _parents_of(parent_b, ancestors, parents_cache)
+            if any(
+                _is_informative_ancestor(anc, depths)
+                for anc in grand_parents_a.intersection(
+                    _parents_of(parent_b, ancestors, parents_cache)
+                )
             ):
                 return MatchKind.COUSIN
 

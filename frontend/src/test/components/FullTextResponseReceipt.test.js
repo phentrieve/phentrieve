@@ -17,8 +17,6 @@ const i18n = createI18n({
   legacy: false,
   locale: 'en',
   messages: { en },
-  silentTranslationWarn: true,
-  silentFallbackWarn: true,
   missing: () => '',
 });
 

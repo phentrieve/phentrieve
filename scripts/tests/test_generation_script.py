@@ -8,8 +8,12 @@ dry-run mode, force overwrite, and error handling.
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -87,7 +91,7 @@ def test_cli_single_file_success(sample_doc):
     """Test CLI with single file processes successfully."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -97,7 +101,7 @@ def test_cli_single_file_success(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -120,7 +124,7 @@ def test_cli_single_file_custom_strategy_name(sample_doc):
     """Test CLI with custom strategy name."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -129,7 +133,7 @@ def test_cli_single_file_custom_strategy_name(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -144,7 +148,7 @@ def test_cli_single_file_custom_ratios(sample_doc):
     """Test CLI with custom expansion ratios."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -156,7 +160,7 @@ def test_cli_single_file_custom_ratios(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -180,7 +184,7 @@ def test_cli_directory_processing(sample_dir):
     """Test CLI with directory processes all matching files."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input-dir",
             str(sample_dir),
@@ -189,7 +193,7 @@ def test_cli_directory_processing(sample_dir):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -221,7 +225,7 @@ def test_cli_dry_run_no_changes(sample_doc):
     # Run dry-run
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -229,7 +233,7 @@ def test_cli_dry_run_no_changes(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -252,19 +256,19 @@ def test_cli_skip_existing_without_force(sample_doc):
     # Run once
     subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
         ],
         check=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     # Run again without force
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -273,7 +277,7 @@ def test_cli_skip_existing_without_force(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -287,13 +291,13 @@ def test_cli_force_overwrite(sample_doc):
     # Run once
     subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
         ],
         check=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     # Get first timestamp
@@ -309,7 +313,7 @@ def test_cli_force_overwrite(sample_doc):
     # Run again with force
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -317,7 +321,7 @@ def test_cli_force_overwrite(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -341,14 +345,14 @@ def test_cli_nonexistent_file():
     """Test CLI with nonexistent file fails gracefully."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             "/nonexistent/file.json",
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0  # Script itself doesn't fail
@@ -360,14 +364,14 @@ def test_cli_nonexistent_directory():
     """Test CLI with nonexistent directory fails gracefully."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input-dir",
             "/nonexistent/directory",
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0  # Script itself doesn't fail
@@ -382,14 +386,14 @@ def test_cli_invalid_json(tmp_path):
 
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(bad_file),
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     # Should report error but not crash
@@ -406,7 +410,7 @@ def test_cli_log_level_debug(sample_doc):
     """Test CLI with DEBUG log level produces verbose output."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -415,7 +419,7 @@ def test_cli_log_level_debug(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0
@@ -428,7 +432,7 @@ def test_cli_log_level_error(sample_doc):
     """Test CLI with ERROR log level produces minimal output."""
     result = subprocess.run(  # noqa: S603
         [
-            "python",  # noqa: S607
+            sys.executable,
             "scripts/generate_chunking_variants.py",
             "--input",
             str(sample_doc),
@@ -437,7 +441,7 @@ def test_cli_log_level_error(sample_doc):
         ],
         capture_output=True,
         text=True,
-        cwd="/mnt/c/development/phentrieve",
+        cwd=REPO_ROOT,
     )
 
     assert result.returncode == 0

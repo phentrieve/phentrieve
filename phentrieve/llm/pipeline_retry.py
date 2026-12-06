@@ -5,6 +5,10 @@ from typing import Any
 from phentrieve.llm.types import Phase1FailureClass, Phase1Mode
 
 
+class LLMRequestCancelledError(RuntimeError):
+    """Raised when an in-flight LLM extraction request is cancelled by the caller."""
+
+
 class LLMPipelinePhaseError(RuntimeError):
     def __init__(
         self,

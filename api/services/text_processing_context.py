@@ -12,12 +12,9 @@ from api.schemas.text_processing_schemas import TextProcessingRequest
 from phentrieve.config import (
     DEFAULT_ASSERTION_CONFIG,
     DEFAULT_LANGUAGE,
-    DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
-    DEFAULT_SPLITTING_THRESHOLD,
-    DEFAULT_STEP_SIZE_TOKENS,
-    DEFAULT_WINDOW_SIZE_TOKENS,
 )
 from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+from phentrieve.text_processing.config_resolver import needs_semantic_model
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from phentrieve.utils import detect_language
 from phentrieve.utils import sanitize_log_value as _sanitize
@@ -53,41 +50,22 @@ def get_chunking_config_for_api(
 
     strategy_name = request.chunking_strategy.lower()
 
-    ws = (
-        request.window_size
-        if request.window_size is not None
-        else DEFAULT_WINDOW_SIZE_TOKENS
-    )
-    ss = (
-        request.step_size if request.step_size is not None else DEFAULT_STEP_SIZE_TOKENS
-    )
-    th = (
-        request.split_threshold
-        if request.split_threshold is not None
-        else DEFAULT_SPLITTING_THRESHOLD
-    )
-    msl = (
-        request.min_segment_length
-        if request.min_segment_length is not None
-        else DEFAULT_MIN_SEGMENT_LENGTH_WORDS
-    )
-
     logger.debug(
         "API: Building config for '%s': ws=%s, ss=%s, th=%s, msl=%s",
         _sanitize(strategy_name),
-        _sanitize(ws),
-        _sanitize(ss),
-        _sanitize(th),
-        _sanitize(msl),
+        _sanitize(request.window_size),
+        _sanitize(request.step_size),
+        _sanitize(request.split_threshold),
+        _sanitize(request.min_segment_length),
     )
 
     return resolve_chunking_config(
         strategy_name=strategy_name,
         config_file=None,
-        window_size=ws,
-        step_size=ss,
-        threshold=th,
-        min_segment_length=msl,
+        window_size=request.window_size,
+        step_size=request.step_size,
+        threshold=request.split_threshold,
+        min_segment_length=request.min_segment_length,
     )
 
 
@@ -135,12 +113,21 @@ async def prepare_standard_text_processing_context(
         _sanitize(sbert_for_chunking_name_to_load),
     )
 
+    chunking_pipeline_cfg = get_chunking_config_for_api(request)
+
+    retriever = await get_dense_retriever_dependency(
+        sbert_model_name_for_retriever=retrieval_model_name_to_load
+    )
+
     retrieval_sbert_model = await get_sbert_model_dependency(
         model_name_requested=retrieval_model_name_to_load,
         trust_remote_code=get_trust_remote_code_for_model(retrieval_model_name_to_load),
     )
 
-    if sbert_for_chunking_name_to_load != retrieval_model_name_to_load:
+    if (
+        sbert_for_chunking_name_to_load != retrieval_model_name_to_load
+        and needs_semantic_model(chunking_pipeline_cfg)
+    ):
         logger.info(
             "API: Using separate semantic model for chunking: %s",
             _sanitize(sbert_for_chunking_name_to_load),
@@ -153,12 +140,6 @@ async def prepare_standard_text_processing_context(
         )
     else:
         sbert_for_chunking = retrieval_sbert_model
-
-    retriever = await get_dense_retriever_dependency(
-        sbert_model_name_for_retriever=retrieval_model_name_to_load
-    )
-
-    chunking_pipeline_cfg = get_chunking_config_for_api(request)
 
     assertion_cfg = dict(DEFAULT_ASSERTION_CONFIG)
     assertion_cfg["disable"] = request.no_assertion_detection

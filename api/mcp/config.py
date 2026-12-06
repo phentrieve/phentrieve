@@ -70,21 +70,29 @@ class MCPSettings(BaseSettings):
     model_config = {"env_prefix": "PHENTRIEVE_MCP_"}
 
 
+def _parse_env_bool(name: str) -> bool | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    return raw.strip().lower() in ("true", "1", "yes")
+
+
 def is_mcp_http_enabled() -> bool:
     """Check if MCP HTTP mounting is enabled.
 
-    Checks both PHENTRIEVE_MCP_ENABLE_HTTP and ENABLE_MCP_HTTP env vars
-    for flexibility in Docker configuration.
+    Reads both PHENTRIEVE_MCP_ENABLE_HTTP and ENABLE_MCP_HTTP live at call time
+    for flexibility in Docker configuration and runtime tests.
 
     Returns:
         True if MCP should be mounted at /mcp on the main API.
     """
-    # Check both env var formats for convenience
-    return settings.enable_http or os.getenv("ENABLE_MCP_HTTP", "").lower() in (
-        "true",
-        "1",
-        "yes",
-    )
+    mcp_env = _parse_env_bool("PHENTRIEVE_MCP_ENABLE_HTTP")
+    legacy_env = _parse_env_bool("ENABLE_MCP_HTTP")
+    if mcp_env is True or legacy_env is True:
+        return True
+    if mcp_env is False or legacy_env is False:
+        return False
+    return settings.enable_http
 
 
 # Singleton instance - import this to use settings

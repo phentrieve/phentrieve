@@ -44,7 +44,7 @@ class TestLoadEmbeddingModel:
         load_embedding_model()
 
         # Assert
-        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL)
+        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL, device="cpu")
         mock_model.to.assert_called_once_with("cpu")
 
     @patch("phentrieve.embeddings.SentenceTransformer")
@@ -87,73 +87,69 @@ class TestLoadEmbeddingModel:
         mock_model.to.assert_called_once_with("cpu")  # Should use explicit CPU
 
     @patch("phentrieve.embeddings.SentenceTransformer")
-    @patch("phentrieve.embeddings.torch.cuda.is_available")
-    def test_biolord_model_uses_explicit_trust_policy(self, mock_cuda, mock_st):
+    def test_biolord_model_uses_explicit_trust_policy(self, mock_st):
         """Test BioLORD model does not infer trust_remote_code from its name."""
         # Arrange
-        mock_cuda.return_value = False
         mock_model = Mock()
         mock_st.return_value = mock_model
 
         # Act
-        load_embedding_model(model_name=DEFAULT_BIOLORD_MODEL)
+        load_embedding_model(model_name=DEFAULT_BIOLORD_MODEL, device="cpu")
 
         # Assert
-        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL)
+        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL, device="cpu")
 
     @patch("phentrieve.embeddings.SentenceTransformer")
-    @patch("phentrieve.embeddings.torch.cuda.is_available")
-    def test_trust_remote_code_parameter(self, mock_cuda, mock_st):
+    def test_trust_remote_code_parameter(self, mock_st):
         """Test trust_remote_code parameter is respected."""
         # Arrange
-        mock_cuda.return_value = False
         mock_model = Mock()
         mock_st.return_value = mock_model
         custom_model = "some-custom/model"
 
         # Act
-        load_embedding_model(model_name=custom_model, trust_remote_code=True)
+        load_embedding_model(
+            model_name=custom_model, trust_remote_code=True, device="cpu"
+        )
 
         # Assert
-        mock_st.assert_called_once_with(custom_model, trust_remote_code=True)
+        mock_st.assert_called_once_with(
+            custom_model, trust_remote_code=True, device="cpu"
+        )
 
     @patch("phentrieve.embeddings.SentenceTransformer")
-    @patch("phentrieve.embeddings.torch.cuda.is_available")
-    def test_standard_model_loading(self, mock_cuda, mock_st):
+    def test_standard_model_loading(self, mock_st):
         """Test standard model loading without trust_remote_code."""
         # Arrange
-        mock_cuda.return_value = False
         mock_model = Mock()
         mock_st.return_value = mock_model
         standard_model = "sentence-transformers/all-MiniLM-L6-v2"
 
         # Act
-        load_embedding_model(model_name=standard_model)
+        load_embedding_model(model_name=standard_model, device="cpu")
 
         # Assert
-        mock_st.assert_called_once_with(standard_model)
+        mock_st.assert_called_once_with(standard_model, device="cpu")
 
     @patch("phentrieve.embeddings.SentenceTransformer")
-    @patch("phentrieve.embeddings.torch.cuda.is_available")
-    def test_pinned_revision_is_forwarded_to_sentence_transformers(
-        self, mock_cuda, mock_st
-    ):
+    def test_pinned_revision_is_forwarded_to_sentence_transformers(self, mock_st):
         """Test that a release build can request an immutable model revision."""
-        mock_cuda.return_value = False
         mock_model = Mock()
         mock_st.return_value = mock_model
         revision = "a" * 40
 
-        load_embedding_model(model_name="sentence-transformers/test", revision=revision)
+        load_embedding_model(
+            model_name="sentence-transformers/test", revision=revision, device="cpu"
+        )
 
-        mock_st.assert_called_once_with("sentence-transformers/test", revision=revision)
+        mock_st.assert_called_once_with(
+            "sentence-transformers/test", device="cpu", revision=revision
+        )
 
     @patch("phentrieve.embeddings.SentenceTransformer")
-    @patch("phentrieve.embeddings.torch.cuda.is_available")
     def test_pinned_custom_code_revision_is_forwarded_to_sentence_transformers(
-        self, mock_cuda, mock_st
+        self, mock_st
     ):
-        mock_cuda.return_value = False
         mock_model = Mock()
         mock_st.return_value = mock_model
 
@@ -162,10 +158,12 @@ class TestLoadEmbeddingModel:
             revision="a" * 40,
             code_revision="b" * 40,
             trust_remote_code=True,
+            device="cpu",
         )
 
         mock_st.assert_called_once_with(
             "example/custom",
+            device="cpu",
             revision="a" * 40,
             trust_remote_code=True,
             model_kwargs={"code_revision": "b" * 40},

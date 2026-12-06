@@ -10,7 +10,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from functools import lru_cache
 from typing import Any
 
@@ -29,7 +29,7 @@ NLP_MODELS: dict[str, Language | None] = {}
 _NLP_MODELS_LOCK = threading.Lock()
 
 
-class AssertionStatus(Enum):
+class AssertionStatus(StrEnum):
     """
     Enum representing possible assertion statuses for clinical text.
     """
@@ -252,8 +252,9 @@ def _is_cue_match(text_lower: str, cue_lower: str, index: int) -> bool:
     """
     if not cue_lower:
         return False
-    # Check character before the cue (must be start of string or non-alphanumeric)
-    if index > 0:
+    # Check character before the cue (must be start of string or non-alphanumeric,
+    # except clitic "n't" which attaches directly to the auxiliary: "doesn't", "can't")
+    if index > 0 and cue_lower != "n't":
         char_before = text_lower[index - 1]
         # A hyphen joins a compound ("follow-no"), so it is not a word boundary
         if char_before.isalnum() or char_before == "-":
@@ -721,8 +722,17 @@ class KeywordAssertionDetector(AssertionDetector):
                     # Note: Normality detection not part of ConText standard
                     # Add support for other categories (POSSIBLE_EXISTENCE, etc.) in future
 
+        # Mask PSEUDO spans (e.g. "normal pressure", "clear cell") before normality check
+        searchable_text = text_lower
+        for pseudo_start, pseudo_end in pseudo_spans:
+            searchable_text = (
+                searchable_text[:pseudo_start]
+                + " " * (pseudo_end - pseudo_start)
+                + searchable_text[pseudo_end:]
+            )
+
         # ConText doesn't define "normality" - use legacy normality detection
-        is_normal, normal_scopes = self._detect_normality_legacy(text_lower, lang)
+        is_normal, normal_scopes = self._detect_normality_legacy(searchable_text, lang)
 
         return is_negated, is_normal, negated_scopes, normal_scopes, negated_scope_texts
 
@@ -1145,6 +1155,8 @@ class DependencyAssertionDetector(AssertionDetector):
 
         # Resources already loaded at top of function (performance fix)
         for token in doc:
+            if any(start <= token.idx < end for start, end in pseudo_spans):
+                continue
             token_text = token.text.lower()
             if (
                 token_text in single_token_norm_cues
@@ -1157,7 +1169,7 @@ class DependencyAssertionDetector(AssertionDetector):
 
         # Check multi-token normality expressions once per chunk with word boundaries
         for norm_cue in multi_token_norm_cues:
-            span = _find_cue_span(chunk_lower, norm_cue)
+            span = _find_cue_span(searchable_text, norm_cue)
             if span is not None:
                 start_idx = max(0, span[0] - 30)
                 end_idx = min(len(chunk), span[1] + 30)

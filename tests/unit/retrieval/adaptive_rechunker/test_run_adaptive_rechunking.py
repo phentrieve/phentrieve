@@ -9,6 +9,9 @@ from phentrieve.retrieval.adaptive_rechunker import (
     AdaptiveRechunkingResult,
     run_adaptive_rechunking,
 )
+from phentrieve.text_processing.hpo_extraction_orchestrator import (
+    _NON_PHENOTYPE_OVERFETCH,
+)
 
 
 def make_raw(similarities: list[float]) -> dict:
@@ -117,7 +120,7 @@ class TestRunAdaptiveRechunking:
 
         retriever.query_batch_multi_vector.assert_called_once()
         call_kwargs = retriever.query_batch_multi_vector.call_args.kwargs
-        assert call_kwargs["n_results"] == 6
+        assert call_kwargs["n_results"] == 6 + _NON_PHENOTYPE_OVERFETCH
         assert call_kwargs["texts"]
         retriever.query_batch.assert_not_called()
 

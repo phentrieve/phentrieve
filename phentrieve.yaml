@@ -87,8 +87,8 @@ benchmark:
 
 hpo_data:
   # HPO ontology version to download
-  # Version string from HPO releases (e.g., "v2025-03-03")
-  version: "v2025-03-03"
+  # Version string from HPO releases (e.g., "v2026-09-01")
+  version: "v2026-09-01"
 
   # Base URL for HPO releases on GitHub
   base_url: "https://github.com/obophenotype/human-phenotype-ontology/releases/download"

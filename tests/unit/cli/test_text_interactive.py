@@ -36,8 +36,14 @@ def test_interactive_text_mode_passes_assertion_preference(monkeypatch) -> None:
         lambda **kwargs: object(),
     )
     monkeypatch.setattr(
-        "phentrieve.cli.text_interactive.orchestrate_hpo_extraction",
-        lambda **kwargs: ([], []),
+        "phentrieve.cli.text_interactive.run_full_text_service",
+        lambda **kwargs: {
+            "meta": {},
+            "processed_chunks": [],
+            "aggregated_hpo_terms": [],
+            "family_history_findings": [],
+            "other_person_findings": [],
+        },
     )
     monkeypatch.setattr(
         "phentrieve.cli.text_interactive._display_interactive_text_results",

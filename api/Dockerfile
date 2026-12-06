@@ -43,6 +43,7 @@ ARG SQLITE_SHA3_256=9b2b1e73f577def1d5b75c5541555a7f42e6e073ad19f7a9118478389c9b
 # Pre-built data bundle URL (Mode 1)
 # Default: BioLORD multivector bundle - recommended model/index.
 ARG BUNDLE_URL="https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz"
+ARG BUNDLE_SHA256=""
 
 # Build indexes from scratch (Mode 2) - requires BUNDLE_URL=""
 ARG BUILD_INDEXES="false"
@@ -134,7 +135,7 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 #   bypass in sdist via Unicode normalization collision)
 # - setuptools >= 78.1.1 fixes CVE-2025-47273 (path traversal/arbitrary file write)
 # - setuptools >= 70.0.0 fixes CVE-2024-6345 (path traversal) and CVE-2022-40897 (RCE)
-# - pip >= 24.1 fixes symbolic link extraction vulnerability
+# - pip >= 26.2 fixes symbolic link extraction and archive security vulnerabilities
 #
 # The floor MUST name the patched release rather than an older one. `--upgrade` against
 # a low floor resolves to whatever is newest when BuildKit first materialises this layer,
@@ -147,7 +148,7 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 # (enforced by tests/unit/test_dependency_security_policy.py).
 # hadolint ignore=DL3042,DL3013
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --upgrade "pip>=24.1" "setuptools>=84.1.0" wheel
+    pip install --upgrade "pip>=26.2" "setuptools>=84.1.0" wheel
 
 WORKDIR /build
 
@@ -165,7 +166,7 @@ ENV UV_PROJECT_ENVIRONMENT=$VIRTUAL_ENV \
 # shortcut: CPU torch wheel pinned by exact version over HTTPS (not hash) to skip 4.6 GB CUDA wheels, upgrade to uv hash-pinned CPU index if compliance requires full wheel hashes.
 RUN --mount=type=cache,target=/root/.cache/uv \
     set -eu; \
-    EXTRAS="--extra api --extra mcp --extra llm"; \
+    EXTRAS="--extra api --extra mcp --extra llm --extra phenopackets"; \
     REQS="$(uv export --frozen --no-dev --no-hashes --no-emit-project $EXTRAS)"; \
     TORCH="$(printf '%s\n' "$REQS" | sed -nE 's/^torch==([^ ;]+).*/\1/p')"; \
     SKIP="$(printf '%s\n' "$REQS" | sed -nE 's/^(torch|triton|nvidia-[a-z0-9-]+)==.*/--no-install-package \1/p')"; \
@@ -184,6 +185,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION}@${PYTHON_DIGEST} AS data-bundle-false
 
 ARG BUNDLE_URL
+ARG BUNDLE_SHA256
 
 # hadolint ignore=DL3008
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -200,6 +202,9 @@ RUN set -euxo pipefail && \
     if [ -n "$BUNDLE_URL" ]; then \
         echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
         wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
+        if [ -n "${BUNDLE_SHA256}" ]; then \
+            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c -; \
+        fi && \
         tar -xzf bundle.tar.gz && \
         rm bundle.tar.gz && \
         ls -la /data/; \
@@ -213,6 +218,7 @@ SHELL ["/bin/sh", "-c"]
 FROM python-builder AS data-bundle-true
 
 ARG BUNDLE_URL
+ARG BUNDLE_SHA256
 ARG BUILD_MODEL
 
 # hadolint ignore=DL3008
@@ -237,6 +243,9 @@ RUN set -euxo pipefail && \
     if [ -n "$BUNDLE_URL" ]; then \
         echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
         wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
+        if [ -n "${BUNDLE_SHA256}" ]; then \
+            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c -; \
+        fi && \
         tar -xzf bundle.tar.gz && \
         rm bundle.tar.gz && \
         ls -la /data/; \

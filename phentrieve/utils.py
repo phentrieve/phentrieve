@@ -318,28 +318,54 @@ def load_user_config() -> dict:
     return config if config else {}  # Ensure returning dict
 
 
+_CONFIG_KEY_ENV_MAP: dict[str, tuple[str, str | None]] = {
+    "data_dir": ("PHENTRIEVE_DATA_DIR", None),
+    "index_dir": ("PHENTRIEVE_INDEX_DIR", "indexes"),
+    "results_dir": ("PHENTRIEVE_RESULTS_DIR", "results"),
+}
+
+
 def resolve_data_path(
     cli_path: str | None = None,
     config_key: str | None = None,
     default_func: Callable | None = None,
+    ensure_exists: bool = True,
 ) -> Path:
-    """Resolves data paths based on priority: CLI > User Config > Default."""
-    user_config = load_user_config()
-
+    """Resolves data paths based on priority: CLI > Env Var > User Config > Default."""
     # 1. CLI Argument
     if cli_path:
         path = Path(cli_path).expanduser().resolve()
         logging.debug(f"Using path from CLI arg '{cli_path}': {path}")
-        os.makedirs(path, exist_ok=True)  # Ensure dir exists if specified via CLI
+        if ensure_exists:
+            os.makedirs(path, exist_ok=True)
         return path
 
-    # 2. User Config File
+    # 2. Explicit Environment Variables for known config keys
+    if config_key and config_key in _CONFIG_KEY_ENV_MAP:
+        specific_env, root_subdir = _CONFIG_KEY_ENV_MAP[config_key]
+        env_specific = os.getenv(specific_env)
+        env_root = os.getenv("PHENTRIEVE_DATA_ROOT_DIR")
+        env_path: Path | None = None
+        if env_specific:
+            env_path = Path(env_specific)
+        elif env_root:
+            env_path = Path(env_root) / root_subdir if root_subdir else Path(env_root)
+        if env_path is not None:
+            path = env_path.expanduser().resolve()
+            logging.debug(f"Using path from environment for '{config_key}': {path}")
+            if ensure_exists:
+                os.makedirs(path, exist_ok=True)
+            return path
+
+    # 3. User Config File
+    user_config = load_user_config()
     if config_key and config_key in user_config:
         path_str = user_config[config_key]
         if isinstance(path_str, str):
             path = Path(path_str).expanduser().resolve()
             logging.debug(f"Using path from config file key '{config_key}': {path}")
-            os.makedirs(path, exist_ok=True)  # Ensure dir exists via config
+            if ensure_exists:
+                os.makedirs(path, exist_ok=True)
             return path
         else:
             logging.warning(
@@ -347,7 +373,7 @@ def resolve_data_path(
                 f"in config file. Using default."
             )
 
-    # 3. Default Function
+    # 4. Default Function
     if default_func:
         result = default_func()
         path = (
@@ -356,12 +382,14 @@ def resolve_data_path(
         logging.debug(
             f"Using default path from function {default_func.__name__}: {path}"
         )
-        # Ensure default directories exist
-        try:
-            os.makedirs(path, exist_ok=True)
-        except OSError as e:
-            logging.error(f"Could not create default directory {path}: {e}")
-            raise OSError(f"Failed to establish default data directory: {path}") from e
+        if ensure_exists:
+            try:
+                os.makedirs(path, exist_ok=True)
+            except OSError as e:
+                logging.error(f"Could not create default directory {path}: {e}")
+                raise OSError(
+                    f"Failed to establish default data directory: {path}"
+                ) from e
         return path
 
     # Fallback

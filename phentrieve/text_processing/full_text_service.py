@@ -31,6 +31,7 @@ from phentrieve.llm.config import (
 )
 from phentrieve.llm.evidence_offsets import is_located
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline, _render_phase1_user_prompt
+from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
 from phentrieve.llm.preprocessing import (
     build_extraction_groups,
     build_grounded_chunks_from_text_pipeline,
@@ -784,13 +785,26 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         "sbert_model_for_semantic_chunking", None
     )
 
+    from phentrieve.retrieval.model_policy import lookup_release_model_spec
+
+    def _load_model_with_policy(model_name: str) -> Any:
+        spec = lookup_release_model_spec(model_name)
+        if spec is not None:
+            return load_embedding_model(
+                model_name,
+                trust_remote_code=spec.trust_remote_code,
+                revision=spec.revision,
+                code_revision=spec.code_revision,
+            )
+        return load_embedding_model(model_name)
+
     if text_pipeline is None:
         if chunking_pipeline_config is None:
             from phentrieve.config import get_default_chunk_pipeline_config
 
             chunking_pipeline_config = get_default_chunk_pipeline_config()
         if sbert_model_for_semantic_chunking is None:
-            sbert_model_for_semantic_chunking = load_embedding_model(
+            sbert_model_for_semantic_chunking = _load_model_with_policy(
                 retrieval_model_name
             )
 
@@ -803,7 +817,7 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
 
     if retriever is None:
         if sbert_model_for_semantic_chunking is None:
-            sbert_model_for_semantic_chunking = load_embedding_model(
+            sbert_model_for_semantic_chunking = _load_model_with_policy(
                 retrieval_model_name
             )
         retriever = DenseRetriever.from_model_name(
@@ -868,24 +882,42 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         == FAMILY_EXPERIENCER
     }
     if family_idx:
-        aggregated_results, family_results = (
-            orchestrate_hpo_extraction(
-                text_chunks=text_chunks,
-                retriever=retriever,
-                num_results_per_chunk=num_results_per_chunk,
-                chunk_retrieval_threshold=chunk_retrieval_threshold,
-                language=language,
-                top_term_per_chunk=top_term_per_chunk,
-                min_confidence_for_aggregated=min_confidence_for_aggregated,
-                assertion_statuses=assertion_statuses,
-                include_details=include_details,
-                precomputed_query_results=[
-                    result if (idx in family_idx) == family else {}
-                    for idx, result in enumerate(raw_query_results)
-                ],
-                chunk_negated_scope_texts=chunk_negated_scope_texts,
-            ).aggregated_results
-            for family in (False, True)
+        from phentrieve.text_processing._hpo_extraction_helpers import (
+            aggregate_and_rank,
+            build_evidence_map,
+            load_term_details,
+        )
+
+        proband_chunks = [c for c in chunk_results if c["chunk_idx"] not in family_idx]
+        family_chunks = [c for c in chunk_results if c["chunk_idx"] in family_idx]
+        all_hpo_ids = {
+            match["id"]
+            for chunk_result in chunk_results
+            for match in chunk_result.get("matches", [])
+        }
+        synonyms_cache, definitions_cache = load_term_details(
+            all_hpo_ids=all_hpo_ids,
+            include_details=include_details,
+        )
+        aggregated_results = aggregate_and_rank(
+            evidence_map=build_evidence_map(
+                chunk_results=proband_chunks,
+                hpo_synonyms_cache=synonyms_cache,
+            ),
+            min_confidence_for_aggregated=min_confidence_for_aggregated,
+            hpo_synonyms_cache=synonyms_cache,
+            hpo_definitions_cache=definitions_cache,
+            include_details=include_details,
+        )
+        family_results = aggregate_and_rank(
+            evidence_map=build_evidence_map(
+                chunk_results=family_chunks,
+                hpo_synonyms_cache=synonyms_cache,
+            ),
+            min_confidence_for_aggregated=min_confidence_for_aggregated,
+            hpo_synonyms_cache=synonyms_cache,
+            hpo_definitions_cache=definitions_cache,
+            include_details=include_details,
         )
         for term in family_results:
             term["experiencer"] = FAMILY_EXPERIENCER
@@ -909,6 +941,7 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
             min_confidence_for_aggregated=min_confidence_for_aggregated,
             include_details=include_details,
             assertion_statuses=assertion_statuses,
+            top_term_per_chunk=top_term_per_chunk,
         )
         processed_chunks = rechunk.processed_chunks
         # When the rechunker reports no kept subdivisions it returns an empty
@@ -1139,6 +1172,29 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         document_text=text,
         include_modifier_fields=extract_modifiers,
     )
+    if kwargs.get("include_details"):
+        from phentrieve.text_processing._hpo_extraction_helpers import (
+            load_term_details,
+        )
+
+        all_term_lists = (adapted_terms, adapted_family, adapted_other)
+        hpo_ids = {
+            str(term["id"])
+            for terms in all_term_lists
+            for term in terms
+            if term.get("id")
+        }
+        synonyms_cache, definitions_cache = load_term_details(
+            all_hpo_ids=hpo_ids,
+            include_details=True,
+        )
+        for terms in all_term_lists:
+            for term in terms:
+                hpo_id = str(term.get("id") or "")
+                if not hpo_id:
+                    continue
+                term["definition"] = definitions_cache.get(hpo_id)
+                term["synonyms"] = synonyms_cache.get(hpo_id, [])
     adapted_chunks = _adapt_llm_processed_chunks(grounded_chunks, adapted_terms)
 
     meta_payload: dict[str, Any] = {
@@ -1283,10 +1339,6 @@ _DEFAULT_FULL_TEXT_SERVICE = FullTextService(
     standard_backend=run_standard_backend,
     llm_backend=run_llm_backend,
 )
-
-
-class LLMRequestCancelledError(RuntimeError):
-    """The caller went away; remaining paid LLM calls are skipped."""
 
 
 class LLMCancelToken(threading.Event):

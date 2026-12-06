@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +204,43 @@ def _validate_document_benchmark_payload(
         },
         "documents": documents,
     }
+
+
+def canonicalize_gold_ids(
+    ids: list[str],
+    alias_map: Mapping[str, str],
+    active_ids: Collection[str] | None = None,
+    root_ids: Collection[str] | None = None,
+) -> tuple[list[str], dict[str, int]]:
+    """Canonicalize gold HPO IDs using a preloaded alias map (pure, no DB I/O).
+
+    Remaps aliases to their canonical active IDs, deduplicates in order, drops
+    explicit ``root_ids`` when provided, and counts IDs missing from ``active_ids``
+    without silently discarding them.
+    """
+    stats = {"remapped": 0, "dropped_root": 0, "missing": 0, "deduped": 0}
+    canonical: list[str] = []
+    seen: set[str] = set()
+    for raw_id in ids:
+        term_id = raw_id.strip() if isinstance(raw_id, str) else str(raw_id)
+        if not term_id:
+            continue
+        if term_id in alias_map:
+            resolved = alias_map[term_id]
+            if resolved != term_id:
+                stats["remapped"] += 1
+            term_id = resolved
+        if root_ids is not None and term_id in root_ids:
+            stats["dropped_root"] += 1
+            continue
+        if active_ids is not None and term_id not in active_ids:
+            stats["missing"] += 1
+        if term_id in seen:
+            stats["deduped"] += 1
+            continue
+        seen.add(term_id)
+        canonical.append(term_id)
+    return canonical, stats
 
 
 def parse_gold_terms(gold_hpo_terms: list[Any]) -> list[tuple[str, str]]:

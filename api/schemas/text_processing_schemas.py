@@ -1,22 +1,26 @@
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from phentrieve.config import (
-    DEFAULT_ASSERTION_CONFIG,
+    DEFAULT_ASSERTION_PREFERENCE,
     DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
     DEFAULT_CHUNKING_STRATEGY,
-    DEFAULT_LANGUAGE,
     DEFAULT_MIN_CONFIDENCE_AGGREGATED,
-    DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
     DEFAULT_MODEL,
     DEFAULT_NUM_RESULTS,
-    DEFAULT_SPLITTING_THRESHOLD,
-    DEFAULT_STEP_SIZE_TOKENS,
-    DEFAULT_WINDOW_SIZE_TOKENS,
+    AssertionPreference,
 )
 from phentrieve.modifier_models import CURIE_PATTERN, ModifierSource
 from phentrieve.retrieval.adaptive_rechunker import AdaptiveRechunkingProfileBlock
+from phentrieve.text_processing.config_resolver import KNOWN_CHUNK_STRATEGIES
 
 # ~70 kB took ~14 s on CPU; 50k chars keeps one request well under the 180 s timeout.
 MAX_TEXT_CHARS = 50_000
@@ -51,9 +55,9 @@ class TextProcessingRequest(BaseModel):
         description="Extract clinical modifiers for findings (LLM backend only; opt-in).",
     )
     language: str | None = Field(
-        default=DEFAULT_LANGUAGE,
+        default=None,
         pattern=r"^(?:auto|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?)$",
-        description="ISO 639-1 language code of the text (e.g., 'en', 'de'). If None, language detection might be attempted.",
+        description="ISO 639-1 language code of the text (e.g., 'en', 'de'). If None, language detection is attempted.",
     )
 
     # Chunking Configuration
@@ -63,26 +67,29 @@ class TextProcessingRequest(BaseModel):
         json_schema_extra={"example": "sliding_window_punct_conj_cleaned"},
     )
 
-    # Sliding window chunking parameters
+    # Sliding window chunking parameters (None preserves strategy/profile defaults)
     window_size: int | None = Field(
-        default=DEFAULT_WINDOW_SIZE_TOKENS,
+        default=None,
         ge=1,
+        le=100,
         description="Sliding window size in tokens.",
     )
     step_size: int | None = Field(
-        default=DEFAULT_STEP_SIZE_TOKENS,
+        default=None,
         ge=1,
+        le=100,
         description="Sliding window step size in tokens.",
     )
     split_threshold: float | None = Field(
-        default=DEFAULT_SPLITTING_THRESHOLD,
+        default=None,
         ge=0.0,
         le=1.0,
         description="Similarity threshold for splitting (0-1).",
     )
     min_segment_length: int | None = Field(
-        default=DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+        default=None,
         ge=1,
+        le=500,
         description="Minimum segment length in words for sliding window.",
     )
 
@@ -118,9 +125,9 @@ class TextProcessingRequest(BaseModel):
     no_assertion_detection: bool | None = Field(
         default=False, description="Disable assertion detection."
     )
-    assertion_preference: str | None = Field(
-        default=cast(str, DEFAULT_ASSERTION_CONFIG.get("preference", "dependency")),
-        description="Assertion detection preference ('dependency' or 'keyword').",
+    assertion_preference: AssertionPreference | None = Field(
+        default=DEFAULT_ASSERTION_PREFERENCE,
+        description="Assertion detection preference ('dependency', 'keyword', or 'any_negative').",
     )
 
     # Aggregation
@@ -161,6 +168,17 @@ class TextProcessingRequest(BaseModel):
             "summary block when the feature triggers."
         ),
     )
+
+    @field_validator("chunking_strategy")
+    @classmethod
+    def validate_chunking_strategy(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in KNOWN_CHUNK_STRATEGIES:
+            allowed = ", ".join(KNOWN_CHUNK_STRATEGIES)
+            raise ValueError(
+                f"Unsupported chunking_strategy: {value!r}. Allowed values: {allowed}."
+            )
+        return normalized
 
     @property
     def text_content(self) -> str:

@@ -17,6 +17,24 @@
         <div v-if="selectedText" class="annotation-action-popover__selection">
           {{ selectedText }}
         </div>
+        <div
+          v-if="mode !== 'selection' && annotations.length > 1"
+          class="annotation-action-popover__switcher"
+          data-testid="annotation-switcher"
+        >
+          <v-chip
+            v-for="ann in annotations"
+            :key="ann.id"
+            size="x-small"
+            label
+            :color="ann.id === activeAnnotationId ? 'primary' : undefined"
+            :variant="ann.id === activeAnnotationId ? 'flat' : 'outlined'"
+            :data-testid="`annotation-switcher-item-${ann.id}`"
+            @click.stop="emit('select-annotation', ann.id)"
+          >
+            {{ ann.label }} ({{ ann.hpoId }})
+          </v-chip>
+        </div>
       </div>
 
       <v-divider class="annotation-action-popover__divider" />
@@ -77,6 +95,14 @@ defineProps({
     type: String,
     default: null,
   },
+  annotations: {
+    type: Array,
+    default: () => [],
+  },
+  activeAnnotationId: {
+    type: String,
+    default: null,
+  },
   selectedText: {
     type: String,
     default: '',
@@ -92,6 +118,7 @@ defineProps({
 });
 
 const emit = defineEmits([
+  'select-annotation',
   'change-term',
   'remove-annotation',
   'add-to-collection',
@@ -167,6 +194,13 @@ function handleAction(action) {
   overflow: hidden;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+}
+
+.annotation-action-popover__switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.15rem;
 }
 
 .annotation-action-popover__divider {

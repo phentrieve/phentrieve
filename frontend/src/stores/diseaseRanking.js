@@ -13,7 +13,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import PhentrieveService from '../services/PhentrieveService';
 import { logService } from '../services/logService';
-import { isExcluded, isUncertain } from '../composables/usePhenotypeCollection';
+import { isAffirmed, isExcluded, isUncertain } from '../composables/usePhenotypeCollection';
 
 export const RANK_DEBOUNCE_MS = 400;
 export const RANK_TOP_K = 20;
@@ -48,12 +48,9 @@ export function buildProfile(phenotypes) {
   };
 }
 
-// Collection and B0 export vocabulary (phentrieve/assertion_vocab.py) for a present finding.
-const AFFIRMED_ASSERTIONS = new Set(['', 'affirmed', 'present', 'yes', 'positive', 'confirmed']);
-
 /**
- * Maps a collected phenotype to the API profile term. Excluded and uncertain use the
- * same sets as the Phenopacket export; 'unknown' and any unrecognized status fail
+ * Maps a collected phenotype to the API profile term. Excluded, uncertain and affirmed
+ * share the Phenopacket export vocabulary; 'unknown' and any unrecognized status fail
  * closed to 'uncertain', so they are never scored as present by default.
  */
 export function toProfileTerm(phenotype) {
@@ -61,14 +58,7 @@ export function toProfileTerm(phenotype) {
   let assertion = 'uncertain';
   if (isExcluded(status)) assertion = 'negated';
   else if (isUncertain(status)) assertion = 'uncertain';
-  else if (
-    AFFIRMED_ASSERTIONS.has(
-      String(status ?? '')
-        .trim()
-        .toLowerCase()
-    )
-  )
-    assertion = 'affirmed';
+  else if (isAffirmed(status)) assertion = 'affirmed';
   return { hpo_id: phenotype.hpo_id, assertion };
 }
 

@@ -34,7 +34,7 @@ def _try_run_standard(text: str, **kwargs: object) -> dict[str, Any] | None:
 
     try:
         return dict(run_standard_backend(text=text, **kwargs))
-    except Exception:  # noqa: BLE001 - tolerate missing index / model in CI
+    except (FileNotFoundError, OSError, ConnectionError):
         return None
 
 

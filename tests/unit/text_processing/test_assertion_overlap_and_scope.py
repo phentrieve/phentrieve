@@ -114,7 +114,10 @@ class TestNegatedScopeCallerParity:
             def __init__(self, **_kwargs: Any) -> None:
                 pass
 
-            def process(self, raw_text: str) -> list[dict[str, Any]]:
+            def process(
+                self, raw_text: str, include_positions: bool = False
+            ) -> list[dict[str, Any]]:
+                del include_positions
                 return [
                     {
                         "text": raw_text,
@@ -123,9 +126,13 @@ class TestNegatedScopeCallerParity:
                     }
                 ]
 
-        def fake_orchestrate(**kwargs: Any) -> tuple[list[Any], list[Any]]:
+        def fake_orchestrate(**kwargs: Any) -> MagicMock:
             captured.update(kwargs)
-            return ([], [])
+            return MagicMock(
+                aggregated_results=[],
+                chunk_results=[],
+                raw_query_results=[],
+            )
 
         monkeypatch.setattr(
             "phentrieve.cli.text_interactive.resolve_chunking_pipeline_config",
@@ -142,7 +149,7 @@ class TestNegatedScopeCallerParity:
             "phentrieve.embeddings.load_embedding_model", lambda **_kwargs: object()
         )
         monkeypatch.setattr(
-            "phentrieve.cli.text_interactive.orchestrate_hpo_extraction",
+            "phentrieve.text_processing.hpo_extraction_orchestrator.orchestrate_hpo_extraction",
             fake_orchestrate,
         )
         monkeypatch.setattr(

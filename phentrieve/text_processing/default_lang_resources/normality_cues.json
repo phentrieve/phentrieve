@@ -4,12 +4,10 @@
         "unremarkable",
         "within normal limits",
         "wnl",
-        "clear ",
+        "clear",
         "no evidence of ",
         "nev",
         "resolved",
-        "absent",
-        " unremarkable",
         "no acute process",
         "no significant findings"
     ],
@@ -17,7 +15,6 @@
         "normal",
         "unauffällig",
         "o.B.",
-        "oB",
         "ohne Befund",
         "im Normbereich",
         "reizlos",
@@ -37,8 +34,6 @@
         "aucune anomalie",
         "pas d'anomalie",
         "résolu",
-        "absent",
-        "absente",
         "aspect normal"
     ],
     "es": [
@@ -49,7 +44,6 @@
         "sin alteraciones",
         "resuelta",
         "resuelto",
-        "ausente",
         "dentro de límites normales",
         "no se observan alteraciones"
     ],
@@ -60,7 +54,6 @@
         "g.b.",
         "niet afwijkend",
         "opgelost",
-        "afwezig",
         "binnen normale grenzen",
         "geen afwijkingen"
     ]

@@ -131,11 +131,14 @@ export default {
     },
   },
   watch: {
-    visible(newVal) {
-      this.isVisible = newVal;
-      if (newVal) {
-        this.updateTutorialState();
-      }
+    visible: {
+      immediate: true,
+      handler(newVal) {
+        this.isVisible = newVal;
+        if (newVal) {
+          this.updateTutorialState();
+        }
+      },
     },
   },
   mounted() {
@@ -147,19 +150,12 @@ export default {
       this.updateHighlight();
     });
 
-    tutorialService.onComplete(() => {
-      this.hideTutorial();
-    });
-
-    tutorialService.onSkip(() => {
-      this.hideTutorial();
-    });
-
     // Listen for window resize to update positions
     window.addEventListener('resize', this.updateHighlight);
     window.addEventListener('keydown', this.onKeydown);
   },
   beforeUnmount() {
+    tutorialService.onStepChange(null);
     window.removeEventListener('resize', this.updateHighlight);
     window.removeEventListener('keydown', this.onKeydown);
   },
@@ -247,16 +243,20 @@ export default {
       this.cardPosition = { top, left };
     },
     nextStep() {
-      tutorialService.next();
+      if (tutorialService.next() === false) {
+        this.hideTutorial();
+      }
     },
     previousStep() {
       tutorialService.previous();
     },
     skipTutorial() {
       tutorialService.skip();
+      this.hideTutorial();
     },
     finishTutorial() {
       tutorialService.complete();
+      this.hideTutorial();
     },
     hideTutorial() {
       this.isVisible = false;

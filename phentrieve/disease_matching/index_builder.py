@@ -1,8 +1,8 @@
 """Build the disease index from HPO release files and MONDO.
 
-Parsing reproduces the VarLens phenotype scoring v2 tables (HPO DB builder v6;
-issue #451): the conformance test checks that an index built without the ORPHA
-merge scores identically to the frozen VarLens reference output.
+Parsing produces Phentrieve's Resnik phenotype scoring v2 tables: the conformance
+tests check that an index built without the ORPHA merge matches the frozen reference
+output.
 """
 
 from __future__ import annotations

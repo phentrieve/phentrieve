@@ -200,6 +200,7 @@ export const useFullTextCurationStore = defineStore(
                         const cleanedMod = { ...mod };
                         delete cleanedMod.evidence_text;
                         delete cleanedMod.qualifier_surface_text;
+                        delete cleanedMod.segments;
                         return cleanedMod;
                       });
                     }

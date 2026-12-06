@@ -1,25 +1,19 @@
 import { watch } from 'vue';
 import { createI18n } from 'vue-i18n';
 
-// Import locale files explicitly to ensure they're included in the production build
+// Bundle English eagerly as default/fallback; lazy-load other locales on demand.
 import en from './locales/en.json';
-import fr from './locales/fr.json';
-import es from './locales/es.json';
-import de from './locales/de.json';
-import nl from './locales/nl.json';
 
-// Create messages object directly with imported locales
-const messages = {
-  en,
-  fr,
-  es,
-  de,
-  nl,
+const LOCALE_LOADERS = {
+  de: () => import('./locales/de.json'),
+  fr: () => import('./locales/fr.json'),
+  es: () => import('./locales/es.json'),
+  nl: () => import('./locales/nl.json'),
 };
-const supportedLocales = new Set(Object.keys(messages));
+const supportedLocales = new Set(['en', ...Object.keys(LOCALE_LOADERS)]);
 
 // Determine initial locale: localStorage > browser language > default ('en')
-let initialLocale = 'en'; // Default
+export let initialLocale = 'en'; // Default
 try {
   const savedLang = localStorage.getItem('phentrieve-lang');
   if (savedLang && supportedLocales.has(savedLang)) {
@@ -36,9 +30,9 @@ try {
 
 const i18n = createI18n({
   legacy: false, // Use Composition API features by default
-  locale: initialLocale,
+  locale: 'en',
   fallbackLocale: 'en',
-  messages: messages,
+  messages: { en },
 
   // Critical: Ensure $t is available in Options API components
   globalInjection: true,
@@ -53,10 +47,18 @@ const i18n = createI18n({
   missingWarn: import.meta.env.MODE !== 'production', // Show missing warnings only in dev
   fallbackWarn: import.meta.env.MODE !== 'production', // Show fallback warnings only in dev
   escapeParameter: true, // Escape HTML in parameters for security
-  // Silent option to avoid console errors
-  silentTranslationWarn: true,
-  silentFallbackWarn: true,
 });
+
+export async function loadLocale(code) {
+  const target = supportedLocales.has(code) ? code : 'en';
+  if (target !== 'en' && !i18n.global.availableLocales.includes(target)) {
+    // eslint-disable-next-line security/detect-object-injection
+    const mod = await LOCALE_LOADERS[target]();
+    i18n.global.setLocaleMessage(target, mod.default ?? mod);
+  }
+  i18n.global.locale.value = target;
+  return target;
+}
 
 // Keep <html lang> in sync so screen readers and hyphenation use the active language
 watch(

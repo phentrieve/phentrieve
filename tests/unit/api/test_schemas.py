@@ -261,7 +261,7 @@ class TestTextProcessingRequest:
 
         # Assert
         assert req.text_content == "patient has seizures"
-        assert req.language == "en"  # Defaults to DEFAULT_LANGUAGE
+        assert req.language is None  # None enables auto-detection
         assert req.chunking_strategy == "sliding_window_punct_conj_cleaned"  # Default
 
     def test_text_processing_request_rejects_over_long_text(self):

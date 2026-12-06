@@ -12,6 +12,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useFullTextCurationStore } from './fullTextCuration';
 import { useDiseaseRankingStore } from './diseaseRanking';
+import { isExcluded } from '../composables/usePhenotypeCollection';
 
 /**
  * Storage key for persistence - must match persist.key config
@@ -75,6 +76,7 @@ function sanitizePersistedTerms(terms) {
     const sanitized = { ...term };
     delete sanitized.evidence_text;
     delete sanitized.qualifier_surface_text;
+    delete sanitized.segments;
     if (Array.isArray(sanitized.text_attributions)) {
       sanitized.text_attributions = sanitizePersistedAttributions(sanitized.text_attributions);
     }
@@ -121,11 +123,18 @@ function stripSessionOnlyRawQueries(state) {
 
   return {
     ...state,
+    collectedPhenotypes: sanitizePersistedTerms(state.collectedPhenotypes),
     queryHistory: Array.isArray(state.queryHistory)
-      ? state.queryHistory.map(({ rawQuerySessionOnly: _rawQuerySessionOnly, ...item }) => ({
-          ...item,
-          response: sanitizePersistedResponse(item.response),
-        }))
+      ? state.queryHistory.map(
+          ({
+            rawQuerySessionOnly: _rawQuerySessionOnly,
+            submittedQuerySessionOnly: _submittedQuerySessionOnly,
+            ...item
+          }) => ({
+            ...item,
+            response: sanitizePersistedResponse(item.response),
+          })
+        )
       : state.queryHistory,
   };
 }
@@ -135,15 +144,21 @@ function sanitizeHydratedQueryHistory(queryHistory) {
     return [];
   }
 
-  return queryHistory.map(({ rawQuerySessionOnly: _rawQuerySessionOnly, ...item }) => ({
-    ...item,
-    // A request still in flight at reload can never finish; stop its spinner
-    ...(item.loading && !item.response
-      ? { loading: false, error: item.error || { userMessageKey: 'errors.requestInterrupted' } }
-      : {}),
-    query: REDACTED_QUERY_PLACEHOLDER,
-    redactedQuery: normalizeRedactedQuery(item.redactedQuery),
-  }));
+  return queryHistory.map(
+    ({
+      rawQuerySessionOnly: _rawQuerySessionOnly,
+      submittedQuerySessionOnly: _submittedQuerySessionOnly,
+      ...item
+    }) => ({
+      ...item,
+      // A request still in flight at reload can never finish; stop its spinner
+      ...(item.loading && !item.response
+        ? { loading: false, error: item.error || { userMessageKey: 'errors.requestInterrupted' } }
+        : {}),
+      query: REDACTED_QUERY_PLACEHOLDER,
+      redactedQuery: normalizeRedactedQuery(item.redactedQuery),
+    })
+  );
 }
 
 export const useConversationStore = defineStore(
@@ -396,8 +411,9 @@ export const useConversationStore = defineStore(
         phenotype = collectedPhenotypes.value[index];
       }
       if (phenotype) {
-        phenotype.assertion_status =
-          phenotype.assertion_status === 'negated' ? 'affirmed' : 'negated';
+        phenotype.assertion_status = isExcluded(phenotype.assertion_status)
+          ? 'affirmed'
+          : 'negated';
       }
     }
 

@@ -6,6 +6,7 @@ correspond to HPO terms, supporting attribution of phenotype observations to
 specific parts of the text.
 """
 
+import functools
 import logging
 import re
 from typing import Any
@@ -13,6 +14,15 @@ from typing import Any
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
+
+
+@functools.lru_cache(maxsize=4096)
+def _compile_phrase_pattern(phrase: str) -> re.Pattern[str]:
+    """Compile a case-insensitive phrase regex with conditional word boundaries."""
+    pre = r"(?<!\w)" if (phrase[0].isalnum() or phrase[0] == "_") else ""
+    suf = r"(?!\w)" if (phrase[-1].isalnum() or phrase[-1] == "_") else ""
+    escaped_phrase = re.escape(phrase).replace(r"\ ", r"\s+")
+    return re.compile(f"{pre}{escaped_phrase}{suf}", re.IGNORECASE)
 
 
 def get_text_attributions(
@@ -55,15 +65,17 @@ def get_text_attributions(
 
     # Keep track of matched spans to avoid duplicates
     matched_spans: set[tuple[int, int]] = set()
+    norm_source = " ".join(source_chunk_text.casefold().split())
 
     for phrase in search_phrases:
+        clean_phrase = " ".join(phrase.split())
+        if not clean_phrase or clean_phrase.casefold() not in norm_source:
+            continue
         try:
-            # Escape special regex characters but allow for flexible whitespace
-            # This converts spaces to \s+ to match variations in whitespace
-            escaped_phrase = re.escape(phrase).replace(r"\ ", r"\s+")
+            pattern = _compile_phrase_pattern(clean_phrase)
 
             # Find all case-insensitive matches
-            for match in re.finditer(escaped_phrase, source_chunk_text, re.IGNORECASE):
+            for match in pattern.finditer(source_chunk_text):
                 span = (match.start(), match.end())
 
                 # Check if this span overlaps with any previously matched span

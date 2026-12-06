@@ -16,6 +16,12 @@ from typing import Any
 
 from sentence_transformers import SentenceTransformer
 
+from phentrieve.config import (
+    DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+    DEFAULT_SPLITTING_THRESHOLD,
+    DEFAULT_STEP_SIZE_TOKENS,
+    DEFAULT_WINDOW_SIZE_TOKENS,
+)
 from phentrieve.text_processing.chunkers import (
     ConjunctionChunker,
     FinalChunkCleaner,
@@ -60,11 +66,17 @@ def _make_sliding_window(
     return SlidingWindowSemanticSplitter(
         language=language,
         model=sbert_model,
-        window_size_tokens=chunker_config.get("window_size_tokens", 4),
-        step_size_tokens=chunker_config.get("step_size_tokens", 2),
-        splitting_threshold=chunker_config.get("splitting_threshold", 0.5),
+        window_size_tokens=chunker_config.get(
+            "window_size_tokens", DEFAULT_WINDOW_SIZE_TOKENS
+        ),
+        step_size_tokens=chunker_config.get(
+            "step_size_tokens", DEFAULT_STEP_SIZE_TOKENS
+        ),
+        splitting_threshold=chunker_config.get(
+            "splitting_threshold", DEFAULT_SPLITTING_THRESHOLD
+        ),
         min_split_segment_length_words=chunker_config.get(
-            "min_split_segment_length_words", 50
+            "min_split_segment_length_words", DEFAULT_MIN_SEGMENT_LENGTH_WORDS
         ),
     )
 

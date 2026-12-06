@@ -58,7 +58,7 @@ def test_chunk_text_model_dependent_strategy_lazy_loads_model(monkeypatch):
     calls: list[str] = []
     captured: dict[str, object] = {}
 
-    def fake_load(model_name):
+    def fake_load(model_name, **_kwargs):
         calls.append(model_name)
         return "FAKE_MODEL"
 
@@ -80,7 +80,7 @@ def test_chunk_text_simple_strategy_does_not_load_model(monkeypatch):
     calls: list[str] = []
     captured: dict[str, object] = {}
 
-    def fake_load(model_name):
+    def fake_load(model_name, **_kwargs):
         calls.append(model_name)
         return "FAKE_MODEL"
 
@@ -97,7 +97,7 @@ def test_chunk_text_model_load_failure_is_temporarily_unavailable(monkeypatch):
     """B2: a genuine model-load failure must surface as temporarily_unavailable
     (retryable), not invalid_input (which blames the caller's strategy)."""
 
-    def boom(model_name):
+    def boom(model_name, **_kwargs):
         raise RuntimeError("model weights unavailable")
 
     monkeypatch.setattr("phentrieve.embeddings.load_embedding_model", boom)

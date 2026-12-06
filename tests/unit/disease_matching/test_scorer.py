@@ -25,7 +25,7 @@ def _naive(ix: DiseaseIndex, present: dict[int, float]) -> np.ndarray:
         terms, freqs, _ = ix.annotations(d)
         num = den = 0.0
         for p, w in zip(lanes, weights, strict=True):
-            # VarLens stores the frequency factor as float32; the reference follows it.
+            # Frequency factor is rounded to float32 to match index storage precision.
             r = (
                 max(
                     sim(p, int(t)) * float(np.float32(1 - ALPHA_F + ALPHA_F * float(f)))
@@ -175,3 +175,102 @@ def test_empirical_p_value_boundaries_ties_and_clamping() -> None:
         is None
     )
     assert mini_index_empty.n_diseases == 0
+
+
+@pytest.mark.parametrize(
+    (
+        "fixture_name",
+        "expected_ic",
+        "expected_scores",
+        "expected_ranks",
+        "expected_genes",
+    ),
+    [
+        (
+            "mini_index",
+            {
+                "HP:0000002": 0.28768209,
+                "HP:0000003": 0.69314718,
+                "HP:0000004": 1.38629436,
+                "HP:0000010": 0.28768209,
+                "HP:0000011": 0.28768209,
+                "HP:0000012": 1.38629436,
+                "HP:0000020": 1.38629436,
+                "HP:0000118": 0.0,
+            },
+            {
+                "OMIM:100001": 0.72770063,
+                "OMIM:100002": 0.09232198,
+                "ORPHA:900001": 0.65785934,
+                "ORPHA:900002": 0.0,
+            },
+            {
+                "OMIM:100001": 1.0,
+                "ORPHA:900001": 2.0,
+                "OMIM:100002": 3.0,
+                "ORPHA:900002": 4.0,
+            },
+            {
+                "GENEA": (0.72770063, "OMIM:100001"),
+                "GENEB": (0.09232198, "OMIM:100002"),
+                "GENEC": (0.0, "ORPHA:900002"),
+            },
+        ),
+        (
+            "mini_index_plain",
+            {
+                "HP:0000002": 0.22314355,
+                "HP:0000003": 0.51082563,
+                "HP:0000004": 1.60943794,
+                "HP:0000010": 0.51082563,
+                "HP:0000011": 0.51082563,
+                "HP:0000012": 1.60943794,
+                "HP:0000020": 1.60943794,
+                "HP:0000118": 0.0,
+            },
+            {
+                "OMIM:100001": 0.30077908,
+                "OMIM:100002": 0.06792699,
+                "ORPHA:900001": 0.66262412,
+                "ORPHA:900002": 0.0,
+            },
+            {
+                "ORPHA:900001": 1.0,
+                "OMIM:100001": 2.0,
+                "OMIM:100002": 3.0,
+                "ORPHA:900002": 4.0,
+            },
+            {
+                "GENEA": (0.66262412, "ORPHA:900001"),
+                "GENEB": (0.06792699, "OMIM:100002"),
+                "GENEC": (0.0, "ORPHA:900002"),
+            },
+        ),
+    ],
+)
+def test_deterministic_mini_golden_snapshot(
+    request: pytest.FixtureRequest,
+    fixture_name: str,
+    expected_ic: dict[str, float],
+    expected_scores: dict[str, float],
+    expected_ranks: dict[str, float],
+    expected_genes: dict[str, tuple[float, str]],
+) -> None:
+    """Deterministic CI conformance snapshot over tests/data/disease_matching/mini."""
+    ix: DiseaseIndex = request.getfixturevalue(fixture_name)
+    assert scorer.SCORER_VERSION == "resnik-v2/phentrieve-1"
+    for term_id, ic_val in expected_ic.items():
+        assert float(ix.ic[ix.term_index[term_id]]) == pytest.approx(ic_val, abs=1e-7)
+
+    got = scorer.score(ix, _ids(ix, "HP:0000003", "HP:0000020"))
+    assert got is not None
+    for dis_id, exp_score in expected_scores.items():
+        d = ix.disease_index[dis_id]
+        assert float(got.scores[d]) == pytest.approx(exp_score, abs=1e-7)
+        assert scorer.avg_rank(got.scores, d) == expected_ranks[dis_id]
+
+    genes = scorer.gene_scores(ix, got.scores)
+    for gene, (exp_score, exp_dis) in expected_genes.items():
+        score_val, best_d = genes[gene]
+        assert score_val == pytest.approx(exp_score, abs=1e-7)
+        assert ix.disease_ids[best_d] == exp_dis

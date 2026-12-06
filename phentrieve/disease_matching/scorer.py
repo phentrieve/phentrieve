@@ -1,7 +1,7 @@
-"""Phenotype similarity scorer (VarLens phenotype scoring v2, shipped setting).
+"""Resnik phenotype similarity scorer (Phentrieve phenotype scoring v2).
 
-Phentrieve's copy of the issue #451 port. The setting is frozen: tau = 1, background
-correction off, exclusions ``conflictsOnly`` (excluded terms never change the score).
+The scoring parameters are frozen: tau = 1, background correction off, exclusions
+``conflictsOnly`` (excluded terms never change the score).
 
     sim(a, b) = IC(MICA(a, b)), IC from phenotype.hpoa (diseases propagate to ancestors)
     r(p, d)   = max_t sim(p, t) * (1 - a_f + a_f * f(d, t)) / IC(p)
@@ -21,7 +21,7 @@ from phentrieve.disease_matching.index import DiseaseIndex
 GAMMA = 0.55
 F0 = 1.0
 KEY_WEIGHT = 2.0
-SCORER_VERSION = "varlens-v2-shipped/phentrieve-1"
+SCORER_VERSION = "resnik-v2/phentrieve-1"
 
 
 @dataclass

@@ -206,6 +206,46 @@ class UserStore:
             )
             connection.commit()
 
+    def reclaim_unverified_user(self, user_id: int, password_hash: str) -> bool:
+        """Atomically reclaim an unverified user and revoke prior tokens/sessions."""
+        now = _now_iso()
+        with closing(self._connect()) as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                cursor = connection.execute(
+                    """
+                    UPDATE users
+                    SET password_hash = ?, password_changed_at = ?, updated_at = ?
+                    WHERE id = ? AND is_verified = 0
+                    """,
+                    (password_hash, now, now, user_id),
+                )
+                if cursor.rowcount == 0:
+                    connection.rollback()
+                    return False
+                connection.execute(
+                    """
+                    UPDATE auth_tokens
+                    SET consumed_at = ?
+                    WHERE user_id = ? AND consumed_at IS NULL
+                    """,
+                    (now, user_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE refresh_sessions
+                    SET revoked_at = ?
+                    WHERE user_id = ? AND revoked_at IS NULL
+                    """,
+                    (now, user_id),
+                )
+                connection.commit()
+                return True
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+
     # --------------------------------------------------------------- lockout
     def record_failed_login(
         self, user_id: int, *, max_attempts: int, lockout_seconds: int

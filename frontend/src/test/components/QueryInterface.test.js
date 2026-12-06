@@ -39,8 +39,6 @@ const i18n = createI18n({
   legacy: false,
   locale: 'en',
   messages: { en },
-  silentTranslationWarn: true,
-  silentFallbackWarn: true,
   missing: () => '',
 });
 
@@ -292,7 +290,10 @@ describe('QueryInterface (characterization)', () => {
     await flushPromises();
     await wrapper.vm.$nextTick();
     await vi.runAllTimersAsync();
-    await flushPromises();
+    vi.useRealTimers();
+    await vi.waitFor(() => {
+      expect(PhentrieveService.processText).toHaveBeenCalledTimes(1);
+    });
 
     expect(wrapper.vm.queryText).toBe('Patient had recurrent seizures.');
     expect(wrapper.vm.selectedModel).toBe('test-model');
@@ -300,9 +301,6 @@ describe('QueryInterface (characterization)', () => {
     expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
     expect(wrapper.vm.chunkingStrategy).toBe('by_sentence');
     expect(wrapper.vm.showAdvancedOptions).toBe(true);
-    expect(PhentrieveService.processText).toHaveBeenCalledTimes(1);
-
-    vi.useRealTimers();
   });
 
   it('hydrates array query params safely and auto-submits using the first value', async () => {
@@ -322,14 +320,16 @@ describe('QueryInterface (characterization)', () => {
     await flushPromises();
     await wrapper.vm.$nextTick();
     await vi.runAllTimersAsync();
-    await flushPromises();
+    vi.useRealTimers();
+    await vi.waitFor(() => {
+      expect(PhentrieveService.processText).toHaveBeenCalledTimes(1);
+    });
 
     expect(wrapper.vm.queryText).toBe('Patient had recurrent seizures.');
     expect(wrapper.vm.selectedModel).toBe('test-model');
     expect(wrapper.vm.similarityThreshold).toBe(0.8);
     expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
     expect(wrapper.vm.chunkingStrategy).toBe('by_sentence');
-    expect(PhentrieveService.processText).toHaveBeenCalledTimes(1);
   });
 
   it('uses the fallback model when config loading fails', async () => {

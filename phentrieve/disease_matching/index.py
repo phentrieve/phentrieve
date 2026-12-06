@@ -20,9 +20,7 @@ INDEX_INFO_FILENAME = "disease_index.info.json"  # metadata only, cheap to read
 SOURCE_OWN = 1
 SOURCE_ORPHA = 2
 
-ALPHA_F = (
-    0.25  # frequency attenuation of the forward lanes (VarLens v2 shipped setting)
-)
+ALPHA_F = 0.25  # frequency attenuation of the forward lanes (Resnik v2 default)
 
 
 class IndexNotAvailableError(RuntimeError):
@@ -30,7 +28,7 @@ class IndexNotAvailableError(RuntimeError):
 
 
 def f32(values: Any) -> np.ndarray:
-    """Round to float32 and back, as VarLens stores IC and frequencies in Float32Array."""
+    """Round to float32 and back to match the compact float32 IC and frequency storage."""
     return np.asarray(values, dtype=np.float32).astype(np.float64)
 
 

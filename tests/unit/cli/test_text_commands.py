@@ -945,7 +945,9 @@ class TestProcessProfileResolution:
             lambda **kwargs: [{"type": "paragraph"}],
         )
 
-        (tmp_path / "in.txt").write_text("Patient with seizures.")
+        (tmp_path / "in.txt").write_text(
+            "The patient presented with recurrent seizures since childhood."
+        )
 
         runner = CliRunner()
         result = runner.invoke(

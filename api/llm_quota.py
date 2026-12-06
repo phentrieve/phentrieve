@@ -4,10 +4,11 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import os
 import secrets
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -108,6 +109,53 @@ def _utc_now_date_string() -> str:
 
 _PROCESS_HASH_KEY = secrets.token_bytes(32)
 _warned_process_hash_key = False
+_PERSISTED_PEPPER_LOCK = threading.Lock()
+_PERSISTED_PEPPER_CACHE: dict[Path, bytes] = {}
+
+
+def _load_or_create_persisted_pepper() -> bytes | None:
+    pepper_path = Path(api_config.PHENTRIEVE_LLM_QUOTA_DB_PATH).parent / ".quota_pepper"
+    cached = _PERSISTED_PEPPER_CACHE.get(pepper_path)
+    if cached is not None:
+        return cached
+    with _PERSISTED_PEPPER_LOCK:
+        cached = _PERSISTED_PEPPER_CACHE.get(pepper_path)
+        if cached is not None:
+            return cached
+        try:
+            pepper_path.parent.mkdir(parents=True, exist_ok=True)
+            if not pepper_path.exists():
+                tmp_path = pepper_path.with_name(
+                    f".quota_pepper.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+                )
+                try:
+                    fd = os.open(
+                        tmp_path,
+                        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                        0o600,
+                    )
+                    try:
+                        os.write(fd, secrets.token_bytes(32))
+                    finally:
+                        os.close(fd)
+                    # Publish atomically so concurrent workers never read a 0-byte file;
+                    # ignore FileExistsError when another worker wins the race.
+                    with suppress(FileExistsError):
+                        os.link(tmp_path, pepper_path)
+                finally:
+                    with suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+            raw = pepper_path.read_bytes()
+            if len(raw) >= 32:
+                _PERSISTED_PEPPER_CACHE[pepper_path] = raw
+                return raw
+        except OSError:
+            logger.warning(
+                "Could not read or create quota pepper at %s; falling back to per-process key.",
+                pepper_path,
+                exc_info=True,
+            )
+    return None
 
 
 def _subject_hash_key() -> bytes:
@@ -117,6 +165,10 @@ def _subject_hash_key() -> bytes:
     )
     if secret:
         return secret.encode("utf-8")
+    if quota_enforced():
+        persisted = _load_or_create_persisted_pepper()
+        if persisted is not None:
+            return persisted
     if not _warned_process_hash_key:
         _warned_process_hash_key = True
         logger.warning(

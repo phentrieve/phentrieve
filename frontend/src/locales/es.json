@@ -56,7 +56,15 @@
         "light": "Tema: claro. Clic para oscuro",
         "dark": "Tema: oscuro. Clic para seguir el sistema"
       },
-      "more": "Más enlaces"
+      "more": "Más enlaces",
+      "versionTooltip": "Versión y estado de la API"
+    },
+    "versionDialog": {
+      "title": "Información de versión",
+      "refresh": "Actualizar información de versión",
+      "apiOnline": "API en línea",
+      "apiOffline": "API sin conexión",
+      "environment": "Entorno"
     }
   },
   "disclaimerDialog": {
@@ -153,6 +161,7 @@
         "present": "Presente",
         "absent": "Ausente",
         "negated": "Negado",
+        "uncertain": "Incierto",
         "unknown": "Desconocido"
       },
       "aria": {
@@ -293,7 +302,8 @@
     "wordCount": "{count} palabra | {count} palabras",
     "modifierEyebrow": "Modificador clínico",
     "modifierOf": "Modifica: {finding}",
-    "modifierAriaLabel": "Modificador clínico {label} de {finding}"
+    "modifierAriaLabel": "Modificador clínico {label} de {finding}",
+    "linkedPhenotype": "Fenotipo vinculado"
   },
   "hpoTermPicker": {
     "changeTitle": "Cambiar término HPO",
@@ -567,6 +577,8 @@
       "verified": "Verificado",
       "unverified": "No verificado",
       "resendVerification": "Reenviar correo de verificación",
+      "verificationSent": "Correo de verificación enviado. Revise su bandeja de entrada.",
+      "verificationError": "No se pudo enviar el correo de verificación. Inténtelo de nuevo.",
       "logout": "Cerrar sesión",
       "quotaToday": "Cupo de texto completo hoy: {remaining} de {limit} restantes"
     },

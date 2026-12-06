@@ -32,6 +32,7 @@ from api.mcp.tools._common import (
     LanguageArg,
     NumResults,
     NumResultsPerChunk,
+    QueryTextArg,
     ResearchAck,
     ResponseMode,
     SimilarityThreshold,
@@ -80,7 +81,7 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         ),
     )
     async def search_hpo_terms(
-        text: TextArg,
+        text: QueryTextArg,
         language: LanguageArg = None,
         num_results: NumResults = DEFAULT_NUM_RESULTS,
         similarity_threshold: SimilarityThreshold = MIN_SIMILARITY_THRESHOLD,
@@ -270,6 +271,7 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                 ),
                 timeout_seconds=timeout_seconds,
                 cancel_event=cancel_event,
+                use_slot=False,
             )
             raw = project_extract_payload(
                 raw, include_unmatched_chunks=include_unmatched_chunks
@@ -347,11 +349,18 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         mode = resolve_mode(response_mode)
 
         async def call() -> dict[str, Any]:
-            raw = await anyio.to_thread.run_sync(
-                lambda: chunk_text_service(
-                    text=text, language=language, strategy=strategy
+            if strategy is not None and strategy.lower() != "simple":
+                raw = await text_processing_execution.run_inference_in_thread(
+                    lambda: chunk_text_service(
+                        text=text, language=language, strategy=strategy
+                    )
                 )
-            )
+            else:
+                raw = await anyio.to_thread.run_sync(
+                    lambda: chunk_text_service(
+                        text=text, language=language, strategy=strategy
+                    )
+                )
             shaped = apply_response_mode(raw, mode)
             shaped, trunc = enforce_budget(shaped, mode, list_field="chunks")
             meta: dict[str, Any] = {

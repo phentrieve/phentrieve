@@ -47,10 +47,15 @@ def _get_hpo_metadata() -> dict[str, str | int | None]:
     try:
         from phentrieve.config import DEFAULT_HPO_DB_FILENAME
         from phentrieve.data_processing.hpo_database import HPODatabase
-        from phentrieve.utils import get_default_data_dir
+        from phentrieve.utils import get_default_data_dir, resolve_data_path
 
-        # Try to find HPO database
-        db_path = get_default_data_dir() / DEFAULT_HPO_DB_FILENAME
+        # Try to find HPO database without creating directories on read
+        db_path = (
+            resolve_data_path(
+                None, "data_dir", get_default_data_dir, ensure_exists=False
+            )
+            / DEFAULT_HPO_DB_FILENAME
+        )
         if not db_path.exists():
             # Fallback to relative path for Docker/dev environments
             db_path = Path("data") / DEFAULT_HPO_DB_FILENAME
@@ -109,7 +114,7 @@ async def get_phentrieve_info():
 
         # Default parameters
         default_params = DefaultParametersAPI(
-            similarity_threshold=phentrieve_config.DEFAULT_SIMILARITY_THRESHOLD,
+            similarity_threshold=phentrieve_config.MIN_SIMILARITY_THRESHOLD,
             top_k=phentrieve_config.DEFAULT_TOP_K,
             similarity_formula=phentrieve_config.DEFAULT_SIMILARITY_FORMULA,
             language=phentrieve_config.DEFAULT_LANGUAGE,

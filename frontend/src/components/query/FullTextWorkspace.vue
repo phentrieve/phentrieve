@@ -48,7 +48,7 @@
           role="button"
           aria-haspopup="menu"
           tabindex="0"
-          :aria-label="`Edit annotation: ${segment.tooltip}`"
+          :aria-label="$t('annotatedDocumentPane.spanAriaLabel', { label: segment.tooltip })"
           @mouseenter="showTooltip(segment, $event)"
           @mouseleave="hideTooltip()"
           @focus="showTooltip(segment, $event)"
@@ -97,7 +97,9 @@
         :aria-label="tooltipSegment.tooltip"
       >
         <div v-if="tooltipSegment.highlighted" class="annotated-note-tooltip__content">
-          <div class="annotated-note-tooltip__eyebrow">Linked phenotype</div>
+          <div class="annotated-note-tooltip__eyebrow">
+            {{ $t('annotatedDocumentPane.linkedPhenotype') }}
+          </div>
           <div class="annotated-note-tooltip__label">{{ tooltipSegment.tooltip }}</div>
           <div v-if="tooltipSegment.negated" class="annotated-note-tooltip__negated">
             {{ $t('queryInterface.phenotypeCollection.assertionStatus.negated') }}

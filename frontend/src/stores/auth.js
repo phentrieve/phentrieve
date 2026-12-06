@@ -16,6 +16,7 @@ import { ref, computed } from 'vue';
 import AuthService from '../services/AuthService';
 import apiClient, { readCookie } from '../services/apiClient';
 import { setAccessToken, clearAccessToken } from '../services/authToken';
+import { onRefreshUnauthorized } from '../services/tokenRefresh';
 import { logService } from '../services/logService';
 import { useConversationStore } from './conversation';
 
@@ -49,6 +50,8 @@ export const useAuthStore = defineStore(
       user.value = null;
       quota.value = null;
     }
+
+    onRefreshUnauthorized(clearSession);
 
     // ===========================
     // Actions

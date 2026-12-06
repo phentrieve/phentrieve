@@ -325,6 +325,8 @@ def query_hpo(
             detect_query_assertion=detect_query_assertion,
             query_assertion_language=query_assertion_language,
             query_assertion_preference=query_assertion_preference,
+            multi_vector=multi_vector,
+            aggregation_strategy=aggregation_strategy,
         )
 
         if not success:

@@ -954,6 +954,61 @@ def _extract_term_data_for_db(all_nodes_data: dict[str, dict]) -> list[dict[str,
     return terms_data
 
 
+def _extract_term_aliases(
+    hpo_data: dict, active_term_ids: set[str]
+) -> list[tuple[str, str, str]]:
+    """Extract transitive ``(alias_id, canonical_id, relation)`` pairs for active terms.
+
+    Resolves ``oboInOwl#hasAlternativeId`` (``alt_id``) on active nodes and
+    ``IAO_0100001`` (``replaced_by``) on deprecated nodes with cycle detection.
+    """
+    graphs_data = hpo_data.get("graphs")
+    if not isinstance(graphs_data, list) or not graphs_data:
+        return []
+    raw_nodes = graphs_data[0].get("nodes") or []
+
+    raw_alias: dict[str, tuple[str, str]] = {}
+    for node_obj in raw_nodes:
+        if not isinstance(node_obj, dict):
+            continue
+        original_id = node_obj.get("id")
+        if not original_id:
+            continue
+        tid = normalize_id(original_id)
+        if not tid or not tid.startswith("HP:"):
+            continue
+        obsolete = is_obsolete_term(node_obj)
+        basic_props = safe_get_list(node_obj, "meta", "basicPropertyValues", default=[])
+        for prop in basic_props:
+            if not isinstance(prop, dict):
+                continue
+            pred = prop.get("pred", "")
+            val = prop.get("val", "")
+            if not pred or not val:
+                continue
+            other = normalize_id(val)
+            if not other or not other.startswith("HP:"):
+                continue
+            if not obsolete and "hasAlternativeId" in pred:
+                raw_alias[other] = (tid, "alt_id")
+            elif obsolete and "IAO_0100001" in pred:
+                raw_alias.setdefault(tid, (other, "replaced_by"))
+
+    resolved: list[tuple[str, str, str]] = []
+    for alias, (target, relation) in sorted(raw_alias.items()):
+        if alias in active_term_ids:
+            continue
+        seen: set[str] = {alias}
+        term: str | None = target
+        while term is not None and term not in active_term_ids and term not in seen:
+            seen.add(term)
+            nxt = raw_alias.get(term)
+            term = nxt[0] if nxt is not None else None
+        if term is not None and term in active_term_ids:
+            resolved.append((alias, term, relation))
+    return resolved
+
+
 def prepare_hpo_data(
     force_update: bool = False,
     hpo_file_path: Path | None = None,
@@ -1084,6 +1139,10 @@ def prepare_hpo_data(
     try:
         num_inserted = db.bulk_insert_terms(terms_data)
         logger.info(f"Successfully inserted {num_inserted} HPO terms")
+        term_aliases = _extract_term_aliases(hpo_data, all_term_ids)
+        if term_aliases:
+            num_aliases = db.bulk_insert_aliases(term_aliases)
+            logger.info(f"Successfully inserted {num_aliases} HPO term aliases")
     except Exception as e:
         db.close()
         _cleanup_sqlite_files(tmp_db_path)

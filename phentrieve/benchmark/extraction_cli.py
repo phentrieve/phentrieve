@@ -16,7 +16,14 @@ from phentrieve.benchmark.extraction_benchmark import (
 )
 from phentrieve.benchmark.extraction_reporter import ExtractionReporter
 from phentrieve.benchmark.result_store import create_run_layout
-from phentrieve.config import DEFAULT_MULTI_VECTOR
+from phentrieve.config import (
+    DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
+    DEFAULT_MIN_CONFIDENCE_AGGREGATED,
+    DEFAULT_MODEL,
+    DEFAULT_MULTI_VECTOR,
+)
+from phentrieve.evaluation.extraction_metrics import ExtractionResult, _doc_metrics
+from phentrieve.evaluation.statistics import paired_bootstrap_test
 
 app = typer.Typer(
     help="Document-level HPO extraction benchmarking against gold annotations."
@@ -30,7 +37,7 @@ def run(
     test_path: Path = typer.Argument(
         ..., help="Path to test dataset JSON file or PhenoBERT directory"
     ),
-    model: str = typer.Option("BAAI/bge-m3", help="Embedding model to use"),
+    model: str = typer.Option(DEFAULT_MODEL, help="Embedding model to use"),
     language: str = typer.Option("en", help="Language code (en, de, es, fr, nl)"),
     output_dir: Path = typer.Option(
         Path("results"), help="Root directory for unique benchmark runs"
@@ -68,9 +75,6 @@ def run(
     include_assertions: bool = typer.Option(
         True, help="Include assertion detection in evaluation"
     ),
-    relaxed_matching: bool = typer.Option(
-        False, help="Enable hierarchical relaxed matching"
-    ),
     bootstrap_ci: bool = typer.Option(
         True, help="Calculate bootstrap confidence intervals"
     ),
@@ -78,10 +82,12 @@ def run(
         1000, help="Number of bootstrap samples for CI"
     ),
     chunk_threshold: float = typer.Option(
-        0.5, help="Minimum similarity threshold for chunk retrieval"
+        DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
+        help="Minimum similarity threshold for chunk retrieval",
     ),
     min_confidence: float = typer.Option(
-        0.5, help="Minimum confidence for aggregated results"
+        DEFAULT_MIN_CONFIDENCE_AGGREGATED,
+        help="Minimum confidence for aggregated results",
     ),
     num_results: int = typer.Option(3, help="Number of HPO term candidates per chunk"),
     top_term_only: bool = typer.Option(
@@ -149,7 +155,6 @@ def run(
         scoring_mode=scoring_mode,
         multi_vector=multi_vector,
         include_assertions=include_assertions,
-        relaxed_matching=relaxed_matching,
         bootstrap_ci=bootstrap_ci,
         bootstrap_samples=bootstrap_samples,
         chunk_retrieval_threshold=chunk_threshold,
@@ -194,7 +199,7 @@ def run(
             raise typer.Exit(1)
 
     # Display results
-    _display_results(metrics)
+    _display_results(metrics, averaging=config.averaging)
     console.print(f"\n[green]Results saved to {run_layout.run_dir}[/green]")
 
 
@@ -276,8 +281,8 @@ def compare(
 ):
     """Compare two extraction benchmark results.
 
-    Shows side-by-side metrics comparison and statistical significance
-    based on confidence interval overlap.
+    Shows side-by-side metrics comparison and paired bootstrap significance
+    on per-document metrics.
     """
     console.print("[bold cyan]Comparing benchmark results[/bold cyan]")
 
@@ -314,11 +319,9 @@ def compare(
 
     console.print(table)
 
-    # Statistical significance test
-    ci1 = r1.get("corpus_metrics", {}).get("confidence_intervals", {})
-    ci2 = r2.get("corpus_metrics", {}).get("confidence_intervals", {})
-    if ci1 and ci2:
-        _test_significance(ci1, ci2)
+    # Statistical significance test (paired bootstrap on per-document metrics)
+    if r1.get("results") and r2.get("results"):
+        _test_significance(r1, r2)
 
     # Save if requested
     if output_file:
@@ -365,7 +368,7 @@ def report(
         console.print(report_content)
 
 
-def _display_results(metrics):
+def _display_results(metrics, averaging: str = "micro"):
     """Display benchmark results in a table."""
     table = Table(title="Extraction Benchmark Results")
     table.add_column("Metric", style="cyan")
@@ -408,7 +411,7 @@ def _display_results(metrics):
 
     # Display confidence intervals if available
     if metrics.confidence_intervals:
-        ci_table = Table(title="95% Confidence Intervals (Micro)")
+        ci_table = Table(title=f"95% Confidence Intervals ({averaging.capitalize()})")
         ci_table.add_column("Metric", style="cyan")
         ci_table.add_column("Lower", style="green")
         ci_table.add_column("Upper", style="green")
@@ -436,26 +439,56 @@ def _load_all_results(results_dir: Path) -> list:
     return results
 
 
-def _test_significance(ci1: dict, ci2: dict):
-    """Test statistical significance between results using CI overlap."""
-    console.print("\n[bold]Statistical Significance (CI Overlap Test)[/bold]")
+def _test_significance(
+    r1: dict[str, Any], r2: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Test statistical significance between two runs using paired bootstrap on per-document scores."""
+    console.print("\n[bold]Statistical Significance (Paired Bootstrap Test)[/bold]")
 
-    for metric in ["precision", "recall", "f1"]:
-        if metric not in ci1 or metric not in ci2:
-            continue
+    docs1 = {str(item["doc_id"]): item for item in r1.get("results", [])}
+    docs2 = {str(item["doc_id"]): item for item in r2.get("results", [])}
+    common_ids = [doc_id for doc_id in docs1 if doc_id in docs2]
+    if not common_ids:
+        console.print("  No common documents to compare.")
+        return {}
 
-        lower1, upper1 = ci1[metric]
-        lower2, upper2 = ci2[metric]
-
-        # Check if intervals overlap
-        overlaps = not (upper1 < lower2 or upper2 < lower1)
-
-        if overlaps:
-            console.print(f"  {metric}: CIs overlap - difference NOT significant")
-        else:
-            console.print(
-                f"  {metric}: CIs do NOT overlap - difference likely significant"
+    per_doc_1: dict[str, list[float]] = {"precision": [], "recall": [], "f1": []}
+    per_doc_2: dict[str, list[float]] = {"precision": [], "recall": [], "f1": []}
+    for doc_id in common_ids:
+        item1, item2 = docs1[doc_id], docs2[doc_id]
+        p1, rec1, f1_1, _ = _doc_metrics(
+            ExtractionResult(
+                doc_id=doc_id,
+                predicted=[(str(h), str(a)) for h, a in item1.get("predicted", [])],
+                gold=[(str(h), str(a)) for h, a in item1.get("gold", [])],
             )
+        )
+        p2, rec2, f1_2, _ = _doc_metrics(
+            ExtractionResult(
+                doc_id=doc_id,
+                predicted=[(str(h), str(a)) for h, a in item2.get("predicted", [])],
+                gold=[(str(h), str(a)) for h, a in item2.get("gold", [])],
+            )
+        )
+        per_doc_1["precision"].append(p1)
+        per_doc_1["recall"].append(rec1)
+        per_doc_1["f1"].append(f1_1)
+        per_doc_2["precision"].append(p2)
+        per_doc_2["recall"].append(rec2)
+        per_doc_2["f1"].append(f1_2)
+
+    significance_results: dict[str, dict[str, Any]] = {}
+    for metric in ["precision", "recall", "f1"]:
+        p_value, is_significant = paired_bootstrap_test(
+            per_doc_1[metric], per_doc_2[metric]
+        )
+        significance_results[metric] = {
+            "p_value": p_value,
+            "significant": is_significant,
+        }
+        status = "significant (p < 0.05)" if is_significant else "NOT significant"
+        console.print(f"  {metric}: p={p_value:.4f} - {status}")
+    return significance_results
 
 
 def _save_comparison(r1: dict, r2: dict, output_file: Path):

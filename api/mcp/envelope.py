@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 from pydantic import ValidationError as PydanticValidationError
@@ -240,7 +241,7 @@ async def run_mcp_tool(
             **result,
             "_meta": {
                 **_base_meta(tool_name, request_id, elapsed, response_mode),
-                **provenance(),
+                **(await anyio.to_thread.run_sync(provenance)),
                 **body_meta,
             },
         }

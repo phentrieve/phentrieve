@@ -10,8 +10,10 @@ NOT a Repository pattern or ORM - just utility functions for common operations.
 import json
 import logging
 import sqlite3
+import sys
 import threading
-from contextlib import contextmanager
+import weakref
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,13 @@ CREATE TABLE IF NOT EXISTS hpo_graph_metadata (
 CREATE INDEX IF NOT EXISTS idx_hpo_terms_label ON hpo_terms(label);
 CREATE INDEX IF NOT EXISTS idx_hpo_graph_depth ON hpo_graph_metadata(depth);
 
+-- Term alias mapping (alt_id and obsolete replaced_by -> canonical active ID)
+CREATE TABLE IF NOT EXISTS hpo_term_aliases (
+    alias_id TEXT PRIMARY KEY,
+    canonical_id TEXT NOT NULL,
+    relation TEXT NOT NULL
+) WITHOUT ROWID;
+
 -- Metadata table for tracking data source
 CREATE TABLE IF NOT EXISTS generation_metadata (
     key TEXT PRIMARY KEY,
@@ -59,6 +68,20 @@ CREATE TABLE IF NOT EXISTS generation_metadata (
     updated_at TEXT DEFAULT (datetime('now'))
 );
 """
+
+
+def _close_thread_connection(
+    conn: sqlite3.Connection,
+    connections: set[sqlite3.Connection],
+    finalizers: dict[sqlite3.Connection, weakref.finalize],
+    lock: threading.RLock,
+) -> None:
+    """Close a per-thread SQLite connection when its owning thread is finalized."""
+    with lock:
+        connections.discard(conn)
+        finalizers.pop(conn, None)
+    with suppress(sqlite3.Error):
+        conn.close()
 
 
 class HPODatabase:
@@ -94,7 +117,8 @@ class HPODatabase:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()
         self._thread_local = threading.local()
-        self._connections: list[sqlite3.Connection] = []
+        self._connections: set[sqlite3.Connection] = set()
+        self._finalizers: dict[sqlite3.Connection, weakref.finalize] = {}
 
     def _open_connection(self) -> sqlite3.Connection:
         db_path_str = (
@@ -123,7 +147,7 @@ class HPODatabase:
             with self._lock:
                 if self._conn is None:
                     self._conn = self._open_connection()
-                    self._connections.append(self._conn)
+                    self._connections.add(self._conn)
                 return self._conn
 
         conn: sqlite3.Connection | None = getattr(self._thread_local, "conn", None)
@@ -131,8 +155,15 @@ class HPODatabase:
             conn = self._open_connection()
             self._thread_local.conn = conn
             with self._lock:
-                self._connections.append(conn)
-                self._conn = conn
+                self._connections.add(conn)
+                self._finalizers[conn] = weakref.finalize(
+                    threading.current_thread(),
+                    _close_thread_connection,
+                    conn,
+                    self._connections,
+                    self._finalizers,
+                    self._lock,
+                )
         return conn
 
     @contextmanager
@@ -238,6 +269,37 @@ class HPODatabase:
         logger.debug(f"Inserted {len(metadata)} graph metadata records")
         return len(metadata)
 
+    def bulk_insert_aliases(self, aliases: list[tuple[str, str, str]]) -> int:
+        """Bulk insert HPO term aliases ``(alias_id, canonical_id, relation)``."""
+        if not aliases:
+            return 0
+
+        with self.transaction() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO hpo_term_aliases (alias_id, canonical_id, relation)
+                VALUES (?, ?, ?)
+                """,
+                aliases,
+            )
+
+        logger.debug(f"Inserted {len(aliases)} HPO term aliases")
+        return len(aliases)
+
+    def load_alias_map(self) -> dict[str, str]:
+        """Return ``{alias_id: canonical_id}`` or ``{}`` on legacy v1 databases."""
+        try:
+            with self._connection_scope() as conn:
+                cursor = conn.execute(
+                    "SELECT alias_id, canonical_id FROM hpo_term_aliases"
+                )
+                return {
+                    sys.intern(row["alias_id"]): sys.intern(row["canonical_id"])
+                    for row in cursor
+                }
+        except sqlite3.OperationalError:
+            return {}
+
     def _deserialize_term_row(self, row: sqlite3.Row) -> dict[str, Any]:
         """
         Deserialize database row into term dictionary.
@@ -303,10 +365,13 @@ class HPODatabase:
             )
 
             for row in cursor:
-                term_id = row["term_id"]
+                term_id = sys.intern(row["term_id"])
                 depths_map[term_id] = row["depth"]
-                # Deserialize JSON array to set
-                ancestors_map[term_id] = set(json.loads(row["ancestors"]))
+                # Deserialize JSON array to set with interned term IDs
+                ancestors_map[term_id] = {
+                    sys.intern(ancestor_id)
+                    for ancestor_id in json.loads(row["ancestors"])
+                }
 
         logger.debug(f"Loaded graph data for {len(ancestors_map)} terms")
         return ancestors_map, depths_map
@@ -471,7 +536,10 @@ class HPODatabase:
     def close(self) -> None:
         """Close all database connections opened by this helper."""
         with self._lock:
-            for conn in self._connections:
+            for finalizer in self._finalizers.values():
+                finalizer.detach()
+            self._finalizers.clear()
+            for conn in list(self._connections):
                 try:
                     conn.close()
                 except sqlite3.Error:
@@ -487,9 +555,10 @@ class HPODatabase:
         Check if database connection is closed.
 
         Returns:
-            True if connection is closed (None), False if open
+            True if no connections are open, False if any connection is open
         """
-        return self._conn is None
+        with self._lock:
+            return self._conn is None and not self._connections
 
     def __enter__(self):
         """Context manager entry."""

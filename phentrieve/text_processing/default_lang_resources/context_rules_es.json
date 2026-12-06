@@ -13,6 +13,12 @@
       "metadata": {"source": "phentrieve-existing", "language": "es"}
     },
     {
+      "literal": "ni",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "context-additions", "language": "es"}
+    },
+    {
       "literal": "ausencia de",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",

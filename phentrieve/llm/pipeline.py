@@ -121,6 +121,7 @@ from phentrieve.llm.pipeline_phase2 import (
 )
 from phentrieve.llm.pipeline_retry import (
     LLMPipelinePhaseError,
+    LLMRequestCancelledError,
 )
 from phentrieve.llm.pipeline_retry import (
     classify_phase1_failure as _classify_phase1_failure,
@@ -190,6 +191,7 @@ from phentrieve.ontology_profiles import (
 from phentrieve.utils import resolve_language
 
 logger = logging.getLogger(__name__)
+
 
 _ModifierTaskKey: TypeAlias = tuple[str, str, str, tuple[int, ...]]
 _CURIE_RE = re.compile(CURIE_PATTERN)
@@ -1191,7 +1193,7 @@ class TwoPhaseLLMPipeline:
                     mapping_prompt=mapping_prompt,
                     raw_modifiers_sink=raw_modifiers_by_phenotype,
                 )
-            except LLMPipelinePhaseError:
+            except (LLMPipelinePhaseError, LLMRequestCancelledError):
                 raise
             except Exception as exc:
                 raise LLMPipelinePhaseError(
@@ -1307,6 +1309,8 @@ class TwoPhaseLLMPipeline:
                 response_model=response_model,
                 max_output_tokens=max_output_tokens,
             )
+        except LLMRequestCancelledError:
+            raise
         except Exception as exc:
             logger.exception("Phase 1 structured extraction failed")
             phase_error = LLMPipelinePhaseError(
@@ -1774,6 +1778,8 @@ class TwoPhaseLLMPipeline:
         except LLMPipelinePhaseError as exc:
             if exc.elapsed_seconds is None:
                 exc.elapsed_seconds = round(time.perf_counter() - phase1_started, 6)
+            raise
+        except LLMRequestCancelledError:
             raise
         except Exception as exc:
             raise LLMPipelinePhaseError(
@@ -2551,6 +2557,8 @@ class TwoPhaseLLMPipeline:
                     mapping_prompt=mapping_prompt,
                     force_batch_template=force_batch_template,
                 )
+            except LLMRequestCancelledError:
+                raise
             except Exception as exc:
                 raise LLMPipelinePhaseError(
                     "phase2b",
@@ -3226,6 +3234,8 @@ class TwoPhaseLLMPipeline:
                         mapping_prompt=modifier_mapping_prompt,
                         force_batch_template=force_modifier_batch_template,
                     )
+                except LLMRequestCancelledError:
+                    raise
                 except Exception as exc:
                     batch_reqs = int(
                         getattr(self.provider, "last_request_count", 0) or 0

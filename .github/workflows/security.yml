@@ -161,9 +161,10 @@ jobs:
             exit 1
           fi
 
-          # npm-audit failure is warning only (many false positives)
-          if [[ "${{ needs.npm-audit.result }}" == "failure" ]]; then
-            echo "::warning::npm audit found issues - review recommended"
+          # npm-audit already scopes failure strictly to production criticals (--omit=dev --audit-level=critical)
+          if [[ "${{ needs.npm-audit.result }}" == "failure" || "${{ needs.npm-audit.result }}" == "cancelled" ]]; then
+            echo "::error::npm audit (production critical dependencies) did not pass"
+            exit 1
           fi
 
           echo "::notice::Security scans completed"

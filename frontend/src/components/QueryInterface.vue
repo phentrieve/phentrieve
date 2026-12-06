@@ -266,7 +266,7 @@ const selectedModel = ref(null); // Will be set from API config
 const availableModels = ref([]); // Populated from API /info endpoint
 const modelsLoading = ref(true); // Track model loading state
 const selectedLanguage = ref(null); // null = backend auto-detects the text language
-const availableLanguages = ref([
+const availableLanguages = computed(() => [
   { text: t('common.auto'), value: null },
   { text: 'English', value: 'en' },
   { text: 'German (Deutsch)', value: 'de' },
@@ -277,7 +277,7 @@ const availableLanguages = ref([
 const isLoading = ref(false);
 const userHasScrolled = ref(false);
 const shouldScrollToTop = ref(false);
-const sexOptions = ref([
+const sexOptions = computed(() => [
   { title: t('phenopacket.sexUnknown'), value: 0 },
   { title: t('phenopacket.sexFemale'), value: 1 },
   { title: t('phenopacket.sexMale'), value: 2 },
@@ -486,6 +486,12 @@ function getAutoSwitchNoticeLabel() {
 }
 
 function getHistoryDisplayQuery(item) {
+  const submittedQuery =
+    typeof item?.submittedQuerySessionOnly === 'string' ? item.submittedQuerySessionOnly : '';
+  if (submittedQuery.trim()) {
+    return submittedQuery;
+  }
+
   const redactedQuery = typeof item?.redactedQuery === 'string' ? item.redactedQuery : '';
   if (redactedQuery.trim() && redactedQuery !== REDACTED_QUERY_PLACEHOLDER) {
     return redactedQuery;

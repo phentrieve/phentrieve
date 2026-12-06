@@ -563,3 +563,67 @@ class TestConTextIntegration:
             assert status == expected_status, (
                 f"Direction+TERMINATE test failed for '{text}': got {status} instead of {expected_status}"
             )
+
+    def test_backward_direction_respects_terminate_boundary(self):
+        """BACKWARD scope stops at the last TERMINATE trigger before the cue."""
+        text = "cough present but fever was ruled out"
+        status, details = self.detector.detect(text)
+
+        assert status == AssertionStatus.NEGATED
+        assert details["negated_scope_texts"] == ["fever"]
+
+    def test_backward_direction_uses_last_terminate_before_cue(self):
+        """With multiple TERMINATE triggers before a BACKWARD cue, the last one bounds scope."""
+        text = "fatigue although cough but fever was ruled out"
+        status, details = self.detector.detect(text)
+
+        assert status == AssertionStatus.NEGATED
+        assert details["negated_scope_texts"] == ["fever"]
+
+    def test_bidirectional_scope_with_terminate_boundaries(self):
+        """BIDIRECTIONAL scope extracts text on both sides up to TERMINATE boundaries."""
+        rules = [
+            ConTextRule(
+                literal="nor",
+                category=TriggerCategory.NEGATED_EXISTENCE,
+                direction=Direction.BIDIRECTIONAL,
+            ),
+            ConTextRule(
+                literal="but",
+                category=TriggerCategory.TERMINATE,
+                direction=Direction.TERMINATE,
+            ),
+            ConTextRule(
+                literal="however",
+                category=TriggerCategory.TERMINATE,
+                direction=Direction.TERMINATE,
+            ),
+        ]
+        text = "cough but fever nor rash however fatigue"
+        is_negated, _is_normal, _neg_scopes, _norm_scopes, scope_texts = (
+            self.detector._detect_with_context_rules(text, rules, text, "en")
+        )
+
+        assert is_negated is True
+        assert scope_texts == ["fever [nor] rash"]
+
+    def test_bidirectional_scope_single_sided_fallbacks(self):
+        """BIDIRECTIONAL returns before-only or after-only when the other side is empty."""
+        assert (
+            self.detector._extract_scope(
+                "fever nor",
+                cue_index=6,
+                cue_lower="nor",
+                direction=Direction.BIDIRECTIONAL,
+            )
+            == "fever"
+        )
+        assert (
+            self.detector._extract_scope(
+                "nor rash",
+                cue_index=0,
+                cue_lower="nor",
+                direction=Direction.BIDIRECTIONAL,
+            )
+            == "rash"
+        )

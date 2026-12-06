@@ -162,10 +162,15 @@ def _get_hpo_info() -> dict[str, str | int | None]:
     try:
         from phentrieve.config import DEFAULT_HPO_DB_FILENAME
         from phentrieve.data_processing.hpo_database import HPODatabase
-        from phentrieve.utils import get_default_data_dir
+        from phentrieve.utils import get_default_data_dir, resolve_data_path
 
-        # Try default data directory first
-        db_path = get_default_data_dir() / DEFAULT_HPO_DB_FILENAME
+        # Try configured/default data directory first without creating directories
+        db_path = (
+            resolve_data_path(
+                None, "data_dir", get_default_data_dir, ensure_exists=False
+            )
+            / DEFAULT_HPO_DB_FILENAME
+        )
         if not db_path.exists():
             # Fallback to relative path
             db_path = Path.cwd() / "data" / DEFAULT_HPO_DB_FILENAME
