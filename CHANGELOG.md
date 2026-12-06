@@ -18,6 +18,29 @@ together:
 
 ## [Unreleased]
 
+## [0.37.2] — 2026-12-06 (CLI 0.37.2 / API 0.27.2 / Frontend 0.27.2)
+
+### Changed
+
+- **Retrieval, indexing, and startup performance (#602).**
+  - Replaced linear ChromaDB subtree filtering with O(N) indexed filtering (`HP:0000118` subtree: `19,174 ms -> 22.9 ms`).
+  - Batched `sentence_mode` encoding (`633 ms -> 104.7 ms`), reused cached embedding models offline in `chunk_text`, prevented unintended GPU allocation on CPU requests (`1,505 MB -> 432 MB` RSS), and removed CLI double-import startup overhead (`--version`: `388.8 ms -> 93.8 ms`).
+  - Lazy-loaded non-default frontend locales, PII detector, `TutorialOverlay`, and `LogViewer` (`-22.3%` initial Home gzip JS while keeping PurgeCSS CSS savings).
+  - Standardized Phentrieve as the primary implementation of Resnik phenotype disease scoring (`resnik-v2/phentrieve-1`).
+  - Raised Python CI test coverage floor from `40%` to `80%` and pinned `SBERT_LOAD_TIMEOUT=150` in CI/Docker smoke steps.
+
+### Fixed
+
+- **Clinical accuracy, multilingual assertion detection, and chunking (#602).**
+  - Fixed false-positive negation/normality cues (`Absent speech`, `Normal pressure hydrocephalus`, `Clear cell renal carcinoma`, `RAS`/`OB` cues) and prevented foreign normality cues from overriding English pseudo-negation rules.
+  - Made cue boundary matching Unicode-safe, fixed German/French/Spanish list and contraction negation, preserved family-history separation, aligned chunker character offsets, and deduplicated auto-language assertion detection.
+- **HPO ontology resolution, evaluation, and LLM pipeline (#602).**
+  - Added `alt_id` and obsolete HPO term resolution in `HPODatabase`, closed retired per-thread SQLite connections cleanly, updated German benchmark fixtures, and fixed ontology-credit, bootstrap CI, macro-F1, and LLM retry/offset/guard edge cases.
+- **API, MCP, concurrency, and input validation (#602).**
+  - Offloaded blocking inference behind bounded concurrency slots with single-flight model loading, non-nested locks, atomic quota pepper creation, and stricter formula/weight/strategy/length validation across REST and MCP tools.
+- **Frontend curation, privacy, and UX stability (#602).**
+  - Preserved negated assertion status when using Change Term on negated spans, prevented PHI leakage into `localStorage`, fixed token refresh and disease ranking races, and guarded Guided Tutorial reopen timers.
+
 ## [0.37.1] — 2026-12-06 (CLI 0.37.1 / API 0.27.1 / Frontend 0.27.1)
 
 ### Added
