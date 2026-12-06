@@ -199,10 +199,11 @@ class BundleManifest:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BundleManifest:
         """Create manifest from dictionary."""
+        payload = dict(data)
         # Handle nested model dataclass
-        model_data = data.pop("model", None)
+        model_data = payload.pop("model", None)
         model = EmbeddingModelInfo(**model_data) if model_data else None
-        return cls(model=model, **data)
+        return cls(model=model, **payload)
 
     @classmethod
     def from_json(cls, json_str: str) -> BundleManifest:

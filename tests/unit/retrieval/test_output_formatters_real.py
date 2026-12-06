@@ -294,6 +294,11 @@ class TestFormatResultsAsJson:
         # Assert
         assert parsed["hpo_terms"] == []
 
+    def test_empty_input_list_returns_valid_json(self):
+        """format_results_as_json([]) should not crash with IndexError."""
+        assert json.loads(format_results_as_json([], sentence_mode=False)) == {}
+        assert json.loads(format_results_as_json([], sentence_mode=True)) == []
+
     def test_retrieval_info_structure(self):
         """Test that retrieval_info is correctly structured."""
         # Arrange

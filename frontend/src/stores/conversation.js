@@ -76,6 +76,7 @@ function sanitizePersistedTerms(terms) {
     const sanitized = { ...term };
     delete sanitized.evidence_text;
     delete sanitized.qualifier_surface_text;
+    delete sanitized.negated_qualifier;
     delete sanitized.segments;
     if (Array.isArray(sanitized.text_attributions)) {
       sanitized.text_attributions = sanitizePersistedAttributions(sanitized.text_attributions);
@@ -132,6 +133,7 @@ function stripSessionOnlyRawQueries(state) {
             ...item
           }) => ({
             ...item,
+            redactedQuery: REDACTED_QUERY_PLACEHOLDER,
             response: sanitizePersistedResponse(item.response),
           })
         )
@@ -156,7 +158,7 @@ function sanitizeHydratedQueryHistory(queryHistory) {
         ? { loading: false, error: item.error || { userMessageKey: 'errors.requestInterrupted' } }
         : {}),
       query: REDACTED_QUERY_PLACEHOLDER,
-      redactedQuery: normalizeRedactedQuery(item.redactedQuery),
+      redactedQuery: REDACTED_QUERY_PLACEHOLDER,
     })
   );
 }
@@ -198,6 +200,13 @@ export const useConversationStore = defineStore(
      * @type {import('vue').Ref<boolean>}
      */
     const showCollectionPanel = ref(false);
+
+    /**
+     * Monotonic counter incremented on resetAll() (session-only, unpersisted)
+     * so mounted components can clear local drafts and patient metadata on logout.
+     * @type {import('vue').Ref<number>}
+     */
+    const sessionResetCount = ref(0);
 
     // ===========================
     // Computed Properties
@@ -442,6 +451,7 @@ export const useConversationStore = defineStore(
       clearConversation();
       clearPhenotypes();
       showCollectionPanel.value = false;
+      sessionResetCount.value += 1;
       try {
         useDiseaseRankingStore().clearCase();
       } catch {
@@ -493,6 +503,7 @@ export const useConversationStore = defineStore(
       collectedPhenotypes,
       maxHistoryLength,
       showCollectionPanel,
+      sessionResetCount,
 
       // Computed
       isReady,

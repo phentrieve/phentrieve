@@ -815,6 +815,7 @@ class TestDenseRetrieverQueryBatchMultiVector:
             texts=["recurrent convulsions"],
             n_results=2 * MULTI_VECTOR_RESULT_MULTIPLIER,
             include_similarities=True,
+            _include_documents=False,
         )
 
     def test_batch_multi_vector_aggregates_each_chunk_independently(self):
@@ -1077,3 +1078,145 @@ class TestDenseRetrieverFilterResults:
         # Assert
         assert len(filtered["ids"][0]) == 1  # Only 1 result above 0.7
         assert filtered["ids"][0] == ["HP:0001"]
+
+
+class TestChromaLifecycleAndSafety:
+    """Tests for ChromaDB client lifecycle, count validation, and subtree cache concurrency."""
+
+    @patch("chromadb.PersistentClient")
+    def test_connect_to_chroma_closes_client_when_collection_missing(
+        self, mock_client_class
+    ):
+        mock_client = Mock()
+        mock_client.get_collection.side_effect = Exception("not found")
+        mock_client.list_collections.return_value = []
+        mock_client_class.return_value = mock_client
+
+        assert connect_to_chroma("/fake/index", "missing_col") is None
+        mock_client.close.assert_called_once()
+
+    @patch("chromadb.PersistentClient")
+    def test_connect_to_chroma_closes_client_when_list_collections_raises(
+        self, mock_client_class
+    ):
+        mock_client = Mock()
+        mock_client.get_collection.side_effect = Exception("not found")
+        mock_client.list_collections.side_effect = RuntimeError("db error")
+        mock_client_class.return_value = mock_client
+
+        assert connect_to_chroma("/fake/index", "missing_col") is None
+        mock_client.close.assert_called_once()
+
+    @patch("chromadb.PersistentClient")
+    def test_connect_to_chroma_rejects_expected_document_count_mismatch(
+        self, mock_client_class
+    ):
+        mock_collection = Mock()
+        mock_collection.count.return_value = 50
+        mock_collection.metadata = {"expected_document_count": 100}
+        mock_client = Mock()
+        mock_client.get_collection.return_value = mock_collection
+        mock_client_class.return_value = mock_client
+
+        assert connect_to_chroma("/fake/index", "partial_col") is None
+        mock_client.close.assert_called_once()
+
+    @patch("chromadb.PersistentClient")
+    def test_dense_retriever_from_model_name_attaches_client_and_closes_idempotently(
+        self, mock_client_class, tmp_path
+    ):
+        mock_collection = Mock()
+        mock_collection.count.return_value = 10
+        mock_collection.metadata = {
+            "hnsw:space": "cosine",
+            "expected_document_count": 10,
+        }
+        mock_client = Mock()
+        mock_client.get_collection.return_value = mock_collection
+        mock_client_class.return_value = mock_client
+
+        retriever = DenseRetriever.from_model_name(
+            Mock(), "unit/model", index_dir=tmp_path
+        )
+        assert retriever is not None
+        retriever.close()
+        retriever.close()
+        mock_client.close.assert_called_once()
+
+    def test_load_allowed_term_cache_single_flight_deduplicates_concurrent_loads(self):
+        import threading
+
+        started = threading.Event()
+        release = threading.Event()
+        call_count = 0
+        count_lock = threading.Lock()
+
+        def fake_get(**_kwargs):
+            nonlocal call_count
+            with count_lock:
+                call_count += 1
+            started.set()
+            release.wait(timeout=5)
+            return {
+                "ids": ["HP:0001"],
+                "documents": ["Seizure"],
+                "metadatas": [{"hpo_id": "HP:0001", "label": "Seizure"}],
+                "embeddings": [[1.0, 0.0]],
+            }
+
+        mock_collection = Mock()
+        mock_collection.metadata = {"hnsw:space": "cosine"}
+        mock_collection.get.side_effect = fake_get
+        retriever = DenseRetriever(Mock(), mock_collection)
+
+        results: list[dict] = []
+        key = frozenset({"HP:0001"})
+
+        def worker():
+            results.append(retriever._load_allowed_term_cache(key))
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        assert started.wait(timeout=5)
+        t2.start()
+        # Give t2 a moment to block on the in-flight event
+        t2.join(timeout=0.05)
+        assert t2.is_alive()
+        release.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        assert call_count == 1
+        assert len(results) == 2
+        assert results[0] is results[1]
+
+    def test_query_allowed_term_ids_n_results_none_avoids_per_text_list_copy(self):
+        from types import SimpleNamespace
+
+        mock_model = Mock()
+        mock_model.parameters.side_effect = lambda: iter(
+            [SimpleNamespace(device=SimpleNamespace(type="cpu", index=None))]
+        )
+        mock_model.encode.return_value = np.array(
+            [[1.0, 0.0], [0.0, 1.0]], dtype=np.float32
+        )
+        mock_collection = Mock()
+        mock_collection.metadata = {"hnsw:space": "cosine"}
+        mock_collection.get.return_value = {
+            "ids": ["HP:0001__label__0", "HP:0002__label__0"],
+            "documents": ["Seizure", "Ataxia"],
+            "metadatas": [
+                {"hpo_id": "HP:0001", "component": "label", "label": "Seizure"},
+                {"hpo_id": "HP:0002", "component": "label", "label": "Ataxia"},
+            ],
+            "embeddings": [[1.0, 0.0], [0.0, 1.0]],
+        }
+        retriever = DenseRetriever(mock_model, mock_collection)
+        allowed = frozenset({"HP:0001", "HP:0002"})
+        res = retriever._query_allowed_term_ids(
+            ["text 1", "text 2"], allowed_term_ids=allowed, n_results=None
+        )
+        assert res[0]["ids"][0] is res[1]["ids"][0]
+        assert res[0]["documents"][0] is res[1]["documents"][0]
+        assert res[0]["metadatas"][0] is res[1]["metadatas"][0]

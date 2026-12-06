@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio
 from fastmcp.tools import ToolResult
@@ -10,7 +10,7 @@ from pydantic import Field
 
 from api.mcp.annotations import READ_ONLY_CLOSED_WORLD
 from api.mcp.capabilities import build_capabilities
-from api.mcp.envelope import McpErrorContext, run_mcp_tool
+from api.mcp.envelope import run_mcp_tool
 from api.mcp.schemas import CAPABILITIES_SCHEMA, DIAGNOSTICS_SCHEMA
 from api.mcp.service_adapters import diagnostics_service
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
 
 _Details = Annotated[
-    list[str] | None,
+    list[Literal["sample_calls", "argument_aliases"]] | None,
     Field(
         description="Optional capability sections to expand, e.g. "
         "['sample_calls', 'argument_aliases'].",
@@ -50,7 +50,6 @@ def register_discovery_tools(mcp: FastMCP) -> None:
         return await run_mcp_tool(
             "get_capabilities",
             call,
-            context=McpErrorContext("get_capabilities"),
         )
 
     @mcp.tool(
@@ -71,5 +70,4 @@ def register_discovery_tools(mcp: FastMCP) -> None:
         return await run_mcp_tool(
             "get_diagnostics",
             call,
-            context=McpErrorContext("get_diagnostics"),
         )

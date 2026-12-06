@@ -154,6 +154,11 @@ def get_all_versions() -> dict[str, Any]:
             "name": "phentrieve-api",
             "type": "FastAPI",
         },
-        "environment": os.getenv("ENV", os.getenv("ENVIRONMENT", "development")),
+        "environment": (
+            os.getenv("PHENTRIEVE_ENV")
+            or os.getenv("ENV")
+            or os.getenv("ENVIRONMENT")
+            or "development"
+        ),
         "timestamp": datetime.now(UTC).isoformat(),
     }

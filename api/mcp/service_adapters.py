@@ -9,11 +9,12 @@ adapters hold only the domain logic (including the LLM quota / fallback policy).
 from __future__ import annotations
 
 import json
-import threading
+import os
 from contextlib import suppress
 from typing import Any
 
 from fastmcp.server.dependencies import get_http_request
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import api.config as api_config
 from api.llm_quota import (
@@ -21,7 +22,6 @@ from api.llm_quota import (
     QuotaStatus,
     QuotaStoreUnavailableError,
     anonymous_subject_key,
-    hash_subject_key,
     quota_enforced,
     quota_reset_at_iso,
     release_llm_quota,
@@ -64,9 +64,11 @@ def _mcp_quota_subject_key() -> str:
     """Key MCP callers by trusted client IP, exactly like the REST endpoint."""
     try:
         request = get_http_request()
-    except RuntimeError:
-        # stdio transport: a single local operator, one bucket.
-        return hash_subject_key("mcp:stdio")
+    except RuntimeError as exc:
+        raise McpToolError(
+            "upstream_unavailable",
+            "Unable to resolve HTTP request context for LLM quota enforcement.",
+        ) from exc
     subject_key = anonymous_subject_key(request)
     if subject_key is None:
         raise McpToolError(
@@ -107,7 +109,8 @@ async def search_hpo_terms_service(
             detect_query_assertion=False,
             debug=False,
             multi_vector=DEFAULT_MULTI_VECTOR,
-        )
+        ),
+        timeout_seconds=30.0,
     )
     results = result.get("results", [])
     # R3: cap each result's synonym list in the response (the attribution layer
@@ -118,63 +121,7 @@ async def search_hpo_terms_service(
     return {"results": results}
 
 
-_DEFAULT_RETRIEVER_LOCK = threading.Lock()
-
-
-def _load_default_embedding_model() -> Any:
-    """Return the cached default SBERT model or load it under the release policy."""
-    from api.dependencies import LOADED_SBERT_MODELS
-    from phentrieve.config import DEFAULT_DEVICE
-    from phentrieve.embeddings import load_embedding_model
-    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
-
-    policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
-    cached = LOADED_SBERT_MODELS.get(policy.model_name)
-    if cached is not None:
-        return cached
-    return load_embedding_model(
-        policy.model_name,
-        trust_remote_code=policy.trust_remote_code,
-        device=DEFAULT_DEVICE,
-        revision=policy.revision,
-        code_revision=policy.code_revision,
-    )
-
-
-def _cached_default_retriever() -> Any | None:
-    """Return the process-wide cached default retriever, building and caching on miss."""
-    from api import dependencies
-    from phentrieve.retrieval.dense_retriever import DenseRetriever
-    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
-
-    policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
-    cache_key = dependencies.retriever_cache_key_for(
-        policy.model_name, DEFAULT_MULTI_VECTOR
-    )
-    cached = dependencies.LOADED_RETRIEVERS.get(cache_key)
-    if cached is not None:
-        return cached
-
-    with _DEFAULT_RETRIEVER_LOCK:
-        cached = dependencies.LOADED_RETRIEVERS.get(cache_key)
-        if cached is not None:
-            return cached
-        model = _load_default_embedding_model()
-        retriever = DenseRetriever.from_model_name(
-            model=model,
-            model_name=policy.model_name,
-            multi_vector=DEFAULT_MULTI_VECTOR,
-        )
-        if retriever is None:
-            return None
-        with dependencies._cache_lock:
-            dependencies.LOADED_SBERT_MODELS.setdefault(policy.model_name, model)
-            dependencies.MODEL_LOADING_STATUS[policy.model_name] = "loaded"
-            return dependencies.LOADED_RETRIEVERS.setdefault(cache_key, retriever)
-
-
-def _cached_retriever_kwargs() -> dict[str, Any]:
-    retriever = _cached_default_retriever()
+def _retriever_kwargs(retriever: Any | None) -> dict[str, Any]:
     if retriever is None:
         return {}
     kwargs: dict[str, Any] = {"retriever": retriever}
@@ -182,6 +129,27 @@ def _cached_retriever_kwargs() -> dict[str, Any]:
     if model is not None:
         kwargs["sbert_model_for_semantic_chunking"] = model
     return kwargs
+
+
+def _resolve_retriever_from_thread() -> dict[str, Any]:
+    import anyio.from_thread
+
+    from api.dependencies import get_dense_retriever_dependency
+
+    try:
+        retriever = anyio.from_thread.run(
+            get_dense_retriever_dependency,
+            DEFAULT_MODEL,
+            DEFAULT_MULTI_VECTOR,
+        )
+    except RuntimeError as exc:
+        if type(exc).__name__ in (
+            "NoEventLoopError",
+            "MissingTokenError",
+        ) or "worker thread" in str(exc):
+            return {}
+        raise
+    return _retriever_kwargs(retriever)
 
 
 def extract_hpo_terms_service(
@@ -192,10 +160,11 @@ def extract_hpo_terms_service(
     include_chunk_positions: bool,
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
+    retriever: Any = None,
     service: Any = run_full_text_service,
 ) -> McpResult:
     extra_kwargs = (
-        _cached_retriever_kwargs() if service is run_full_text_service else {}
+        _retriever_kwargs(retriever) if service is run_full_text_service else {}
     )
     result: McpResult = service(
         text=text,
@@ -222,13 +191,22 @@ def _standard_fallback_result(
     chunk_retrieval_threshold: float,
     fallback_meta: dict[str, Any],
     service: Any,
+    cancel_event: LLMCancelToken | None = None,
 ) -> McpResult:
-    # Acquire an inference slot when running inside an AnyIO worker thread (the
-    # LLM caller ran with use_slot=False so network I/O does not starve CPU).
+    # Resolve the dense retriever before acquiring an inference slot so a cold
+    # load does not hold a CPU slot while waiting on I/O.
     import anyio.from_thread
 
     from api.services import text_processing_execution
 
+    extra_kwargs = (
+        _resolve_retriever_from_thread() if service is run_full_text_service else {}
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        raise TimeoutError("MCP fallback cancelled before inference")
+
+    # Acquire an inference slot when running inside an AnyIO worker thread (the
+    # LLM caller ran with use_slot=False so network I/O does not starve CPU).
     acquired_slot = False
     try:
         anyio.from_thread.run(text_processing_execution.inference_slots.acquire)
@@ -238,9 +216,8 @@ def _standard_fallback_result(
         acquired_slot = False
 
     try:
-        extra_kwargs = (
-            _cached_retriever_kwargs() if service is run_full_text_service else {}
-        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise TimeoutError("MCP fallback cancelled after acquiring inference slot")
         result: McpResult = service(
             text=text,
             extraction_backend="standard",
@@ -280,9 +257,6 @@ def extract_hpo_terms_llm_service(
     target = resolve_public_llm_target()
     actual_language = resolve_language(language, text, default_lang=DEFAULT_LANGUAGE)
     active_cancel_event = cancel_event or LLMCancelToken()
-    extra_kwargs = (
-        _cached_retriever_kwargs() if service is run_full_text_service else {}
-    )
     fallback_kwargs = {
         "text": text,
         "language": actual_language,
@@ -291,6 +265,7 @@ def extract_hpo_terms_llm_service(
         "num_results_per_chunk": num_results_per_chunk,
         "chunk_retrieval_threshold": chunk_retrieval_threshold,
         "service": service,
+        "cancel_event": active_cancel_event,
     }
     llm_kwargs = {
         "text": text,
@@ -313,7 +288,6 @@ def extract_hpo_terms_llm_service(
         },
         "retrieval_model_name": DEFAULT_MODEL,
         "cancel_event": active_cancel_event,
-        **extra_kwargs,
     }
 
     quota_status: QuotaStatus | None = None
@@ -339,7 +313,13 @@ def extract_hpo_terms_llm_service(
             )
 
     try:
+        if service is run_full_text_service:
+            llm_kwargs.update(_resolve_retriever_from_thread())
         result: McpResult = service(**llm_kwargs)
+    except StarletteHTTPException:
+        if quota_status is not None and active_cancel_event.llm_calls_started == 0:
+            release_llm_quota(quota_status)
+        raise
     except Exception:
         # Only refund if no paid provider call started; after spend, keep the reservation.
         if quota_status is not None and active_cancel_event.llm_calls_started == 0:
@@ -509,7 +489,23 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
     confidence = p.get("score")
     if confidence is None:
         confidence = p.get("confidence", p.get("max_score_from_evidence"))
-    chunk_ids = p.get("source_chunk_ids") or p.get("chunk_ids") or []
+    raw_chunk_ids = (
+        p["source_chunk_ids"]
+        if p.get("source_chunk_ids") is not None
+        else p.get("chunk_ids")
+    )
+    if raw_chunk_ids is None:
+        chunk_ids: list[int] = []
+    elif not isinstance(raw_chunk_ids, (list, tuple)):
+        raise McpToolError(
+            "invalid_input",
+            f"phenotypes[{idx}].source_chunk_ids must be a list of integers.",
+            details={"field": f"phenotypes[{idx}].source_chunk_ids"},
+        )
+    else:
+        chunk_ids = [
+            c for c in raw_chunk_ids if isinstance(c, int) and not isinstance(c, bool)
+        ]
     # Honest provenance: a phenotype handed to export without extractor
     # provenance is client-supplied, not a dictionary match. Preserve any
     # provenance the caller did pass through (defect D11).
@@ -518,6 +514,33 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
     extra_kwargs: dict[str, Any] = {}
     if "modifiers" in p and p["modifiers"] is not None:
         extra_kwargs["modifiers"] = p["modifiers"]
+    raw_attrs = p.get("text_attributions")
+    if raw_attrs is not None:
+        if not isinstance(raw_attrs, list):
+            raise McpToolError(
+                "invalid_input",
+                f"phenotypes[{idx}].text_attributions must be a list.",
+                details={"field": f"phenotypes[{idx}].text_attributions"},
+            )
+        normalized_attrs: list[dict[str, Any]] = []
+        for attr_idx, attr in enumerate(raw_attrs):
+            if not isinstance(attr, dict):
+                raise McpToolError(
+                    "invalid_input",
+                    f"phenotypes[{idx}].text_attributions[{attr_idx}] must be an object.",
+                    details={
+                        "field": f"phenotypes[{idx}].text_attributions[{attr_idx}]"
+                    },
+                )
+            item = dict(attr)
+            if item.get("chunk_id") is None:
+                chunk_idx = item.pop("chunk_idx", None)
+                if isinstance(chunk_idx, int) and not isinstance(chunk_idx, bool):
+                    item["chunk_id"] = chunk_idx + 1
+            else:
+                item.pop("chunk_idx", None)
+            normalized_attrs.append(item)
+        extra_kwargs["text_attributions"] = normalized_attrs
     return request_cls(
         hpo_id=hpo_id,
         label=p.get("label") or p.get("name") or hpo_id,
@@ -531,8 +554,10 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
             else canonicalize_assertion(assertion)
         ),
         temporality=p.get("temporality"),
+        certainty=p.get("certainty"),
         confidence=confidence,
-        source_chunk_ids=[c for c in chunk_ids if isinstance(c, int)],
+        evidence_text=p.get("evidence_text"),
+        source_chunk_ids=chunk_ids,
         match_method=match_method,
         source_mode=source_mode,
         **extra_kwargs,
@@ -605,7 +630,11 @@ def export_phenopacket_service(
 # Chunking (no retrieval, no assertion)
 # --------------------------------------------------------------------------- #
 def chunk_text_service(
-    *, text: str, language: str | None, strategy: str | None
+    *,
+    text: str,
+    language: str | None,
+    strategy: str | None,
+    sbert_model: Any = None,
 ) -> McpResult:
     from phentrieve.text_processing.config_resolver import KNOWN_CHUNK_STRATEGIES
 
@@ -633,17 +662,26 @@ def chunk_text_service(
         ) from exc
 
     # B2: 6 of 7 strategies need a semantic model (any config with a
-    # sliding_window stage). Lazy-load the cached embedding singleton -- the same
-    # instance search/extract warm -- instead of hard-failing, restoring parity
-    # with the documented lazy-load latency contract.
+    # sliding_window stage). The MCP tool resolves the shared SBERT dependency
+    # before dispatching; direct synchronous callers fall back to loading it here.
     needs_model = any(
         isinstance(stage, dict) and stage.get("type") == "sliding_window"
         for stage in config
     )
-    sbert_model = None
-    if needs_model:
+    if needs_model and sbert_model is None:
         try:
-            sbert_model = _load_default_embedding_model()
+            from phentrieve.config import DEFAULT_DEVICE
+            from phentrieve.embeddings import load_embedding_model
+            from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+
+            policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
+            sbert_model = load_embedding_model(
+                policy.model_name,
+                trust_remote_code=policy.trust_remote_code,
+                device=DEFAULT_DEVICE,
+                revision=policy.revision,
+                code_revision=policy.code_revision,
+            )
         except Exception as exc:
             # A genuine load failure is a transient server condition, not a bad
             # argument: surface it as retryable rather than blaming the strategy.
@@ -718,12 +756,44 @@ def _probe_embedding_model() -> str:
         return "error"
 
 
-def _probe_vector_index() -> str:
-    """Report loaded | cold | error for the dense retriever cache (D3)."""
-    try:
-        from api.dependencies import LOADED_RETRIEVERS
+_LLM_PROVIDER_KEY_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "gemini": ("PHENTRIEVE_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "openai": ("PHENTRIEVE_OPENAI_API_KEY", "OPENAI_API_KEY", "CHATGPT_API_KEY"),
+    "anthropic": (
+        "PHENTRIEVE_ANTHROPIC_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_API_KEY",
+    ),
+    "openrouter": (
+        "PHENTRIEVE_OPENROUTER_API_KEY",
+        "OPENROUTER_API_KEY",
+        "PHENTRIEVE_OPENAI_API_KEY",
+        "OPENAI_API_KEY",
+        "CHATGPT_API_KEY",
+    ),
+}
 
-        return "loaded" if len(LOADED_RETRIEVERS) > 0 else "cold"
+
+def _probe_llm_backend() -> str:
+    """Report configured | unconfigured | error for the public LLM provider."""
+    try:
+        provider = resolve_public_llm_target().provider.strip().lower()
+        if provider == "ollama":
+            return "configured"
+        env_vars = _LLM_PROVIDER_KEY_ENV_VARS.get(provider, ())
+        if any(os.getenv(name, "").strip() for name in env_vars):
+            return "configured"
+        return "unconfigured"
+    except Exception:  # noqa: BLE001 - diagnostics must never raise
+        return "error"
+
+
+def _probe_vector_index() -> str:
+    """Report loaded | cold | error for the default dense retriever cache (D3)."""
+    try:
+        from api.dependencies import default_retriever_loaded
+
+        return "loaded" if default_retriever_loaded() else "cold"
     except Exception:  # noqa: BLE001 - diagnostics must never raise
         return "error"
 
@@ -735,7 +805,7 @@ def diagnostics_service() -> McpResult:
     subsystems = {
         "ontology_data": _probe_ontology_data(),
         "embedding_model": _probe_embedding_model(),
-        "llm_backend": "configured",
+        "llm_backend": _probe_llm_backend(),
         "vector_index": _probe_vector_index(),
     }
     status = "ok" if all(v != "error" for v in subsystems.values()) else "degraded"

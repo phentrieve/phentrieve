@@ -51,6 +51,12 @@ _MINIMAL_KEEP = (
     "formula_used",
     "similarity_score",
     "chunk_id",
+    "text",
+    "excluded",
+    "experiencer",
+    "temporality",
+    "confidence_band",
+    "hpo_matches",
 )
 
 # Keys whose empty value must still be serialized (schema-stability contract).
@@ -80,7 +86,24 @@ def _shape_item(
         return item
     if mode == "minimal":
         keep = set(_MINIMAL_KEEP) | set(keep_detail_fields)
-        return {k: v for k, v in item.items() if k in keep and v is not None}
+        minimal_out: dict[str, Any] = {}
+        for k, v in item.items():
+            if k not in keep:
+                continue
+            if k in _ALWAYS_KEEP_EMPTY and (v == [] or v is None):
+                minimal_out[k] = []
+                continue
+            if v is None:
+                continue
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                minimal_out[k] = [
+                    _shape_item(sub, mode, keep_detail_fields) for sub in v
+                ]
+            elif isinstance(v, dict):
+                minimal_out[k] = _shape_item(v, mode, keep_detail_fields)
+            else:
+                minimal_out[k] = v
+        return minimal_out
     out: dict[str, Any] = {}
     for key, value in item.items():
         if key in _ALWAYS_KEEP_EMPTY and (value == [] or value is None):
@@ -151,16 +174,24 @@ def _chars(payload: dict[str, Any]) -> int:
 
 
 def enforce_budget(
-    payload: dict[str, Any], mode: ResponseMode, *, list_field: str
+    payload: dict[str, Any],
+    mode: ResponseMode,
+    *,
+    list_field: str,
+    budget_override: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Truncate ``payload[list_field]`` until under the mode's char budget.
 
     Returns ``(payload, truncation_info_or_None)`` where ``truncation_info`` is
-    ``{"field", "returned", "total"}``. ``full`` mode is never truncated.
+    ``{"field", "returned", "total"}``. ``full`` mode is never truncated unless
+    ``budget_override`` is explicitly provided (e.g. to enforce the 256 KiB cap).
     """
-    if mode == "full":
-        return payload, None
-    budget = BUDGETS[mode]
+    if budget_override is None:
+        if mode == "full":
+            return payload, None
+        budget = BUDGETS[mode]
+    else:
+        budget = budget_override
     items = payload.get(list_field)
     if _chars(payload) <= budget or not isinstance(items, list):
         return payload, None

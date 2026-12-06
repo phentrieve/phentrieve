@@ -222,4 +222,70 @@ describe('FullTextNoteCurator', () => {
       assertion_status: 'affirmed',
     });
   });
+
+  it('sets canRevert to false for manual annotations and true only for replaced seeded annotations', async () => {
+    const wrapper = mountCurator();
+    const store = useFullTextCurationStore();
+
+    store.addManual(
+      't1',
+      { start: 0, end: 3, text: 'She' },
+      { hpoId: 'HP:7', label: 'Manual', status: 'affirmed' }
+    );
+    const manualId = store.annotationsForTurn('t1').find((a) => a.hpoId === 'HP:7').id;
+
+    await ws(wrapper).vm.$emit('span-activate', {
+      annotationIds: [manualId],
+      termIds: ['HP:7'],
+      rect: null,
+      text: 'She',
+    });
+    expect(popover(wrapper).props('canRevert')).toBe(false);
+
+    // Even after replacing a manual annotation, revert would be a no-op so canRevert stays false
+    store.replaceTerm('t1', manualId, { hpoId: 'HP:8', label: 'Manual2', status: 'affirmed' });
+    await wrapper.vm.$nextTick();
+    expect(popover(wrapper).props('canRevert')).toBe(false);
+
+    // Replacing a seeded auto annotation makes canRevert true
+    const seededId = store.annotationsForTurn('t1').find((a) => a.hpoId === 'HP:0000252').id;
+    store.replaceTerm('t1', seededId, { hpoId: 'HP:9', label: 'Z', status: 'affirmed' });
+    await ws(wrapper).vm.$emit('span-activate', {
+      annotationIds: [seededId],
+      termIds: ['HP:9'],
+      rect: null,
+      text: 'microcephaly',
+    });
+    expect(popover(wrapper).props('canRevert')).toBe(true);
+  });
+
+  it('aborts an in-flight requery when the picker dialog closes', async () => {
+    let capturedSignal = null;
+    PhentrieveService.queryHpo.mockImplementationOnce(
+      (_payload, { signal }) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = signal;
+          signal.addEventListener('abort', () => reject({ type: 'CANCELED' }));
+        })
+    );
+
+    const wrapper = mountCurator();
+    const store = useFullTextCurationStore();
+    const annId = store.annotationsForTurn('t1')[0].id;
+
+    await ws(wrapper).vm.$emit('span-activate', {
+      annotationIds: [annId],
+      termIds: ['HP:0000252'],
+      rect: null,
+      text: 'microcephaly',
+    });
+    await popover(wrapper).vm.$emit('change-term');
+    expect(capturedSignal).not.toBeNull();
+    expect(capturedSignal.aborted).toBe(false);
+
+    await dialog(wrapper).vm.$emit('cancel');
+    await flushPromises();
+
+    expect(capturedSignal.aborted).toBe(true);
+  });
 });

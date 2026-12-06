@@ -94,4 +94,34 @@ describe('HpoTermPickerDialog', () => {
     expect(wrapper.emitted('requery')).toBeTruthy();
     expect(wrapper.emitted('requery').at(-1)[0]).toBe('low birth weight');
   });
+
+  it('clears a pending debounced requery when the dialog closes', async () => {
+    const wrapper = mountDialog({ candidates: [] });
+    await wrapper.vm.$nextTick();
+
+    const input = document.querySelector('[data-testid="hpo-picker-search"] input');
+    input.value = 'delayed query';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+
+    await wrapper.setProps({ modelValue: false });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+
+    expect(wrapper.emitted('requery')).toBeUndefined();
+  });
+
+  it('clears the pending debounce timer when Enter submits a requery immediately', async () => {
+    const wrapper = mountDialog({ candidates: [] });
+    await wrapper.vm.$nextTick();
+
+    const input = document.querySelector('[data-testid="hpo-picker-search"] input');
+    input.value = 'enter query';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await wrapper.vm.$nextTick();
+
+    await new Promise((resolve) => setTimeout(resolve, 260));
+
+    expect(wrapper.emitted('requery')).toHaveLength(1);
+    expect(wrapper.emitted('requery')[0][0]).toBe('enter query');
+  });
 });

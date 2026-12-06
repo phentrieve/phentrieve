@@ -429,3 +429,66 @@ class TestErrorHandling:
             model = load_embedding_model("test-model")
             assert model is not None
             assert "test-model" in get_cached_models()
+
+
+class TestCudaCanonicalizationAndRaceSafety:
+    """Regression tests for R6: cuda vs cuda:0 canonicalization and TOCTOU safety."""
+
+    def setup_method(self):
+        clear_model_registry()
+
+    def teardown_method(self):
+        clear_model_registry()
+
+    def test_bare_cuda_and_cuda_0_share_registry_entry(self):
+        with (
+            patch("phentrieve.embeddings.SentenceTransformer") as mock_st,
+            patch("phentrieve.embeddings.torch.cuda.is_available", return_value=False),
+        ):
+            mock_model = MagicMock()
+            mock_model.device = "cuda"
+            mock_model.to.return_value = mock_model
+            mock_st.return_value = mock_model
+
+            m1 = load_embedding_model("cuda-test-model", device="cuda")
+            m2 = load_embedding_model("cuda-test-model", device="cuda:0")
+
+            assert m1 is m2
+            assert mock_st.call_count == 1
+
+    def test_concurrent_load_and_clear_does_not_raise_keyerror(self):
+        import threading
+
+        with patch("phentrieve.embeddings.SentenceTransformer") as mock_st:
+            mock_model = MagicMock()
+            mock_model.device = "cpu"
+            mock_model.to.return_value = mock_model
+            mock_st.return_value = mock_model
+
+            errors: list[Exception] = []
+
+            def loader():
+                try:
+                    for _ in range(100):
+                        load_embedding_model("race-model", device="cpu")
+                except Exception as exc:
+                    errors.append(exc)
+
+            def clearer():
+                try:
+                    for _ in range(100):
+                        clear_model_registry()
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=loader),
+                threading.Thread(target=loader),
+                threading.Thread(target=clearer),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+
+            assert errors == []

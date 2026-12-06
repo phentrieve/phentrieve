@@ -46,6 +46,34 @@ from phentrieve.utils import (
     path_is_link,
 )
 
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def _is_sqlite_file(path: Path) -> bool:
+    """Return True iff path starts with the 16-byte SQLite 3 file header."""
+    try:
+        with path.open("rb") as fh:
+            return fh.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
+    except OSError:
+        return False
+
+
+def _copy_sqlite_or_file(src: Path, dest: Path) -> None:
+    """Snapshot a SQLite database via online backup (folding WAL) or copy raw file."""
+    if not _is_sqlite_file(src):
+        shutil.copy2(src, dest)
+        return
+    src_conn = sqlite3.connect(str(src))
+    try:
+        dest_conn = sqlite3.connect(str(dest))
+        try:
+            src_conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+    finally:
+        src_conn.close()
+
+
 if TYPE_CHECKING:
     pass
 
@@ -178,17 +206,34 @@ def create_bundle(
         bundle_root = temp_path / "bundle"
         bundle_root.mkdir()
 
-        # Copy database
+        # Copy database (snapshot via SQLite backup when valid SQLite to fold WAL)
         db_dest = bundle_root / DEFAULT_HPO_DB_FILENAME
-        shutil.copy2(db_path, db_dest)
+        _copy_sqlite_or_file(db_path, db_dest)
         manifest.add_file_checksum(db_dest)
         logger.info(f"Added database: {DEFAULT_HPO_DB_FILENAME}")
 
         # Copy index if model specified
         if index_base_dir and model_name:
             indexes_dest = bundle_root / "indexes"
-            # Copy entire ChromaDB directory (includes chroma.sqlite3 and segment dirs)
-            shutil.copytree(index_base_dir, indexes_dest)
+            chroma_src = index_base_dir / "chroma.sqlite3"
+            snapshot_chroma_sqlite = chroma_src.exists() and _is_sqlite_file(chroma_src)
+            ignore_patterns = [
+                "*.sqlite3-wal",
+                "*.sqlite3-shm",
+                "*.db-wal",
+                "*.db-shm",
+            ]
+            if snapshot_chroma_sqlite:
+                ignore_patterns.append("chroma.sqlite3")
+            # Copy ChromaDB directory excluding WAL/SHM sidecars; snapshot chroma.sqlite3 once via backup()
+            shutil.copytree(
+                index_base_dir,
+                indexes_dest,
+                ignore=shutil.ignore_patterns(*ignore_patterns),
+            )
+            if snapshot_chroma_sqlite:
+                chroma_dest = indexes_dest / "chroma.sqlite3"
+                _copy_sqlite_or_file(chroma_src, chroma_dest)
             manifest.checksums["indexes/"] = compute_directory_checksum(indexes_dest)
             logger.info(f"Added ChromaDB index for model: {model_name}")
 
@@ -410,17 +455,6 @@ def _validate_collection_provenance(
     return dimension
 
 
-def _stop_chroma_client(client: Any) -> None:
-    """Release a PersistentClient's SQLite/HNSW system handle if exposed."""
-    system = getattr(client, "_system", None)
-    stop = getattr(system, "stop", None)
-    if callable(stop):
-        try:
-            stop()
-        except Exception as exc:
-            logger.debug("Ignoring error stopping Chroma client: %s", exc)
-
-
 def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
     """
     Verify that a collection exists in ChromaDB.
@@ -432,7 +466,7 @@ def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
     Returns:
         True if collection exists, False otherwise
     """
-    client = None
+    client: Any = None
     try:
         import chromadb
 
@@ -452,7 +486,7 @@ def _verify_collection_exists(index_dir: Path, collection_name: str) -> bool:
         return False
     finally:
         if client is not None:
-            _stop_chroma_client(client)
+            client.close()
 
 
 def extract_bundle(
@@ -514,6 +548,13 @@ def extract_bundle(
                 # Record before placing the new item so rollback always restores
                 # backed-up live data even if placing the replacement fails.
                 replaced.append((dest, backup_path))
+                if dest.suffix in {".db", ".sqlite3"}:
+                    for sidecar_suffix in ("-wal", "-shm"):
+                        sidecar = dest.with_name(dest.name + sidecar_suffix)
+                        if sidecar.exists() or sidecar.is_symlink():
+                            sidecar_backup = backup_dir / sidecar.name
+                            shutil.move(str(sidecar), str(sidecar_backup))
+                            replaced.append((sidecar, sidecar_backup))
                 if item.is_file() or item.is_symlink():
                     os.replace(item, dest)
                 else:
@@ -798,7 +839,7 @@ def list_available_bundles(
 
     existing_collections: set[str] | None = None
     if (index_base_dir / "chroma.sqlite3").exists():
-        client = None
+        client: Any = None
         try:
             import chromadb
 
@@ -818,7 +859,7 @@ def list_available_bundles(
             existing_collections = None
         finally:
             if client is not None:
-                _stop_chroma_client(client)
+                client.close()
 
     bundles = []
 

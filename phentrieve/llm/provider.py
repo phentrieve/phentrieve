@@ -27,6 +27,7 @@ from phentrieve.llm.tools import ToolExecutor
 _retry_rng = SystemRandom()
 
 _COMPAT_MODULES = (
+    "phentrieve.llm.providers.base",
     "phentrieve.llm.providers.gemini",
     "phentrieve.llm.providers.ollama",
     "phentrieve.llm.providers.anthropic",

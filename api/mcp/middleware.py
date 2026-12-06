@@ -14,13 +14,14 @@ Patterned after ../hgnc-link/hgnc_link/mcp/middleware.py.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.tool import ToolResult
-from mcp.types import CallToolRequestParams
+from mcp.types import CallToolRequestParams, TextContent
 from pydantic import ValidationError
 
 from api.mcp.arg_help import (
@@ -85,6 +86,12 @@ class ArgValidationMiddleware(Middleware):
         ):
             meta = result.structured_content.setdefault("_meta", {})
             meta["argument_aliases_applied"] = [list(pair) for pair in applied]
+            result.content = [
+                TextContent(
+                    type="text",
+                    text=json.dumps(result.structured_content, default=str),
+                )
+            ]
         return result
 
     def _error_result(

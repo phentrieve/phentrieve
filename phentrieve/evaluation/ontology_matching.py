@@ -47,10 +47,12 @@ class DocumentOntologyMetrics:
 def calculate_document_ontology_metrics(
     result: ExtractionResult,
     config: OntologyCreditConfig | None = None,
+    credit_cache: dict[tuple[str, str], PairCredit] | None = None,
 ) -> DocumentOntologyMetrics:
     predictions = _unique_annotations(result.predicted)
     gold = _unique_annotations(result.gold)
-    credit_cache: dict[tuple[str, str], PairCredit] = {}
+    if credit_cache is None:
+        credit_cache = {}
 
     exact_matches = set(predictions).intersection(gold)
     matches = [

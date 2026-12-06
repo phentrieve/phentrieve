@@ -96,39 +96,6 @@ def get_llm_capability_defaults() -> dict[str, Any]:
     }
 
 
-def get_capabilities_resource() -> dict[str, Any]:
-    return {
-        "server": "phentrieve",
-        "domain": "research-use phenotype annotation",
-        "intended_use": (
-            "Research, benchmarking, education, and research data standardisation."
-        ),
-        "not_intended_for": [
-            "diagnosis",
-            "treatment",
-            "triage",
-            "patient management",
-            "clinical decision support",
-            "use with identifiable patient data in public demo instances",
-        ],
-        "public_demo_data_notice": PUBLIC_DEMO_DATA_NOTICE,
-        "ontology": "Human Phenotype Ontology",
-        "transports": ["streamable_http"],
-        "extraction_backends": ["standard", "llm"],
-        "tools": [
-            "search_hpo_terms",
-            "extract_hpo_terms",
-            "extract_hpo_terms_llm",
-            "compare_hpo_terms",
-            "export_phenopacket",
-            "chunk_text",
-            "get_capabilities",
-            "get_diagnostics",
-        ],
-        **get_llm_capability_defaults(),
-    }
-
-
 def get_languages_resource() -> dict[str, Any]:
     return {
         "supported_languages": ["en", "de", "es", "fr", "nl"],

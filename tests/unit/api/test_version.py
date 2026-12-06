@@ -49,3 +49,17 @@ def test_version_reading_works_with_tomllib():
     assert version is not None
     assert version != "unknown"
     # Should successfully read version from pyproject.toml
+
+
+def test_get_all_versions_prefers_phentrieve_env(monkeypatch):
+    monkeypatch.setenv("PHENTRIEVE_ENV", "production")
+    monkeypatch.setenv("ENV", "staging")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+
+    assert get_all_versions()["environment"] == "production"
+
+    monkeypatch.delenv("PHENTRIEVE_ENV", raising=False)
+    assert get_all_versions()["environment"] == "staging"
+
+    monkeypatch.delenv("ENV", raising=False)
+    assert get_all_versions()["environment"] == "development"

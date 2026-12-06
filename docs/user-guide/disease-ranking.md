@@ -11,7 +11,7 @@ disease annotations, and why.
 
 ## How it scores
 
-The scorer is Phentrieve's copy of the VarLens phenotype scoring v2 port from issue #451,
+Phentrieve's disease ranking implements the Resnik phenotype scoring v2 algorithm
 at its shipped setting. In short:
 
 - **Similarity between two terms:** the information content of their most informative

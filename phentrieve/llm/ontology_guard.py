@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 # the data bundle is present) instead of latching the fail-open ``{}`` for the
 # whole process lifetime. Keying by resolved DB path also re-loads when the data
 # root changes in-process rather than serving a stale map.
+_CACHE_LOCK = threading.Lock()
 _ANCESTORS_CACHE: dict[str, dict[str, frozenset[str]]] = {}
 # Paths whose failed load was already logged as an error. Retries keep running,
 # but repeated failures log at DEBUG so a missing graph does not flood the log.
@@ -55,8 +57,9 @@ _REPORTED_FAILURES: set[str] = set()
 
 
 def _log_failure(cache_key: str, message: str, *args: object) -> None:
-    level = logging.DEBUG if cache_key in _REPORTED_FAILURES else logging.ERROR
-    _REPORTED_FAILURES.add(cache_key)
+    with _CACHE_LOCK:
+        level = logging.DEBUG if cache_key in _REPORTED_FAILURES else logging.ERROR
+        _REPORTED_FAILURES.add(cache_key)
     logger.log(level, message, *args)
 
 
@@ -93,28 +96,34 @@ def _ancestors_map() -> dict[str, frozenset[str]]:
     if cached:
         return cached
 
-    try:
-        if not db_path.exists():
-            _log_failure(
-                cache_key,
-                "HPO database not found: %s; ontology guard disabled "
+    failure_log: tuple[str, tuple[object, ...]] | None = None
+    loaded: dict[str, frozenset[str]] = {}
+    with _CACHE_LOCK:
+        cached = _ANCESTORS_CACHE.get(cache_key)
+        if cached:
+            return cached
+        try:
+            if not db_path.exists():
+                failure_log = (
+                    "HPO database not found: %s; ontology guard disabled "
+                    "(fail open, will retry).",
+                    (db_path,),
+                )
+            else:
+                loaded = _load_ancestors_map(db_path)
+                # Only memoize a successful, non-empty load.
+                if loaded:
+                    _ANCESTORS_CACHE[cache_key] = loaded
+        except Exception as exc:  # pragma: no cover - defensive
+            failure_log = (
+                "Ontology guard could not load HPO graph (%s); disabled "
                 "(fail open, will retry).",
-                db_path,
+                (exc,),
             )
-            return {}
-        loaded = _load_ancestors_map(db_path)
-    except Exception as exc:  # pragma: no cover - defensive
-        _log_failure(
-            cache_key,
-            "Ontology guard could not load HPO graph (%s); disabled "
-            "(fail open, will retry).",
-            exc,
-        )
-        return {}
 
-    # Only memoize a successful, non-empty load.
-    if loaded:
-        _ANCESTORS_CACHE[cache_key] = loaded
+    if failure_log is not None:
+        _log_failure(cache_key, failure_log[0], *failure_log[1])
+        return {}
     return loaded
 
 

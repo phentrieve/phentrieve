@@ -68,6 +68,28 @@ class TestConfigFileLoading:
         with pytest.raises(ChunkingConfigError, match="missing 'chunking_pipeline'"):
             resolve_chunking_config(config_file=config_file)
 
+    def test_empty_yaml_file_raises_chunking_config_error(self, tmp_path):
+        """Empty YAML loads as None and must raise ChunkingConfigError."""
+        config_file = tmp_path / "empty.yaml"
+        config_file.write_text("", encoding="utf-8")
+        with pytest.raises(ChunkingConfigError, match="mapping|chunking_pipeline"):
+            resolve_chunking_config(config_file=config_file)
+
+    def test_non_mapping_yaml_root_raises_chunking_config_error(self, tmp_path):
+        """Top-level YAML list must raise ChunkingConfigError."""
+        config_file = tmp_path / "list.yaml"
+        config_file.write_text("- paragraph\n- sentence\n", encoding="utf-8")
+        with pytest.raises(ChunkingConfigError, match="mapping|chunking_pipeline"):
+            resolve_chunking_config(config_file=config_file)
+
+    def test_non_list_chunking_pipeline_raises_chunking_config_error(self, tmp_path):
+        """Non-list chunking_pipeline value must raise ChunkingConfigError."""
+        config_file = tmp_path / "bad_pipeline.yaml"
+        with open(config_file, "w") as f:
+            yaml.dump({"chunking_pipeline": "not_a_list"}, f)
+        with pytest.raises(ChunkingConfigError, match="must be a list"):
+            resolve_chunking_config(config_file=config_file)
+
     def test_yml_extension_works(self, tmp_path):
         """Test that .yml extension is supported (not just .yaml)."""
         config_file = tmp_path / "config.yml"

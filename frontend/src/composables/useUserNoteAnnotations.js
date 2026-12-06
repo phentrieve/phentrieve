@@ -117,16 +117,35 @@ export function seedAnnotationsFromResponse({ note, response }) {
   // note is empty we still create span-less annotations so terms reach findings.
   if (terms.length === 0) return [];
 
+  const noteCpToUtf16 = buildCodepointToUtf16Map(noteText);
+  const noteMaxCp = noteCpToUtf16 ? noteCpToUtf16.length - 1 : noteText.length;
+  const toNoteUtf16 = (cpIndex) => (noteCpToUtf16 ? noteCpToUtf16.at(cpIndex) : cpIndex);
+
   const chunkOffsets = resolveChunkOffsetsInNote(noteText, chunks);
   const chunkById = new Map(chunks.map((chunk) => [String(chunk?.chunk_id), chunk]));
+  const chunkCpMaps = new Map();
+
+  function getChunkCpMap(chunkId, chunkText) {
+    if (!chunkText) return null;
+    if (!chunkCpMaps.has(chunkId)) {
+      chunkCpMaps.set(chunkId, buildCodepointToUtf16Map(chunkText));
+    }
+    return chunkCpMaps.get(chunkId);
+  }
 
   // Note range of a whole chunk: API offsets first, else where its text sits in the note.
   function chunkRange(chunkId) {
     const chunk = chunkById.get(String(chunkId));
     if (!chunk) return null;
-    const { start_char: start, end_char: end } = chunk;
-    if (Number.isInteger(start) && Number.isInteger(end) && start < end && end <= noteText.length) {
-      return { start, end };
+    const { start_char: rawStart, end_char: rawEnd } = chunk;
+    if (
+      Number.isInteger(rawStart) &&
+      Number.isInteger(rawEnd) &&
+      rawStart >= 0 &&
+      rawStart < rawEnd &&
+      rawEnd <= noteMaxCp
+    ) {
+      return { start: toNoteUtf16(rawStart), end: toNoteUtf16(rawEnd) };
     }
     const offset = chunkOffsets.get(String(chunkId));
     const chunkText = typeof chunk.text === 'string' ? chunk.text : chunk.chunk_text;
@@ -142,9 +161,13 @@ export function seedAnnotationsFromResponse({ note, response }) {
     if (
       chunkText &&
       Number.isInteger(chunk.start_char) &&
-      noteText.startsWith(chunkText, chunk.start_char)
+      chunk.start_char >= 0 &&
+      chunk.start_char <= noteMaxCp
     ) {
-      return chunk.start_char;
+      const utf16Start = toNoteUtf16(chunk.start_char);
+      if (noteText.startsWith(chunkText, utf16Start)) {
+        return utf16Start;
+      }
     }
     return chunkOffsets.get(String(chunkId)) ?? null;
   }
@@ -215,14 +238,20 @@ export function seedAnnotationsFromResponse({ note, response }) {
         const base = verbatimChunkStart(attr?.chunk_id);
 
         if (base != null) {
-          const start = Math.max(
-            0,
-            Math.min(base + Math.max(0, attr.start_char ?? 0), noteText.length)
-          );
-          const end = Math.max(
-            0,
-            Math.min(base + Math.max(0, attr.end_char ?? 0), noteText.length)
-          );
+          const chunkKey = String(attr?.chunk_id);
+          const chunk = chunkById.get(chunkKey);
+          const chunkText = typeof chunk?.text === 'string' ? chunk.text : chunk?.chunk_text;
+          const chunkCpMap = getChunkCpMap(chunkKey, chunkText);
+          const rawStart = Math.max(0, attr.start_char ?? 0);
+          const rawEnd = Math.max(0, attr.end_char ?? 0);
+          const relStart = chunkCpMap
+            ? chunkCpMap.at(Math.min(rawStart, chunkCpMap.length - 1))
+            : rawStart;
+          const relEnd = chunkCpMap
+            ? chunkCpMap.at(Math.min(rawEnd, chunkCpMap.length - 1))
+            : rawEnd;
+          const start = Math.max(0, Math.min(base + relStart, noteText.length));
+          const end = Math.max(0, Math.min(base + relEnd, noteText.length));
           if (end > start) return { start, end, text: noteText.slice(start, end) };
         }
 

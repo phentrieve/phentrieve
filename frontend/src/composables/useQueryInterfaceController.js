@@ -82,6 +82,9 @@ export function useQueryInterfaceController({
 }) {
   let hasAppliedInitialUrlParameters = false;
   let activeRequest = null;
+  let restoreOnAbort = true;
+  let autoSubmitTimer = null;
+  let disposed = false;
 
   function setFallbackModel() {
     state.availableModels.value = [
@@ -161,7 +164,18 @@ export function useQueryInterfaceController({
       Promise.resolve(router.replace({ query: remainingQuery })).catch((error) => {
         logService.warn('Error clearing the deep link text from URL:', error);
       });
-      nextTick(() => setTimeout(() => submitQuery(true), 300));
+      nextTick(() => {
+        if (disposed) return;
+        if (autoSubmitTimer !== null) {
+          clearTimeout(autoSubmitTimer);
+        }
+        autoSubmitTimer = setTimeout(() => {
+          autoSubmitTimer = null;
+          if (!disposed) {
+            submitQuery(true);
+          }
+        }, 300);
+      });
     }
   }
 
@@ -170,6 +184,7 @@ export function useQueryInterfaceController({
 
     try {
       const config = await service.getConfigInfo();
+      if (disposed) return;
       const availableEmbeddingModels = Array.isArray(config?.available_embedding_models)
         ? config.available_embedding_models
         : [];
@@ -192,6 +207,7 @@ export function useQueryInterfaceController({
         setFallbackModel();
       }
     } catch (error) {
+      if (disposed) return;
       logService.warn('Failed to fetch models from API, using fallback', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -199,7 +215,7 @@ export function useQueryInterfaceController({
     } finally {
       state.modelsLoading.value = false;
 
-      if (!hasAppliedInitialUrlParameters) {
+      if (!disposed && !hasAppliedInitialUrlParameters) {
         hasAppliedInitialUrlParameters = true;
         applyUrlParametersAndAutoSubmit();
       }
@@ -240,6 +256,7 @@ export function useQueryInterfaceController({
     }
     const abortController = new AbortController();
     activeRequest = abortController;
+    restoreOnAbort = true;
     const requestOptions = { signal: abortController.signal };
 
     try {
@@ -312,8 +329,14 @@ export function useQueryInterfaceController({
         conversationStore.updateQueryResponse(queryId, null, error);
         logService.error('Error submitting query/processing text', error);
       }
-      // Give the text back on failure so a pasted note is not lost (unless superseded or user typed anew)
-      if (activeRequest === abortController && !isAutoSubmit && !state.queryText.value) {
+      // Give the text back on failure so a pasted note is not lost (unless superseded, disposed, or user typed anew)
+      if (
+        !disposed &&
+        restoreOnAbort &&
+        activeRequest === abortController &&
+        !isAutoSubmit &&
+        !state.queryText.value
+      ) {
         state.queryText.value = currentQuery;
       }
     } finally {
@@ -335,6 +358,7 @@ export function useQueryInterfaceController({
     }
 
     const useTextProcessMode = state.isTextProcessModeActive.value;
+    const resetCount = conversationStore.sessionResetCount;
     const piiReviewResult = await piiReviewFlow.scanSubmissionForPii({
       text: queryTextTrimmed,
       // Query language may be auto-detected server-side; the UI locale picks PII rules
@@ -342,6 +366,10 @@ export function useQueryInterfaceController({
       useTextProcessMode,
       isAutoSubmit,
     });
+
+    if (disposed || conversationStore.sessionResetCount !== resetCount) {
+      return;
+    }
 
     if (piiReviewResult.needsReview) {
       clearAutoSubmitQueryParamIfNeeded(route, router, isAutoSubmit, logService);
@@ -357,8 +385,20 @@ export function useQueryInterfaceController({
     });
   }
 
-  function cancelQuery() {
+  function cancelQuery({ restoreText = true } = {}) {
+    if (autoSubmitTimer !== null) {
+      clearTimeout(autoSubmitTimer);
+      autoSubmitTimer = null;
+    }
+    if (!restoreText) {
+      restoreOnAbort = false;
+    }
     activeRequest?.abort();
+  }
+
+  function dispose() {
+    disposed = true;
+    cancelQuery({ restoreText: false });
   }
 
   async function continueWithPiiRedaction(selectedFindingIds) {
@@ -374,6 +414,7 @@ export function useQueryInterfaceController({
     applyUrlParametersAndAutoSubmit,
     submitQuery,
     cancelQuery,
+    dispose,
     continueWithPiiRedaction,
   };
 }

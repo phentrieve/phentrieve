@@ -155,6 +155,7 @@ def _experiencer(pipeline: TextProcessingPipeline, text: str, needle: str):
         ("Mother states he has had seizures.", "seizures", None),
         ("The patient has scoliosis.", "scoliosis", None),
         ("Her sister is healthy. She has scoliosis.", "scoliosis", None),
+        ("His brother who has scoliosis.", "scoliosis", FAMILY_EXPERIENCER),
     ],
 )
 def test_family_experiencer(en, text, needle, expected) -> None:
@@ -165,6 +166,7 @@ def test_family_experiencer(en, text, needle, expected) -> None:
     ("text", "needle", "expected"),
     [
         ("Der Vater hat eine Skoliose.", "skoliose", FAMILY_EXPERIENCER),
+        ("Der Bruder, der eine Skoliose hat.", "skoliose", FAMILY_EXPERIENCER),
         ("Die Eltern berichten eine Entwicklungsverzoegerung.", "entwicklung", None),
         ("Die Mutter bemerkte eine Muskelhypotonie.", "muskelhypotonie", None),
         ("Laut Mutter Krampfanfaelle seit Geburt.", "krampfanfaelle", None),
@@ -212,3 +214,121 @@ def test_standard_backend_lists_family_findings_apart(en, mocker) -> None:
     family = result["family_history_findings"]
     assert [t["id"] for t in family] == ["HP:0002650"]
     assert family[0]["experiencer"] == FAMILY_EXPERIENCER
+
+
+def test_sentence_context_prefetch_batches_only_candidate_sentences(
+    monkeypatch,
+) -> None:
+    """N8: prefetch_sentences uses nlp.pipe for >=2 candidate sentences and skips unrelated ones."""
+    from phentrieve.text_processing import pipeline as pipeline_mod
+
+    nlp = get_spacy_model("en")
+    assert nlp is not None
+    pipe_batches: list[list[str]] = []
+    single_calls: list[str] = []
+
+    class CountingNlp:
+        def __call__(self, text: str):
+            single_calls.append(text)
+            return nlp(text)
+
+        def pipe(self, texts, **kwargs):
+            batch = list(texts)
+            pipe_batches.append(batch)
+            return nlp.pipe(batch, **kwargs)
+
+    monkeypatch.setattr(pipeline_mod, "get_spacy_model", lambda _lang: CountingNlp())
+
+    text = (
+        "Patient has ataxia. "
+        "His brother has scoliosis. "
+        "Her mother has cataract. "
+        "Patient also has tremor."
+    )
+    chunks = [
+        {
+            "text": "Patient has ataxia",
+            "status": AssertionStatus.AFFIRMED,
+            "assertion_details": {},
+        },
+        {
+            "text": "His brother has scoliosis",
+            "status": AssertionStatus.AFFIRMED,
+            "assertion_details": {},
+        },
+        {
+            "text": "Her mother has cataract",
+            "status": AssertionStatus.AFFIRMED,
+            "assertion_details": {},
+        },
+        {
+            "text": "Patient also has tremor",
+            "status": AssertionStatus.AFFIRMED,
+            "assertion_details": {},
+        },
+    ]
+    spans = [
+        (0, 18),
+        (20, 45),
+        (47, 70),
+        (72, 95),
+    ]
+    ctx = _SentenceContext(text, "en", pseudo_cue_spans(text, "en"))
+    ctx.prefetch_sentences(chunks, spans)
+    pipeline_mod._propagate_list_negation(ctx, chunks, spans)
+    pipeline_mod._mark_family_experiencer(ctx, chunks, spans)
+
+    assert len(pipe_batches) == 1
+    assert len(pipe_batches[0]) == 2
+    assert all("ataxia" not in s and "tremor" not in s for s in pipe_batches[0])
+    assert single_calls == []
+    assert chunks[1]["assertion_details"]["experiencer"] == FAMILY_EXPERIENCER
+    assert chunks[2]["assertion_details"]["experiencer"] == FAMILY_EXPERIENCER
+
+
+def test_standard_backend_with_family_avoids_double_load_term_details(
+    en, mocker
+) -> None:
+    """N9: Family-history notes do not run load_term_details twice."""
+    from phentrieve.text_processing import (
+        _hpo_extraction_helpers as helpers_mod,
+    )
+    from phentrieve.text_processing import (
+        hpo_extraction_orchestrator as orch_mod,
+    )
+
+    hits = {
+        "scoliosis": ("HP:0002650", "Scoliosis"),
+        "ataxia": ("HP:0001251", "Ataxia"),
+    }
+
+    def fake_query(*, text_chunks, **_kwargs):
+        results = []
+        for text in text_chunks:
+            found = [hit for key, hit in hits.items() if key in text.lower()]
+            results.append(
+                {
+                    "ids": [[hpo_id for hpo_id, _ in found]],
+                    "metadatas": [[{"id": i, "label": n} for i, n in found]],
+                    "similarities": [[0.9] * len(found)],
+                }
+            )
+        return results
+
+    mocker.patch(
+        "phentrieve.text_processing.hpo_extraction_orchestrator.query_chunk_candidates",
+        side_effect=fake_query,
+    )
+    orch_load_spy = mocker.spy(orch_mod, "load_term_details")
+    helper_load_spy = mocker.spy(helpers_mod, "load_term_details")
+
+    result = run_standard_backend(
+        text="His brother has scoliosis. The patient has ataxia.",
+        text_pipeline=en,
+        retriever=mocker.Mock(),
+    )
+
+    assert [t["id"] for t in result["aggregated_hpo_terms"]] == ["HP:0001251"]
+    assert [t["id"] for t in result["family_history_findings"]] == ["HP:0002650"]
+    assert orch_load_spy.call_count == 0
+    assert helper_load_spy.call_count == 1

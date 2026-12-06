@@ -188,13 +188,22 @@ def _load_config_from_file(config_file: Path) -> list[dict[str, Any]]:
             else:  # .yaml or .yml
                 config_data = yaml.safe_load(f)
 
+        if not isinstance(config_data, dict):
+            raise ChunkingConfigError(
+                "Config file must contain a mapping (missing 'chunking_pipeline' key): "
+                f"{_sanitize(str(config_file))}"
+            )
+
         chunking_pipeline = config_data.get("chunking_pipeline")
         if chunking_pipeline is None:
             raise ChunkingConfigError(
                 f"Config file missing 'chunking_pipeline' key: {_sanitize(str(config_file))}"
             )
+        if not isinstance(chunking_pipeline, list):
+            raise ChunkingConfigError(
+                f"Config file 'chunking_pipeline' must be a list: {_sanitize(str(config_file))}"
+            )
 
-        # Type checked: we know this is a list of dicts from the config structure
         return list(chunking_pipeline)
 
     except (json.JSONDecodeError, yaml.YAMLError) as e:

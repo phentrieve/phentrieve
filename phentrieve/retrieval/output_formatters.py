@@ -123,6 +123,9 @@ def format_results_as_json(
 
         transformed_results.append(transformed_result)
 
+    if not transformed_results:
+        return json.dumps([] if sentence_mode else {}, indent=2, ensure_ascii=False)
+
     # If not in sentence mode or only one result, return as a JSON object
     if not sentence_mode or len(transformed_results) == 1:
         return json.dumps(transformed_results[0], indent=2, ensure_ascii=False)

@@ -89,6 +89,30 @@ def test_root_only_profile_has_no_score(mini_index: DiseaseIndex) -> None:
     assert scorer.score(mini_index, {}) is None
 
 
+@pytest.mark.parametrize(
+    "bad_weight",
+    [0.0, -1.0, float("nan"), float("inf"), float("-inf")],
+)
+def test_non_positive_or_non_finite_weights_return_none_not_nan(
+    mini_index: DiseaseIndex, bad_weight: float
+) -> None:
+    t = mini_index.term_index["HP:0000003"]
+    assert scorer.prepare(mini_index, {t: bad_weight}) == ([], [])
+    assert scorer.score(mini_index, {t: bad_weight}) is None
+
+
+def test_mixed_valid_and_invalid_weights_ignores_invalid_entries(
+    mini_index: DiseaseIndex,
+) -> None:
+    good = mini_index.term_index["HP:0000003"]
+    bad = mini_index.term_index["HP:0000020"]
+    got = scorer.score(mini_index, {good: 1.0, bad: 0.0})
+    ref = scorer.score(mini_index, {good: 1.0})
+    assert got is not None and ref is not None
+    assert np.all(np.isfinite(got.scores))
+    np.testing.assert_allclose(got.scores, ref.scores, rtol=0, atol=1e-12)
+
+
 def test_scores_are_in_unit_interval(mini_index: DiseaseIndex) -> None:
     terms = ["HP:0000003", "HP:0000004", "HP:0000011", "HP:0000012", "HP:0000020"]
     for combo in itertools.combinations(terms, 2):

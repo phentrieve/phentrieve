@@ -4648,3 +4648,153 @@ def test_mapping_selection_outside_the_prompt_candidates_is_rejected() -> None:
 
     assert prompt_ids == ["HP:0000001"]
     assert result.terms == []
+
+
+def test_phase2b_cancels_queued_batches_and_preserves_completed_and_phase1_usage(
+    monkeypatch,
+) -> None:
+    import threading
+
+    monkeypatch.setattr(pipeline_module, "DEFAULT_PHASE1_GROUP_MAX_WORKERS", 2)
+
+    started_batches: list[int] = []
+    started_lock = threading.Lock()
+    batch0_done = threading.Event()
+    batch1_ready = threading.Event()
+
+    class _ConcurrentBatchProvider(LLMProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.provider_name = "gemini"
+            self.call_index = 0
+
+        def complete(self, messages):
+            raise NotImplementedError
+
+        def run_structured_prompt(
+            self, *, system_prompt, user_prompt, response_model, max_output_tokens=None
+        ):
+            with started_lock:
+                idx = self.call_index
+                self.call_index += 1
+            if idx == 0:
+                self.last_usage = {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                }
+                self.last_request_count = 1
+                return response_model.model_validate(
+                    {
+                        "phenotypes": [
+                            grounded_phenotype(f"phrase-{i}", "Abnormal")
+                            for i in range(6)
+                        ]
+                    }
+                )
+            with started_lock:
+                started_batches.append(idx)
+            if idx == 1:
+                self.last_usage = {
+                    "prompt_tokens": 30,
+                    "completion_tokens": 10,
+                    "total_tokens": 40,
+                }
+                self.last_request_count = 1
+                batch0_done.set()
+                batch1_ready.wait(timeout=2.0)
+                return response_model.model_validate(
+                    {
+                        "mappings": [
+                            {"item_id": "item_1", "hpo_id": "HP:0000001"},
+                        ]
+                    }
+                )
+            if idx == 2:
+                batch0_done.wait(timeout=2.0)
+                batch1_ready.set()
+                self.last_usage = {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 1,
+                    "total_tokens": 6,
+                }
+                self.last_request_count = 1
+                raise RuntimeError("boom in batch 2")
+            raise AssertionError("Queued batch should have been cancelled")
+
+    candidates_by_phrase = {
+        f"phrase-{i}": [
+            {
+                "hpo_id": f"HP:{i + 1:07d}",
+                "term_name": f"Unrelated Label {i}",
+                "score": 0.5,
+            }
+        ]
+        for i in range(6)
+    }
+    pipeline = TwoPhaseLLMPipeline(
+        provider=_ConcurrentBatchProvider(),
+        tool_executor=PhraseKeyedToolExecutor(candidates_by_phrase),
+        mapping_batch_size=1,
+    )
+    with (
+        patch.object(
+            pipeline_module, "is_non_phenotypic_abnormality", return_value=False
+        ),
+        pytest.raises(LLMPipelinePhaseError) as exc_info,
+    ):
+        pipeline.run(
+            text=" ".join(f"phrase-{i}" for i in range(6)),
+            grounded_chunks=[
+                {
+                    "chunk_id": 1,
+                    "text": " ".join(f"phrase-{i}" for i in range(6)),
+                }
+            ],
+            config=LLMPipelineConfig(model="gemini-2.5-flash", mode="two_phase"),
+        )
+
+    assert len(started_batches) <= 2
+    assert exc_info.value.phase == "phase2b"
+    # Phase 1 (100/20/120, 1 req) + batch 1 (30/10/40, 1 req) + failing batch 2 (5/1/6, 1 req)
+    assert exc_info.value.usage["prompt_tokens"] >= 130
+    assert exc_info.value.usage["completion_tokens"] >= 30
+    assert exc_info.value.request_count >= 2
+
+
+def test_phase1_grouped_cancels_queued_groups_on_cancellation(monkeypatch) -> None:
+    import threading
+
+    monkeypatch.setattr(pipeline_module, "DEFAULT_PHASE1_GROUP_MAX_WORKERS", 1)
+
+    started_groups: list[int] = []
+    started_lock = threading.Lock()
+
+    class _CancellingProvider(LLMProvider):
+        def complete(self, messages):
+            raise NotImplementedError
+
+        def run_structured_prompt(
+            self, *, system_prompt, user_prompt, response_model, max_output_tokens=None
+        ):
+            with started_lock:
+                started_groups.append(len(started_groups) + 1)
+            raise pipeline_module.LLMRequestCancelledError("cancelled")
+
+    pipeline = TwoPhaseLLMPipeline(
+        provider=_CancellingProvider(),
+        tool_executor=FakeToolExecutor([]),
+    )
+    extraction_groups = [
+        {"group_id": i, "chunk_ids": [i], "text": f"chunk {i}"} for i in range(1, 5)
+    ]
+    grounded_chunks = [{"chunk_id": i, "text": f"chunk {i}"} for i in range(1, 5)]
+    with pytest.raises(pipeline_module.LLMRequestCancelledError):
+        pipeline._extract_grouped_phase1_phenotypes(
+            text="chunks",
+            grounded_chunks=grounded_chunks,
+            extraction_groups=extraction_groups,
+            extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),
+        )
+
+    assert len(started_groups) == 1

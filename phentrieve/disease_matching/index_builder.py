@@ -12,7 +12,6 @@ import json
 import logging
 import math
 import re
-import sys
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -82,7 +81,8 @@ def parse_hp_json(
     path: Path,
 ) -> tuple[dict[str, str], dict[str, list[str]], dict[str, str]]:
     """Labels of current terms, is_a parents, and alias -> current term."""
-    graph = json.loads(path.read_text(encoding="utf-8"))["graphs"][0]
+    with path.open(encoding="utf-8") as fh:
+        graph = json.load(fh)["graphs"][0]
     labels: dict[str, str] = {}
     raw_alias: dict[str, str] = {}
     for node in graph["nodes"]:
@@ -126,18 +126,34 @@ def phenotype_closure(
     """Term (or alias) -> ancestors-or-self, restricted to the phenotype subtree."""
     closure: dict[str, set[str]] = {}
 
-    def visit(term: str) -> set[str]:
-        if term in closure:
-            return closure[term]
-        own = {term}
-        for p in parents.get(term, []):
-            own |= visit(p)
-        closure[term] = own
-        return own
+    for start in labels:
+        if start in closure:
+            continue
+        stack: list[tuple[str, bool]] = [(start, False)]
+        visiting: set[str] = set()
+        while stack:
+            term, expanded = stack.pop()
+            if expanded:
+                visiting.discard(term)
+                own = {term}
+                for p in parents.get(term, []):
+                    own |= closure[p]
+                closure[term] = own
+                continue
+            if term in closure:
+                continue
+            if term in visiting:
+                raise ValueError(f"Cycle detected in HPO ontology involving {term}")
+            visiting.add(term)
+            stack.append((term, True))
+            for p in parents.get(term, []):
+                if p in visiting:
+                    raise ValueError(
+                        f"Cycle detected in HPO ontology involving {term} -> {p}"
+                    )
+                if p not in closure:
+                    stack.append((p, False))
 
-    sys.setrecursionlimit(max(sys.getrecursionlimit(), 10000))
-    for t in labels:
-        visit(t)
     for alias, term in aliases.items():
         closure[alias] = closure.get(term, {term})
     inside = {t for t, anc in closure.items() if ROOT in anc}
@@ -153,57 +169,61 @@ def parse_hpoa(
     pairs: dict[str, dict[str, list[Any]]] = defaultdict(dict)
     seen: set[tuple[str, ...]] = set()
     cols: list[str] | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if cols is None:
-            cols = fields
-            continue
-        row = dict(zip(cols, fields + [""] * (len(cols) - len(fields)), strict=False))
-        if row["aspect"] != "P":
-            continue
-        term = aliases.get(row["hpo_id"], row["hpo_id"])
-        freq = row["frequency"].strip()
-        key = (
-            row["database_id"],
-            row["qualifier"],
-            term,
-            row["reference"],
-            row["evidence"],
-            row["onset"],
-            freq,
-            row["sex"],
-            row["modifier"],
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        if row["disease_name"] and not labels.get(row["database_id"]):
-            labels[row["database_id"]] = row["disease_name"]
-        else:
-            labels.setdefault(row["database_id"], row["disease_name"])
-        ev = pairs[row["database_id"]].setdefault(term, [0, 0, None, False])
-        frac = re.fullmatch(r"(\d+)/(\d+)", freq)
-        if row["qualifier"] == "NOT" or freq == EXCLUDED_FREQUENCY:
-            continue
-        if frac:
-            denom = int(frac.group(2))
-            if denom > 0:
-                ev[0] += min(int(frac.group(1)), denom)
-                ev[1] += denom
-        elif freq in ("", "-"):
-            ev[3] = True
-        elif freq in FREQUENCY_TERMS:
-            f = FREQUENCY_TERMS[freq]
-            if ev[2] is None or f > ev[2]:
-                ev[2] = f
-        elif pct := re.fullmatch(r"(\d+(?:\.\d+)?)%", freq):
-            f = min(1.0, float(pct.group(1)) / 100)
-            if f > 0 and (ev[2] is None or f > ev[2]):
-                ev[2] = f
-        else:
-            ev[3] = True
+    with path.open(encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.rstrip("\r\n")
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if cols is None:
+                cols = fields
+                continue
+            row = dict(
+                zip(cols, fields + [""] * (len(cols) - len(fields)), strict=False)
+            )
+            if row["aspect"] != "P":
+                continue
+            term = aliases.get(row["hpo_id"], row["hpo_id"])
+            freq = row["frequency"].strip()
+            key = (
+                row["database_id"],
+                row["qualifier"],
+                term,
+                row["reference"],
+                row["evidence"],
+                row["onset"],
+                freq,
+                row["sex"],
+                row["modifier"],
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            if row["disease_name"] and not labels.get(row["database_id"]):
+                labels[row["database_id"]] = row["disease_name"]
+            else:
+                labels.setdefault(row["database_id"], row["disease_name"])
+            ev = pairs[row["database_id"]].setdefault(term, [0, 0, None, False])
+            frac = re.fullmatch(r"(\d+)/(\d+)", freq)
+            if row["qualifier"] == "NOT" or freq == EXCLUDED_FREQUENCY:
+                continue
+            if frac:
+                denom = int(frac.group(2))
+                if denom > 0:
+                    ev[0] += min(int(frac.group(1)), denom)
+                    ev[1] += denom
+            elif freq in ("", "-"):
+                ev[3] = True
+            elif freq in FREQUENCY_TERMS:
+                f = FREQUENCY_TERMS[freq]
+                if ev[2] is None or f > ev[2]:
+                    ev[2] = f
+            elif pct := re.fullmatch(r"(\d+(?:\.\d+)?)%", freq):
+                f = min(1.0, float(pct.group(1)) / 100)
+                if f > 0 and (ev[2] is None or f > ev[2]):
+                    ev[2] = f
+            else:
+                ev[3] = True
     a, b = FRACTION_PRIOR
     terms: dict[str, dict[str, float]] = {}
     for disease, by_term in pairs.items():
@@ -241,21 +261,25 @@ def _parse_genes_to_phenotype_with_ids(
     gene_dis: dict[str, set[str]] = defaultdict(set)
     gene_ncbi: dict[str, str] = {}
     cols: list[str] | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if cols is None:
-            cols = fields
-            continue
-        row = dict(zip(cols, fields + [""] * (len(cols) - len(fields)), strict=False))
-        sym = row.get("gene_symbol", "").strip()
-        dis = row.get("disease_id", "").strip()
-        if sym and dis in hpoa:
-            gene_dis[sym].add(dis)
-            ncbi = row.get("ncbi_gene_id", "").strip()
-            if ncbi and ncbi != "-" and sym not in gene_ncbi:
-                gene_ncbi[sym] = ncbi
+    with path.open(encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.rstrip("\r\n")
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if cols is None:
+                cols = fields
+                continue
+            row = dict(
+                zip(cols, fields + [""] * (len(cols) - len(fields)), strict=False)
+            )
+            sym = row.get("gene_symbol", "").strip()
+            dis = row.get("disease_id", "").strip()
+            if sym and dis in hpoa:
+                gene_dis[sym].add(dis)
+                ncbi = row.get("ncbi_gene_id", "").strip()
+                if ncbi and ncbi != "-" and sym not in gene_ncbi:
+                    gene_ncbi[sym] = ncbi
     return gene_dis, gene_ncbi
 
 
@@ -280,18 +304,20 @@ def parse_mondo_equivalences(path: Path) -> dict[str, set[str]]:
             for o in omim:
                 out[o].update(orpha)
 
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("["):
-            flush()
-            omim, orpha, obsolete = [], [], False
-        elif line.startswith("is_obsolete: true"):
-            obsolete = True
-        elif line.startswith("xref: ") and _MONDO_EQUIV_RE.search(line):
-            ref = line[6:].split(None, 1)[0]
-            if ref.startswith("OMIM:") and ref[5:].isdigit():
-                omim.append(ref)
-            elif ref.startswith("Orphanet:") and ref[9:].isdigit():
-                orpha.append("ORPHA:" + ref[9:])
+    with path.open(encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.rstrip("\r\n")
+            if line.startswith("["):
+                flush()
+                omim, orpha, obsolete = [], [], False
+            elif line.startswith("is_obsolete: true"):
+                obsolete = True
+            elif line.startswith("xref: ") and _MONDO_EQUIV_RE.search(line):
+                ref = line[6:].split(None, 1)[0]
+                if ref.startswith("OMIM:") and ref[5:].isdigit():
+                    omim.append(ref)
+                elif ref.startswith("Orphanet:") and ref[9:].isdigit():
+                    orpha.append("ORPHA:" + ref[9:])
     flush()
     return {k: v for k, v in out.items() if v}
 
@@ -366,18 +392,34 @@ def build_index(
     ic = f32([ic_of.get(t, 0.0) for t in ids])
     order: list[int] = []
     done: set[str] = set()
-
-    def emit(t: str) -> None:
-        if t in done:
-            return
-        for p in parents.get(t, []):
-            if p in index:
-                emit(p)
-        done.add(t)
-        order.append(index[t])
-
     for term_id in ids:
-        emit(term_id)
+        if term_id in done:
+            continue
+        stack: list[tuple[str, bool]] = [(term_id, False)]
+        visiting: set[str] = set()
+        while stack:
+            t, expanded = stack.pop()
+            if expanded:
+                visiting.discard(t)
+                if t not in done:
+                    done.add(t)
+                    order.append(index[t])
+                continue
+            if t in done:
+                continue
+            if t in visiting:
+                raise ValueError(f"Cycle detected in HPO ontology involving {t}")
+            visiting.add(t)
+            stack.append((t, True))
+            for p in reversed(parents.get(t, [])):
+                if p not in index:
+                    continue
+                if p in visiting:
+                    raise ValueError(
+                        f"Cycle detected in HPO ontology involving {t} -> {p}"
+                    )
+                if p not in done:
+                    stack.append((p, False))
     self_ic = np.zeros(len(ids))
     for ti in order:
         ps = [index[p] for p in parents.get(ids[ti], []) if p in index]

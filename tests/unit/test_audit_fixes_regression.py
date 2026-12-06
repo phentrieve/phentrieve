@@ -170,7 +170,8 @@ def test_anthropic_omits_empty_system_and_marks_exact_token_count(monkeypatch) -
     provider.complete([{"role": "user", "content": "hi"}])
     assert "system" not in calls[0]
     assert "system" not in calls[1]
-    assert len(closed) == 2
+    provider.close()
+    assert len(closed) == 1
 
 
 def test_ollama_non_json_http_200_handled_cleanly() -> None:

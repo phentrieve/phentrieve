@@ -165,3 +165,164 @@ def test_update_password_sets_changed_at_and_migrates_old_db(tmp_path):
     assert store.get_by_id(u.id).password_changed_at is None
     store.update_password(u.id, "h2")
     assert store.get_by_id(u.id).password_changed_at is not None
+
+
+def test_update_password_and_reclaim_clear_lockout(store):
+    u1 = store.create_user(email="u1@ex.com", password_hash="h1")
+    for _ in range(3):
+        store.record_failed_login(u1.id, max_attempts=3, lockout_seconds=900)
+    assert store.is_locked(store.get_by_id(u1.id)) is True
+
+    store.update_password(u1.id, "h1-new")
+    refreshed1 = store.get_by_id(u1.id)
+    assert refreshed1.failed_attempts == 0
+    assert refreshed1.locked_until is None
+    assert store.is_locked(refreshed1) is False
+
+    u2 = store.create_user(email="u2@ex.com", password_hash="h2")
+    for _ in range(3):
+        store.record_failed_login(u2.id, max_attempts=3, lockout_seconds=900)
+    assert store.is_locked(store.get_by_id(u2.id)) is True
+
+    assert store.reclaim_unverified_user(u2.id, "h2-new") is True
+    refreshed2 = store.get_by_id(u2.id)
+    assert refreshed2.failed_attempts == 0
+    assert refreshed2.locked_until is None
+    assert store.is_locked(refreshed2) is False
+
+
+def test_verify_user_with_token_is_atomic_and_rolls_back_on_error(store):
+    u = store.create_user(email="v@ex.com", password_hash="h")
+    exp = datetime.now(UTC) + timedelta(hours=1)
+    store.put_token("v1", purpose="verify", user_id=u.id, expires_at=exp)
+    store.put_token("v2", purpose="verify", user_id=u.id, expires_at=exp)
+    store.create_refresh_session("s1", user_id=u.id, expires_at=exp)
+
+    # Trigger an error mid-transaction when revoking refresh_sessions -> token must remain unconsumed.
+    with store._connect() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_revoke BEFORE UPDATE ON refresh_sessions "
+            "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END"
+        )
+        conn.commit()
+
+    with pytest.raises(Exception, match="simulated failure"):
+        store.verify_user_with_token("v1")
+
+    assert store.get_by_id(u.id).is_verified is False
+    assert store.get_active_refresh_user("s1") == u.id
+
+    with store._connect() as conn:
+        conn.execute("DROP TRIGGER fail_revoke")
+        conn.commit()
+
+    # Token v1 was rolled back and is still usable.
+    assert store.verify_user_with_token("v1") is True
+    assert store.get_by_id(u.id).is_verified is True
+    assert store.get_active_refresh_user("s1") is None
+    assert store.verify_user_with_token("v2") is False
+    assert store.verify_user_with_token("v1") is False
+
+
+def test_reset_password_with_token_is_atomic_clears_lockout_and_rolls_back_on_error(
+    store,
+):
+    u = store.create_user(email="r@ex.com", password_hash="old")
+    for _ in range(3):
+        store.record_failed_login(u.id, max_attempts=3, lockout_seconds=900)
+    exp = datetime.now(UTC) + timedelta(hours=1)
+    store.put_token("r1", purpose="reset", user_id=u.id, expires_at=exp)
+    store.put_token("r2", purpose="reset", user_id=u.id, expires_at=exp)
+    store.create_refresh_session("s1", user_id=u.id, expires_at=exp)
+
+    with store._connect() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_revoke_reset BEFORE UPDATE ON refresh_sessions "
+            "BEGIN SELECT RAISE(ABORT, 'simulated reset failure'); END"
+        )
+        conn.commit()
+
+    with pytest.raises(Exception, match="simulated reset failure"):
+        store.reset_password_with_token("r1", "new")
+
+    # Everything rolled back: old password, still locked, session active, token still valid.
+    after_fail = store.get_by_id(u.id)
+    assert after_fail.password_hash == "old"
+    assert store.is_locked(after_fail) is True
+    assert store.get_active_refresh_user("s1") == u.id
+
+    with store._connect() as conn:
+        conn.execute("DROP TRIGGER fail_revoke_reset")
+        conn.commit()
+
+    assert store.reset_password_with_token("r1", "new") is True
+    after_ok = store.get_by_id(u.id)
+    assert after_ok.password_hash == "new"
+    assert after_ok.failed_attempts == 0
+    assert after_ok.locked_until is None
+    assert store.get_active_refresh_user("s1") is None
+    assert store.reset_password_with_token("r2", "newer") is False
+
+
+def test_reserve_login_attempt_atomic_under_concurrency(store):
+    from concurrent.futures import ThreadPoolExecutor
+
+    u = store.create_user(email="c@ex.com", password_hash="h")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda _: store.reserve_login_attempt(
+                    u.id, max_attempts=3, lockout_seconds=900
+                ),
+                range(8),
+            )
+        )
+
+    assert results.count(True) == 3
+    assert results.count(False) == 5
+    refreshed = store.get_by_id(u.id)
+    assert refreshed.failed_attempts == 3
+    assert store.is_locked(refreshed) is True
+
+
+def test_complete_login_if_password_matches_is_atomic(store):
+    u = store.create_user(email="atomic-login@ex.com", password_hash="h1")
+    assert store.reserve_login_attempt(u.id, max_attempts=3, lockout_seconds=900)
+    exp = datetime.now(UTC) + timedelta(days=1)
+
+    # Stale hash -> returns False, leaves lockout untouched, creates no refresh session.
+    assert (
+        store.complete_login_if_password_matches(
+            u.id, "stale-hash", token_hash="tok-stale", expires_at=exp
+        )
+        is False
+    )
+    assert store.get_by_id(u.id).failed_attempts == 1
+    assert store.get_active_refresh_user("tok-stale") is None
+
+    # Matching hash -> clears lockout and inserts refresh session in one transaction.
+    assert (
+        store.complete_login_if_password_matches(
+            u.id, "h1", token_hash="tok-ok", expires_at=exp
+        )
+        is True
+    )
+    refreshed = store.get_by_id(u.id)
+    assert refreshed.failed_attempts == 0
+    assert refreshed.locked_until is None
+    assert store.get_active_refresh_user("tok-ok") == u.id
+
+
+def test_schema_creates_expires_at_indexes(store):
+    with store._connect() as conn:
+        refresh_indexes = {
+            row["name"]
+            for row in conn.execute("PRAGMA index_list(refresh_sessions)").fetchall()
+        }
+        token_indexes = {
+            row["name"]
+            for row in conn.execute("PRAGMA index_list(auth_tokens)").fetchall()
+        }
+
+    assert "idx_refresh_sessions_expires_at" in refresh_indexes
+    assert "idx_auth_tokens_expires_at" in token_indexes

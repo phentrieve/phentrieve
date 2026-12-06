@@ -119,10 +119,9 @@ export function usePhenotypeCollection() {
     }
 
     logService.info('Adding phenotype to collection', {
-      phenotype: normalizedPhenotype,
-      queryAssertionStatus,
-      phenotypeHasAssertionStatus: normalizedPhenotype.assertion_status ? true : false,
-      phenotypeAssertionStatus: normalizedPhenotype.assertion_status,
+      hpo_id: normalizedPhenotype.hpo_id,
+      assertion_status: normalizedPhenotype.assertion_status ?? queryAssertionStatus ?? null,
+      modifierCount: modifiers.length,
     });
 
     const added = conversationStore.addPhenotype(normalizedPhenotype, queryAssertionStatus);
@@ -161,8 +160,9 @@ export function usePhenotypeCollection() {
       phenotype = conversationStore.collectedPhenotypes[index];
     }
     logService.info('Removing phenotype from collection', {
-      index,
-      phenotype,
+      hpo_id: phenotype?.hpo_id ?? null,
+      assertion_status: phenotype?.assertion_status ?? null,
+      modifierCount: Array.isArray(phenotype?.modifiers) ? phenotype.modifiers.length : 0,
     });
     conversationStore.removePhenotype(index);
   }

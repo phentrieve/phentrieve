@@ -8,7 +8,6 @@ import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from phentrieve.assertion_vocab import UNCERTAIN, canonicalize_assertion, is_excluded
@@ -373,24 +372,9 @@ def _resolve_phentrieve_version(phentrieve_version: str | None) -> str:
 
 def _read_hpo_version_from_db() -> str:
     """Read HPO version from local SQLite DB without importing protobuf deps."""
-    try:
-        from phentrieve.config import DEFAULT_HPO_DB_FILENAME
-        from phentrieve.data_processing.hpo_database import HPODatabase
-        from phentrieve.utils import get_default_data_dir
+    from phentrieve.phenopackets.export_models import get_cached_hpo_version_from_db
 
-        package_root = Path(__file__).resolve().parents[2]
-        candidates = (
-            get_default_data_dir() / DEFAULT_HPO_DB_FILENAME,
-            Path.cwd() / "data" / DEFAULT_HPO_DB_FILENAME,
-            package_root / "data" / DEFAULT_HPO_DB_FILENAME,
-        )
-        db_file = next((path for path in candidates if path.exists()), None)
-        if db_file is None:
-            return "unknown"
-        with HPODatabase(db_file) as db:
-            return db.get_metadata("hpo_version") or "unknown"
-    except Exception:
-        return "unknown"
+    return get_cached_hpo_version_from_db()
 
 
 def _resolve_hpo_version(hpo_version: str | None) -> str:

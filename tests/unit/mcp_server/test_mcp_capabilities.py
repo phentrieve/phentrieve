@@ -51,3 +51,16 @@ def test_details_sections_expand():
     # base/_meta across details; the per-descriptor content hash differs instead.
     assert cap["capabilities_version"] == capabilities_version()
     assert cap["descriptor_hash"] != capabilities_version()
+
+
+def test_unknown_details_filtered_and_lru_cache_bounded():
+    """M11: invalid/duplicate details do not pollute _cached_descriptor LRU cache."""
+    from api.mcp.capabilities import _cached_descriptor
+
+    _cached_descriptor.cache_clear()
+    for i in range(25):
+        cap = build_capabilities(
+            details=[f"unknown_{i}", "sample_calls", "sample_calls"]
+        )
+        assert "sample_calls" in cap
+    assert _cached_descriptor.cache_info().currsize <= 4

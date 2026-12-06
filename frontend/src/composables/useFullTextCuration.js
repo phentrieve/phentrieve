@@ -85,6 +85,10 @@ export function useFullTextCuration(turnId) {
     store.revert(turnId, annotationId);
   }
 
+  function canRevert(annotationId) {
+    return store.canRevert(turnId, annotationId);
+  }
+
   function undo() {
     store.undo(turnId);
   }
@@ -107,6 +111,7 @@ export function useFullTextCuration(turnId) {
     replace,
     remove,
     revert,
+    canRevert,
     undo,
     addManual,
   };

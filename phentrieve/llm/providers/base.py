@@ -293,6 +293,9 @@ class LLMProvider(ABC):
         jitter = _retry_rng.uniform(0.0, self.retry_jitter_seconds)
         return min(bounded_delay + jitter, self.retry_max_backoff_seconds)
 
+    def close(self) -> None:
+        return None
+
     def _run_with_transient_retry(
         self,
         *,
@@ -308,9 +311,15 @@ class LLMProvider(ABC):
         last_exception: Exception | None = None
         request_count = 0
         compute_delay = delay_fn or self._next_retry_delay
-        extract_status = status_code_fn or (
-            lambda exc: getattr(exc, "status_code", None)
-        )
+
+        def _default_extract_status(exc: Exception) -> Any:
+            status_code = getattr(exc, "status_code", None)
+            if not isinstance(status_code, int):
+                code = getattr(exc, "code", None)
+                status_code = code if isinstance(code, int) else None
+            return status_code
+
+        extract_status = status_code_fn or _default_extract_status
         do_sleep = sleep_fn or time.sleep
         for attempt in range(1, self.transient_retries + 2):
             try:

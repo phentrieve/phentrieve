@@ -335,6 +335,54 @@ class TestTextProcessingRequest:
         with pytest.raises(ValidationError):
             TextProcessingRequest(text_content="test", window_size=0)
 
+    @pytest.mark.parametrize("blank_text", ["", "   ", "\n\t  "])
+    def test_text_processing_request_rejects_empty_and_whitespace(
+        self, blank_text: str
+    ) -> None:
+        with pytest.raises(ValidationError):
+            TextProcessingRequest(text=blank_text)
+
+    def test_text_processing_request_preserves_leading_and_trailing_whitespace(
+        self,
+    ) -> None:
+        raw = "  Patient has seizures.\n"
+        req = TextProcessingRequest(text=raw)
+        assert req.text == raw
+
+
+class TestPhenopacketSubSchemas:
+    def test_export_subject_forbids_extra_and_bounds_id(self) -> None:
+        from api.schemas.phenopacket_schemas import ExportSubjectRequest
+
+        assert ExportSubjectRequest(id="a" * 256).id == "a" * 256
+        with pytest.raises(ValidationError):
+            ExportSubjectRequest(id="a" * 257)
+        with pytest.raises(ValidationError):
+            ExportSubjectRequest(id="p1", unexpected="nope")  # type: ignore[call-arg]
+
+    def test_export_text_attribution_forbids_extra_and_bounds_matched_text(
+        self,
+    ) -> None:
+        from api.schemas.phenopacket_schemas import ExportTextAttributionRequest
+
+        valid = ExportTextAttributionRequest(
+            chunk_id=1,
+            start_char=0,
+            end_char=10,
+            matched_text_in_chunk="a" * 2000,
+        )
+        assert valid.matched_text_in_chunk == "a" * 2000
+
+        with pytest.raises(ValidationError):
+            ExportTextAttributionRequest(
+                chunk_id=1,
+                start_char=0,
+                end_char=10,
+                matched_text_in_chunk="a" * 2001,
+            )
+        with pytest.raises(ValidationError):
+            ExportTextAttributionRequest(chunk_id=1, extra_field="bad")  # type: ignore[call-arg]
+
 
 # NOTE: Text processing schema tests commented out - schemas have changed significantly.
 # Current schemas: ProcessedChunkAPI, AggregatedHPOTermAPI, TextProcessingResponseAPI

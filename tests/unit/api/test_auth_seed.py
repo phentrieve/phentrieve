@@ -53,3 +53,17 @@ def test_seed_from_config_creates_when_enabled(tmp_path, monkeypatch):
     seed_user_from_config()
     user = UserStore(tmp_path / "u.db").get_by_email("dev@ex.com")
     assert user is not None and user.is_verified is True
+
+
+def test_seed_from_config_refuses_in_production(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(api_config, "PHENTRIEVE_ENV", "production")
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_ENABLED", True)
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_SEED_EMAIL", "dev@ex.com")
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_SEED_PASSWORD", "DevPassw0rd")
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_DB_PATH", str(tmp_path / "u.db"))
+    caplog.set_level("WARNING", logger="api.auth.seed")
+
+    seed_user_from_config()
+
+    assert UserStore(tmp_path / "u.db").get_by_email("dev@ex.com") is None
+    assert "production" in caplog.text.lower()

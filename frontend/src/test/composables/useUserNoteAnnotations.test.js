@@ -335,6 +335,72 @@ describe('seedAnnotationsFromResponse', () => {
     });
     expect(r.map((a) => a.status)).toEqual(['negated', 'negated', 'negated', 'affirmed']);
   });
+
+  it('converts Python codepoint offsets for chunks and attributions after non-BMP characters', () => {
+    // 🧬 is 1 Python codepoint but 2 UTF-16 code units in JS.
+    const emojiNote = '🧬 Intro. 🧬 She has microcephaly.';
+    // Codepoints:
+    // '🧬'(0), ' '(1), 'Intro. '(2..8), '🧬'(9), ' '(10), 'She has '(11..18), 'microcephaly'(19..31), '.'(31)
+    // Chunk 2 starts at codepoint 9 ('🧬 She has microcephaly.', length 23 codepoints -> end 32)
+    // Inside chunk 2, 'microcephaly' is at codepoints 10..22.
+    const r = seedAnnotationsFromResponse({
+      note: emojiNote,
+      response: {
+        processed_chunks: [
+          { chunk_id: 1, text: '🧬 Intro.', start_char: 0, end_char: 8 },
+          { chunk_id: 2, text: '🧬 She has microcephaly.', start_char: 9, end_char: 32 },
+        ],
+        aggregated_hpo_terms: [
+          {
+            hpo_id: 'HP:0000252',
+            name: 'Microcephaly',
+            status: 'present',
+            text_attributions: [
+              { chunk_id: 2, start_char: 10, end_char: 22, matched_text_in_chunk: 'microcephaly' },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(r[0].spans).toEqual([
+      {
+        start: emojiNote.indexOf('microcephaly'),
+        end: emojiNote.indexOf('microcephaly') + 'microcephaly'.length,
+        text: 'microcephaly',
+      },
+    ]);
+  });
+
+  it('converts Python codepoint offsets in chunk fallback ranges after non-BMP characters', () => {
+    const emojiNote = '🧬 Keine Krampfanfälle.';
+    // Codepoints: '🧬'(0), ' '(1), 'Keine Krampfanfälle.'(2..22)
+    const r = seedAnnotationsFromResponse({
+      note: emojiNote,
+      response: {
+        processed_chunks: [
+          { chunk_id: 1, text: 'Keine Krampfanfälle.', start_char: 2, end_char: 22 },
+        ],
+        aggregated_hpo_terms: [
+          {
+            hpo_id: 'HP:0001250',
+            name: 'Seizure',
+            status: 'negated',
+            top_evidence_chunk_id: 1,
+            text_attributions: [],
+          },
+        ],
+      },
+    });
+
+    expect(r[0].spans).toEqual([
+      {
+        start: emojiNote.indexOf('Keine Krampfanfälle.'),
+        end: emojiNote.length,
+        text: 'Keine Krampfanfälle.',
+      },
+    ]);
+  });
 });
 
 describe('buildSegmentsFromAnnotations', () => {

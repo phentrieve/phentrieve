@@ -13,6 +13,7 @@
  */
 
 import axios from 'axios';
+import { API_URL } from '../services/tokenRefresh';
 
 /**
  * Get frontend version (build-time injection from package.json).
@@ -46,7 +47,7 @@ export function getFrontendVersion() {
  */
 export async function getAllVersions() {
   try {
-    const response = await axios.get('/api/v1/system/version');
+    const response = await axios.get(`${API_URL}/system/version`);
 
     // Combine API response with frontend version
     return {

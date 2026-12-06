@@ -190,7 +190,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import ResultsDisplay from './ResultsDisplay.vue';
@@ -367,6 +367,18 @@ const queryInterfaceController = useQueryInterfaceController({
   service: PhentrieveService,
   logService,
 });
+
+watch(
+  () => conversationStore.sessionResetCount,
+  () => {
+    queryInterfaceController.cancelQuery({ restoreText: false });
+    piiReviewFlow.cancelPiiReview();
+    queryText.value = '';
+    phenopacketSubjectId.value = '';
+    phenopacketSex.value = null;
+    phenopacketDateOfBirth.value = null;
+  }
+);
 
 watch(
   () => conversationStore.queryHistory.length,
@@ -570,6 +582,10 @@ function cancelPiiReview() {
 function continueWithPiiRedaction(selectedFindingIds) {
   return queryInterfaceController.continueWithPiiRedaction(selectedFindingIds);
 }
+
+onBeforeUnmount(() => {
+  queryInterfaceController.dispose();
+});
 
 // Initialization (formerly created())
 fetchAvailableModels();

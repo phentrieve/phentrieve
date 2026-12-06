@@ -29,6 +29,7 @@ def test_after_search_empty_suggests_capabilities():
     hints = after_search([])
     assert hints
     assert hints[0]["tool"] == "get_capabilities"
+    assert hints[0]["arguments"] == {"details": ["sample_calls"]}
 
 
 def test_after_extract_builds_phenopacket_payload():
@@ -40,7 +41,9 @@ def test_after_extract_builds_phenopacket_payload():
 
 
 def test_after_extract_empty():
-    assert after_extract([])[0]["tool"] == "get_capabilities"
+    hints = after_extract([])
+    assert hints[0]["tool"] == "get_capabilities"
+    assert hints[0]["arguments"] == {"details": ["sample_calls"]}
 
 
 def _aggregated_terms(n: int) -> list[dict[str, object]]:

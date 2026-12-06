@@ -487,7 +487,7 @@ export default {
       ];
     },
     apiDocsUrl() {
-      return `${API_URL.replace(/\/+$/, '')}/docs`;
+      return `${API_URL}/docs`;
     },
   },
   created() {

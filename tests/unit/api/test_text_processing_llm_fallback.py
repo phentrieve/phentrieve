@@ -252,3 +252,122 @@ async def test_llm_execution_passes_cached_retriever(monkeypatch, stub_retriever
     dependency.assert_awaited_once()  # type: ignore[attr-defined]
     assert captured["retriever"] is stub_retrievers
     assert captured["sbert_model_for_semantic_chunking"] is stub_retrievers.model
+
+
+def test_llm_fallback_caps_timeout_to_remaining_deadline(
+    client, monkeypatch, stub_retrievers
+):
+    """Fallback after a slow LLM failure must not get a full fresh timeout budget."""
+    import asyncio
+
+    import api.routers.text_processing_router as tp_router
+
+    monkeypatch.setattr("api.config.PHENTRIEVE_LLM_QUOTA_ENFORCE", "false")
+    monkeypatch.setattr(
+        "api.services.text_processing_execution.run_full_text_service",
+        _flaky_llm_service,
+    )
+
+    # Simulate monotonic clock advancing by 175s during the failed LLM call
+    # (out of a 180s LLM budget -> only 5s remaining, below the 30s standard budget).
+    ticks = iter([100.0, 275.0])
+    monkeypatch.setattr(tp_router, "_monotonic", lambda: next(ticks))
+
+    observed_timeouts: list[float | None] = []
+    real_wait_for = asyncio.wait_for
+
+    async def recording_wait_for(aw, timeout):
+        observed_timeouts.append(timeout)
+        return await real_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(tp_router.asyncio, "wait_for", recording_wait_for)
+
+    response = client.post(
+        "/api/v1/text/process",
+        json={
+            "text": "Patient had recurrent seizures.",
+            "language": "en",
+            "extraction_backend": "llm",
+            "allow_standard_fallback": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert observed_timeouts == [180, 5.0]
+
+
+def test_llm_fallback_returns_504_when_deadline_already_exhausted(
+    client, monkeypatch, stub_retrievers
+):
+    import api.routers.text_processing_router as tp_router
+
+    monkeypatch.setattr("api.config.PHENTRIEVE_LLM_QUOTA_ENFORCE", "false")
+    monkeypatch.setattr(
+        "api.services.text_processing_execution.run_full_text_service",
+        _flaky_llm_service,
+    )
+
+    # 185s elapsed > 180s budget -> remaining <= 0 -> immediate 504 without running fallback.
+    ticks = iter([100.0, 285.0])
+    monkeypatch.setattr(tp_router, "_monotonic", lambda: next(ticks))
+
+    response = client.post(
+        "/api/v1/text/process",
+        json={
+            "text": "Patient had recurrent seizures.",
+            "language": "en",
+            "extraction_backend": "llm",
+            "allow_standard_fallback": True,
+        },
+    )
+
+    assert response.status_code == 504
+
+
+def test_quota_exhausted_fallback_recomputes_standard_timeout(
+    client, monkeypatch, stub_retrievers
+):
+    """Quota-exhausted fallback should use the standard timeout, not the LLM timeout."""
+    import asyncio
+
+    import api.routers.text_processing_router as tp_router
+    from api.llm_quota import QuotaExceededError
+
+    monkeypatch.setattr("api.config.PHENTRIEVE_LLM_QUOTA_ENFORCE", "true")
+
+    def raise_quota(_req):
+        raise QuotaExceededError(
+            quota_used=3,
+            quota_limit=3,
+            quota_remaining=0,
+            usage_date_utc="2026-04-22",
+        )
+
+    monkeypatch.setattr(tp_router, "reserve_llm_quota_or_raise", raise_quota)
+    monkeypatch.setattr(
+        "api.services.text_processing_execution.run_full_text_service",
+        _flaky_llm_service,
+    )
+
+    observed_timeouts: list[float | None] = []
+    real_wait_for = asyncio.wait_for
+
+    async def recording_wait_for(aw, timeout):
+        observed_timeouts.append(timeout)
+        return await real_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(tp_router.asyncio, "wait_for", recording_wait_for)
+
+    response = client.post(
+        "/api/v1/text/process",
+        json={
+            "text": "Patient had recurrent seizures.",
+            "language": "en",
+            "extraction_backend": "llm",
+            "allow_standard_fallback": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["meta"]["fallback_reason"] == "llm_quota_exhausted"
+    assert observed_timeouts == [30]

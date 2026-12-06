@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -32,6 +33,7 @@ from phentrieve.text_processing.full_text_service import LLMCancelToken
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
+_monotonic = time.monotonic
 router = APIRouter(prefix="/api/v1/text", tags=["Text Processing and HPO Extraction"])
 
 
@@ -216,6 +218,7 @@ async def process_text_extract_hpo(
                         "extract_modifiers": False,
                     }
                 )
+                timeout_seconds = _timeout_seconds(text_length, "standard")
                 forced_standard_fallback = {
                     "fallback_reason": "llm_quota_exhausted",
                     "llm_quota_limit": exc.quota_limit,
@@ -237,6 +240,7 @@ async def process_text_extract_hpo(
     )
     try:
         # Wrap processing with timeout protection
+        deadline = _monotonic() + timeout_seconds
         try:
             response = await asyncio.wait_for(
                 text_processing_execution.process_text_via_shared_service(
@@ -274,9 +278,13 @@ async def process_text_extract_hpo(
                 }
             )
             forced_standard_fallback = {"fallback_reason": "llm_backend_error"}
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            fallback_timeout = min(remaining, _timeout_seconds(text_length, "standard"))
             response = await asyncio.wait_for(
                 text_processing_execution.process_text_via_shared_service(request),
-                timeout=timeout_seconds,
+                timeout=fallback_timeout,
             )
     except asyncio.exceptions.TimeoutError:
         # Keep the reservation: the in-flight paid LLM call still completes,

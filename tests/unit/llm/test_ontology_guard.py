@@ -324,3 +324,40 @@ def test_missing_db_path_fails_open_with_an_error_log(monkeypatch, tmp_path, cap
         str(missing_dir / "hpo_data.db") in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_ancestors_map_serializes_cold_start_loads_across_threads(
+    monkeypatch, tmp_path
+) -> None:
+    import concurrent.futures
+    import threading
+    import time
+
+    og = ontology_guard
+    og._ANCESTORS_CACHE.clear()
+    db_file = tmp_path / "hpo_data.db"
+    db_file.write_bytes(b"")
+    monkeypatch.setattr(og, "resolve_data_path", lambda *a, **k: tmp_path)
+
+    load_calls = 0
+    load_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def _slow_load(_db_path):
+        nonlocal load_calls
+        with load_lock:
+            load_calls += 1
+        time.sleep(0.05)
+        return {"HP:0001250": frozenset({"HP:0000001", "HP:0000118"})}
+
+    monkeypatch.setattr(og, "_load_ancestors_map", _slow_load)
+
+    def _worker():
+        barrier.wait()
+        return og._ancestors_map()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = [f.result() for f in [pool.submit(_worker) for _ in range(4)]]
+
+    assert load_calls == 1
+    assert all("HP:0001250" in res for res in results)

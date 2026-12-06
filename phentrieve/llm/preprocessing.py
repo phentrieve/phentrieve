@@ -184,29 +184,35 @@ def build_extraction_groups(
         return prompt_tokens
 
     while start_index < len(ordered_chunks):
-        single_chunk_tokens = _prompt_tokens_for_window(start_index, start_index)
-        if single_chunk_tokens > max_prompt_tokens:
-            chunk = ordered_chunks[start_index]
-            raise ValueError(
-                "Single grounded chunk exceeds max_prompt_tokens "
-                f"(chunk_id={chunk.chunk_id}, prompt_tokens={single_chunk_tokens}, "
-                f"max_prompt_tokens={max_prompt_tokens})"
-            )
+        last_index = len(ordered_chunks) - 1
+        full_window_tokens = _prompt_tokens_for_window(start_index, last_index)
+        if full_window_tokens <= max_prompt_tokens:
+            best_end = last_index
+            best_tokens = full_window_tokens
+        else:
+            single_chunk_tokens = _prompt_tokens_for_window(start_index, start_index)
+            if single_chunk_tokens > max_prompt_tokens:
+                chunk = ordered_chunks[start_index]
+                raise ValueError(
+                    "Single grounded chunk exceeds max_prompt_tokens "
+                    f"(chunk_id={chunk.chunk_id}, prompt_tokens={single_chunk_tokens}, "
+                    f"max_prompt_tokens={max_prompt_tokens})"
+                )
 
-        low = start_index
-        high = len(ordered_chunks) - 1
-        best_end = start_index
-        best_tokens = single_chunk_tokens
+            low = start_index + 1
+            high = last_index - 1
+            best_end = start_index
+            best_tokens = single_chunk_tokens
 
-        while low <= high:
-            candidate_end = (low + high) // 2
-            prompt_tokens = _prompt_tokens_for_window(start_index, candidate_end)
-            if prompt_tokens <= max_prompt_tokens:
-                best_end = candidate_end
-                best_tokens = prompt_tokens
-                low = candidate_end + 1
-            else:
-                high = candidate_end - 1
+            while low <= high:
+                candidate_end = (low + high) // 2
+                prompt_tokens = _prompt_tokens_for_window(start_index, candidate_end)
+                if prompt_tokens <= max_prompt_tokens:
+                    best_end = candidate_end
+                    best_tokens = prompt_tokens
+                    low = candidate_end + 1
+                else:
+                    high = candidate_end - 1
 
         group_chunks = ordered_chunks[start_index : best_end + 1]
         groups.append(

@@ -8,7 +8,7 @@ import anyio
 from fastmcp.tools import ToolResult
 
 from api.mcp.annotations import READ_ONLY_OPEN_WORLD
-from api.mcp.envelope import McpErrorContext, run_mcp_tool
+from api.mcp.envelope import run_mcp_tool
 from api.mcp.next_commands import after_compare
 from api.mcp.resources import recommended_citation
 from api.mcp.schemas import COMPARE_SCHEMA
@@ -64,8 +64,4 @@ def register_similarity_tools(mcp: FastMCP) -> None:
             "compare_hpo_terms",
             call,
             response_mode=mode,
-            context=McpErrorContext(
-                "compare_hpo_terms",
-                {"term1_id": term1_id, "term2_id": term2_id},
-            ),
         )

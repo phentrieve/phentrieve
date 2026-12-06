@@ -12,6 +12,7 @@ The scoring parameters are frozen: tau = 1, background correction off, exclusion
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,7 +39,11 @@ def prepare(
     index: DiseaseIndex, weights: dict[int, float]
 ) -> tuple[list[int], list[float]]:
     """Drop present terms that are ancestors of other present terms; the descendant keeps the max weight."""
-    w = {t: v for t, v in weights.items() if index.self_ic[t] > 0}
+    w = {
+        t: v
+        for t, v in weights.items()
+        if index.self_ic[t] > 0 and math.isfinite(v) and v > 0
+    }
     terms = list(w)
     weight = [w[t] for t in terms]
     dropped = [False] * len(terms)
@@ -57,32 +62,33 @@ def score(index: DiseaseIndex, weights: dict[int, float]) -> ScoredProfile | Non
     present, w = prepare(index, weights)
     if not present:
         return None
+    p_idx = np.asarray(present)
+    lane_w = np.asarray(w, dtype=np.float64) * index.self_ic[p_idx]
+    w_sum = float(lane_w.sum())
+    if not math.isfinite(w_sum) or w_sum <= 0:
+        return None
+    lane_w = lane_w / w_sum / index.self_ic[p_idx]
+
     k = len(present)
-    anc_ic = index.ic[index.anc_idx]
+    anc_ic = index.anc_ic_f32
     starts = index.anc_ptr[:-1]
-    sim = np.empty((len(index.term_ids), k))
+    sim = np.empty((len(index.term_ids), k), dtype=np.float32)
     mask = np.zeros(len(index.term_ids), dtype=bool)
     for lane, p in enumerate(present):
         mask[:] = False
         mask[index.ancestors(p)] = True
         sim[:, lane] = np.maximum.reduceat(anc_ic * mask[index.anc_idx], starts)
-    p_idx = np.asarray(present)
-    lane_w = np.asarray(w) * index.self_ic[p_idx]
-    lane_w = lane_w / lane_w.sum() / index.self_ic[p_idx]
-    with np.errstate(divide="ignore"):
-        inv_ic = np.where(index.self_ic > 0, 1 / index.self_ic, 0.0)
-    reverse = sim.max(axis=1) * inv_ic
+
+    reverse = sim.max(axis=1) * index.inv_ic
     n = index.n_diseases
-    nonempty = np.diff(index.dis_ptr) > 0
-    # One lane at a time: an (annotations x lanes) temporary would cost hundreds of MB.
-    lane_max = np.zeros((n, k))
-    starts_nonempty = index.dis_ptr[:-1][nonempty]
-    for lane in range(k):
-        lane_max[nonempty, lane] = np.maximum.reduceat(
-            sim[index.ann_term, lane] * index.ann_factor, starts_nonempty
-        )
+    # Accumulate 1D forward score per lane to avoid an (n_diseases, k) temporary.
+    fwd = np.zeros(n, dtype=np.float64)
+    if index.starts_nonempty.size:
+        for lane in range(k):
+            fwd[index.nonempty] += lane_w[lane] * np.maximum.reduceat(
+                sim[index.ann_term, lane] * index.ann_factor, index.starts_nonempty
+            )
     rev = np.bincount(index.ann_dis, index.ann_f * reverse[index.ann_term], n)
-    fwd = lane_max @ lane_w
     scores = GAMMA * fwd + (1 - GAMMA) * rev / (F0 + index.freq_sum)
     return ScoredProfile(scores=scores, lanes=present, lane_weights=list(w), sim=sim)
 
@@ -168,9 +174,7 @@ def build_empirical_null(
     anc_sets: dict[int, set[int]] = {
         int(t): set(index.ancestors(int(t)).tolist()) for t in cand_terms
     }
-    with np.errstate(divide="ignore"):
-        inv_ic = np.where(index.self_ic > 0, 1.0 / index.self_ic, 0.0)
-    ann_inv_ic = inv_ic[index.ann_term]
+    ann_inv_ic = index.inv_ic[index.ann_term]
 
     non_twin_diseases = [d for d in range(index.n_diseases) if d not in index.twin_of]
     if not non_twin_diseases:

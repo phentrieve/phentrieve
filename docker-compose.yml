@@ -126,8 +126,8 @@ services:
       # Keep 127.0.0.1. The API resolves the client IP itself for LLM quota
       # (PHENTRIEVE_TRUSTED_PROXY_CIDRS) and expects request.client.host to be
       # the immediate proxy peer; letting uvicorn rewrite it from X-Forwarded-For
-      # (e.g. FORWARDED_ALLOW_IPS=*) breaks that resolver. The https redirect
-      # scheme is fixed in the frontend nginx via `proxy_redirect http:// https://`.
+      # (e.g. FORWARDED_ALLOW_IPS=*) breaks that resolver. The redirect scheme
+      # is fixed in the frontend nginx via `proxy_redirect http:// $forwarded_proto://`.
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
       - HF_HOME=/app/.cache/huggingface
       - TRANSFORMERS_CACHE=/app/.cache/huggingface/hub
@@ -148,9 +148,13 @@ services:
       - PHENTRIEVE_DISEASE_RANKING_ENABLED=${PHENTRIEVE_DISEASE_RANKING_ENABLED:-false}
       - PHENTRIEVE_DISEASE_HPO_VERSION=${PHENTRIEVE_DISEASE_HPO_VERSION:-}
       - PHENTRIEVE_DISEASE_MONDO_VERSION=${PHENTRIEVE_DISEASE_MONDO_VERSION:-}
-      # Quota enforcement and proxy trust for public LLM requests
+      # Quota enforcement, runtime limits, and proxy trust for public LLM requests
       - PHENTRIEVE_ENV=${PHENTRIEVE_ENV:-production}
+      # Default covers Docker's 172.16.0.0/12 bridge pool; add your custom bridge CIDR if Docker uses another subnet.
       - PHENTRIEVE_TRUSTED_PROXY_CIDRS=${PHENTRIEVE_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,127.0.0.1/32}
+      - PHENTRIEVE_PUBLIC_HOSTED_MODE=${PHENTRIEVE_PUBLIC_HOSTED_MODE:-false}
+      - PHENTRIEVE_REQUIRE_RESEARCH_ACK=${PHENTRIEVE_REQUIRE_RESEARCH_ACK:-false}
+      - PHENTRIEVE_MAX_CONCURRENT_INFERENCE=${PHENTRIEVE_MAX_CONCURRENT_INFERENCE:-2}
       - PHENTRIEVE_LLM_DAILY_LIMIT=${PHENTRIEVE_LLM_DAILY_LIMIT:-3}
       - PHENTRIEVE_LLM_QUOTA_DB_PATH=${PHENTRIEVE_LLM_QUOTA_DB_PATH:-/phentrieve_data_mount/app/llm_quota.db}
       - PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT=${PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT:-20}
@@ -168,6 +172,7 @@ services:
       - PHENTRIEVE_AUTH_COOKIE_SAMESITE=${PHENTRIEVE_AUTH_COOKIE_SAMESITE:-lax}
       - PHENTRIEVE_AUTH_MAX_FAILED_ATTEMPTS=${PHENTRIEVE_AUTH_MAX_FAILED_ATTEMPTS:-5}
       - PHENTRIEVE_AUTH_LOCKOUT_SECONDS=${PHENTRIEVE_AUTH_LOCKOUT_SECONDS:-900}
+      - PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS=${PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS:-30}
       # Optional pre-verified dev account seeded at startup (leave empty in prod)
       - PHENTRIEVE_AUTH_SEED_EMAIL=${PHENTRIEVE_AUTH_SEED_EMAIL:-}
       - PHENTRIEVE_AUTH_SEED_PASSWORD=${PHENTRIEVE_AUTH_SEED_PASSWORD:-}

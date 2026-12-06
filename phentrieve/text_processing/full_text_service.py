@@ -856,6 +856,20 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
     )
     include_details = kwargs.pop("include_details", False)
 
+    # Findings of relatives leave the patient's aggregate (#400). Compute
+    # family_idx first so notes with family findings skip the initial
+    # aggregation pass and avoid double load_term_details/build_evidence_map.
+    family_results: list[dict[str, Any]] = []
+    family_idx = {
+        idx
+        for idx, chunk in enumerate(processed_chunks)
+        if (chunk.get("assertion_details") or {}).get("experiencer")
+        == FAMILY_EXPERIENCER
+    }
+    orchestrate_kwargs: dict[str, Any] = {}
+    if family_idx:
+        orchestrate_kwargs["skip_aggregation"] = True
+
     extraction_result = orchestrate_hpo_extraction(
         text_chunks=text_chunks,
         retriever=retriever,
@@ -867,20 +881,12 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         assertion_statuses=assertion_statuses,
         include_details=include_details,
         chunk_negated_scope_texts=chunk_negated_scope_texts,
+        **orchestrate_kwargs,
     )
     aggregated_results = extraction_result.aggregated_results
     chunk_results = extraction_result.chunk_results
     raw_query_results = extraction_result.raw_query_results
 
-    # Findings of relatives leave the patient's aggregate (#400). Both aggregates
-    # reuse the retrieval above; the other group's chunks get empty results.
-    family_results: list[dict[str, Any]] = []
-    family_idx = {
-        idx
-        for idx, chunk in enumerate(processed_chunks)
-        if (chunk.get("assertion_details") or {}).get("experiencer")
-        == FAMILY_EXPERIENCER
-    }
     if family_idx:
         from phentrieve.text_processing._hpo_extraction_helpers import (
             aggregate_and_rank,
@@ -1012,143 +1018,150 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         **provider_candidates,
     )
     provider = provider_factory(**provider_factory_kwargs)
-    cancel_event = kwargs.get("cancel_event")
-    if cancel_event is not None:
-        provider.run_structured_prompt = _stop_when_cancelled(  # type: ignore[method-assign]
-            provider.run_structured_prompt, cancel_event
+    try:
+        cancel_event = kwargs.get("cancel_event")
+        if cancel_event is not None:
+            provider.run_structured_prompt = _stop_when_cancelled(  # type: ignore[method-assign]
+                provider.run_structured_prompt, cancel_event
+            )
+        extract_modifiers = bool(kwargs.get("extract_modifiers", False))
+        ontology_profile = kwargs.get("ontology_profile")
+        resolved_language = resolve_language(
+            kwargs.get("language"), text, default_lang=DEFAULT_LANGUAGE
         )
-    extract_modifiers = bool(kwargs.get("extract_modifiers", False))
-    ontology_profile = kwargs.get("ontology_profile")
-    resolved_language = resolve_language(
-        kwargs.get("language"), text, default_lang=DEFAULT_LANGUAGE
-    )
-    extraction_prompt = (
-        get_modifier_extraction_prompt(resolved_language)
-        if extract_modifiers
-        else get_prompt(AnnotationMode.TWO_PHASE, resolved_language)
-    )
-    grounded_chunks: list[dict[str, Any]] = []
-    extraction_groups: list[dict[str, Any]] = []
-    active_extraction_groups: list[dict[str, Any]] = []
-    if llm_internal_mode == "whole_document_grounded":
-        preprocessed = preprocess_grounded_document(
-            text=text,
-            language=resolved_language,
-            provider=provider,
-            extraction_prompt=extraction_prompt,
-            chunking_pipeline_config=kwargs.get("chunking_pipeline_config"),
-            assertion_config=kwargs.get("assertion_config"),
-            retrieval_model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
-            sbert_model_for_semantic_chunking=kwargs.get(
-                "sbert_model_for_semantic_chunking"
-            ),
+        extraction_prompt = (
+            get_modifier_extraction_prompt(resolved_language)
+            if extract_modifiers
+            else get_prompt(AnnotationMode.TWO_PHASE, resolved_language)
         )
-        grounded_chunks = preprocessed.grounded_chunks
-        extraction_groups = preprocessed.extraction_groups
-        active_extraction_groups = (
-            extraction_groups if len(extraction_groups) > 1 else []
-        )
-        logger.info(
-            "LLM grounding summary: language=%s chunks=%d groups=%d mode=%s",
-            resolved_language,
-            len(grounded_chunks),
-            len(extraction_groups),
-            llm_internal_mode,
-        )
-        try:
-            if active_extraction_groups:
-                grouped_prompt_tokens_total = sum(
-                    int(group.get("estimated_prompt_tokens", 0) or 0)
-                    for group in active_extraction_groups
-                )
-                grouped_prompt_tokens_max = max(
-                    (
+        grounded_chunks: list[dict[str, Any]] = []
+        extraction_groups: list[dict[str, Any]] = []
+        active_extraction_groups: list[dict[str, Any]] = []
+        if llm_internal_mode == "whole_document_grounded":
+            preprocessed = preprocess_grounded_document(
+                text=text,
+                language=resolved_language,
+                provider=provider,
+                extraction_prompt=extraction_prompt,
+                chunking_pipeline_config=kwargs.get("chunking_pipeline_config"),
+                assertion_config=kwargs.get("assertion_config"),
+                retrieval_model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
+                sbert_model_for_semantic_chunking=kwargs.get(
+                    "sbert_model_for_semantic_chunking"
+                ),
+            )
+            grounded_chunks = preprocessed.grounded_chunks
+            extraction_groups = preprocessed.extraction_groups
+            active_extraction_groups = (
+                extraction_groups if len(extraction_groups) > 1 else []
+            )
+            logger.info(
+                "LLM grounding summary: language=%s chunks=%d groups=%d mode=%s",
+                resolved_language,
+                len(grounded_chunks),
+                len(extraction_groups),
+                llm_internal_mode,
+            )
+            try:
+                if active_extraction_groups:
+                    grouped_prompt_tokens_total = sum(
                         int(group.get("estimated_prompt_tokens", 0) or 0)
                         for group in active_extraction_groups
-                    ),
-                    default=0,
-                )
-                grouped_prompt_chars_total = sum(
-                    len(str(group.get("text", "")))
-                    for group in active_extraction_groups
-                )
-                logger.debug(
-                    "LLM phase1 preflight: grouped_prompt_tokens_max=%s grouped_prompt_tokens_total=%s grouped_prompt_chars_total=%s text_chars=%d grounded_chunks=%d extraction_groups=%d",
-                    grouped_prompt_tokens_max,
-                    grouped_prompt_tokens_total,
-                    grouped_prompt_chars_total,
-                    len(text),
-                    len(grounded_chunks),
-                    len(active_extraction_groups),
-                )
-                if grouped_prompt_tokens_max > MAX_GROUNDED_PHASE1_INPUT_TOKENS:
-                    logger.warning(
-                        "LLM phase1 grouped prompt exceeds configured token budget"
                     )
-            elif preprocessed.phase1_token_counts is not None:
-                token_counts = preprocessed.phase1_token_counts
-                logger.debug(
-                    "LLM phase1 preflight: prompt_tokens=%s total_tokens=%s text_chars=%d grounded_chunks=%d extraction_groups=%d user_prompt_chars=%d",
-                    token_counts.get("prompt_tokens"),
-                    token_counts.get("total_tokens"),
-                    len(text),
-                    len(grounded_chunks),
-                    len(active_extraction_groups),
-                    preprocessed.phase1_user_prompt_chars,
-                )
-                if (
-                    int(token_counts.get("total_tokens", 0) or 0)
-                    > MAX_GROUNDED_PHASE1_INPUT_TOKENS
-                ):
-                    logger.warning("LLM phase1 prompt exceeds configured token budget")
-            else:
+                    grouped_prompt_tokens_max = max(
+                        (
+                            int(group.get("estimated_prompt_tokens", 0) or 0)
+                            for group in active_extraction_groups
+                        ),
+                        default=0,
+                    )
+                    grouped_prompt_chars_total = sum(
+                        len(str(group.get("text", "")))
+                        for group in active_extraction_groups
+                    )
+                    logger.debug(
+                        "LLM phase1 preflight: grouped_prompt_tokens_max=%s grouped_prompt_tokens_total=%s grouped_prompt_chars_total=%s text_chars=%d grounded_chunks=%d extraction_groups=%d",
+                        grouped_prompt_tokens_max,
+                        grouped_prompt_tokens_total,
+                        grouped_prompt_chars_total,
+                        len(text),
+                        len(grounded_chunks),
+                        len(active_extraction_groups),
+                    )
+                    if grouped_prompt_tokens_max > MAX_GROUNDED_PHASE1_INPUT_TOKENS:
+                        logger.warning(
+                            "LLM phase1 grouped prompt exceeds configured token budget"
+                        )
+                elif preprocessed.phase1_token_counts is not None:
+                    token_counts = preprocessed.phase1_token_counts
+                    logger.debug(
+                        "LLM phase1 preflight: prompt_tokens=%s total_tokens=%s text_chars=%d grounded_chunks=%d extraction_groups=%d user_prompt_chars=%d",
+                        token_counts.get("prompt_tokens"),
+                        token_counts.get("total_tokens"),
+                        len(text),
+                        len(grounded_chunks),
+                        len(active_extraction_groups),
+                        preprocessed.phase1_user_prompt_chars,
+                    )
+                    if (
+                        int(token_counts.get("total_tokens", 0) or 0)
+                        > MAX_GROUNDED_PHASE1_INPUT_TOKENS
+                    ):
+                        logger.warning(
+                            "LLM phase1 prompt exceeds configured token budget"
+                        )
+                else:
+                    logger.debug("Provider does not support token preflight counting")
+            except (AttributeError, NotImplementedError):
                 logger.debug("Provider does not support token preflight counting")
-        except (AttributeError, NotImplementedError):
-            logger.debug("Provider does not support token preflight counting")
 
-    retriever = kwargs.get("retriever")
-    if retriever is not None:
-        # Hand a caller-owned (e.g. API-cached) retriever to the tool executor so
-        # the pipeline does not open a new Chroma collection per request.
-        tool_executor = ToolExecutor(
-            retriever=retriever,
-            model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
-            multi_vector=_retriever_is_multi_vector(retriever),
-        )
-        pipeline = pipeline_factory(
-            **_build_provider_factory_kwargs(
-                pipeline_factory, provider=provider, tool_executor=tool_executor
+        retriever = kwargs.get("retriever")
+        if retriever is not None:
+            # Hand a caller-owned (e.g. API-cached) retriever to the tool executor so
+            # the pipeline does not open a new Chroma collection per request.
+            tool_executor = ToolExecutor(
+                retriever=retriever,
+                model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
+                multi_vector=_retriever_is_multi_vector(retriever),
             )
-        )
-    else:
-        pipeline = pipeline_factory(provider=provider)
-    resolved_provider_name = getattr(provider, "provider_name", None)
-    if not isinstance(resolved_provider_name, str) or not resolved_provider_name:
-        resolved_provider_name = llm_provider or DEFAULT_PROVIDER_NAME
+            pipeline = pipeline_factory(
+                **_build_provider_factory_kwargs(
+                    pipeline_factory, provider=provider, tool_executor=tool_executor
+                )
+            )
+        else:
+            pipeline = pipeline_factory(provider=provider)
+        resolved_provider_name = getattr(provider, "provider_name", None)
+        if not isinstance(resolved_provider_name, str) or not resolved_provider_name:
+            resolved_provider_name = llm_provider or DEFAULT_PROVIDER_NAME
 
-    resolved_model_name = getattr(provider, "model_name", None)
-    if not isinstance(resolved_model_name, str) or not resolved_model_name:
-        resolved_model_name = llm_model
-    resolved_base_url = getattr(provider, "base_url", None)
-    if not isinstance(resolved_base_url, str) or not resolved_base_url:
-        resolved_base_url = llm_base_url
+        resolved_model_name = getattr(provider, "model_name", None)
+        if not isinstance(resolved_model_name, str) or not resolved_model_name:
+            resolved_model_name = llm_model
+        resolved_base_url = getattr(provider, "base_url", None)
+        if not isinstance(resolved_base_url, str) or not resolved_base_url:
+            resolved_base_url = llm_base_url
 
-    pipeline_kwargs: dict[str, Any] = {
-        "text": text,
-        "grounded_chunks": grounded_chunks,
-        "config": LLMPipelineConfig(
-            provider=resolved_provider_name,
-            model=resolved_model_name,
-            base_url=resolved_base_url,
-            mode=llm_mode,
-            language=resolved_language,
-            extract_modifiers=extract_modifiers,
-            ontology_profile=ontology_profile,
-        ),
-    }
-    if llm_internal_mode == "whole_document_grounded" and active_extraction_groups:
-        pipeline_kwargs["extraction_groups"] = active_extraction_groups
-    result = pipeline.run(**pipeline_kwargs)
+        pipeline_kwargs: dict[str, Any] = {
+            "text": text,
+            "grounded_chunks": grounded_chunks,
+            "config": LLMPipelineConfig(
+                provider=resolved_provider_name,
+                model=resolved_model_name,
+                base_url=resolved_base_url,
+                mode=llm_mode,
+                language=resolved_language,
+                extract_modifiers=extract_modifiers,
+                ontology_profile=ontology_profile,
+            ),
+        }
+        if llm_internal_mode == "whole_document_grounded" and active_extraction_groups:
+            pipeline_kwargs["extraction_groups"] = active_extraction_groups
+        result = pipeline.run(**pipeline_kwargs)
+    finally:
+        close = getattr(provider, "close", None)
+        if callable(close):
+            close()
     phase_counts = dict(result.meta.phase_counts)
     phase_request_counts = dict(result.meta.phase_request_counts)
     phase_timings = dict(getattr(result.meta, "phase_timings", {}) or {})

@@ -41,7 +41,6 @@ def seed_user(store: UserStore, *, email: str, password: str) -> None:
     store.update_password(existing.id, password_hash)
     if not existing.is_verified:
         store.mark_verified(existing.id)
-    store.reset_failed_login(existing.id)
 
 
 def seed_user_from_config() -> None:
@@ -51,6 +50,12 @@ def seed_user_from_config() -> None:
     email = api_config.PHENTRIEVE_AUTH_SEED_EMAIL.strip()
     password = api_config.PHENTRIEVE_AUTH_SEED_PASSWORD
     if not email or not password:
+        return
+    if api_config.PHENTRIEVE_ENV.strip().lower() == "production":
+        logger.warning(
+            "Refusing to seed dev account in production; unset "
+            "PHENTRIEVE_AUTH_SEED_EMAIL and PHENTRIEVE_AUTH_SEED_PASSWORD."
+        )
         return
     try:
         store = UserStore(Path(api_config.PHENTRIEVE_AUTH_DB_PATH))

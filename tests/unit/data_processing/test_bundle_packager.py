@@ -585,3 +585,140 @@ class TestPopulateManifestFromDb:
         assert manifest.hpo_version == "default"  # Unchanged
         assert manifest.active_terms == 0
         assert manifest.obsolete_terms == 0
+
+
+class TestWalAndChromaLifecycle:
+    """Regression tests for SQLite WAL safety (R3) and ChromaDB refcount lifecycle (R4)."""
+
+    def test_create_bundle_snapshots_uncheckpointed_wal_rows(self, tmp_path):
+        """create_bundle must fold active WAL frames via sqlite3.Connection.backup()."""
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        output_dir = tmp_path / "out"
+        db_path = data_dir / "hpo_data.db"
+
+        writer = sqlite3.connect(str(db_path))
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+        writer.execute("INSERT INTO items VALUES (1, 'committed_before_wal')")
+        writer.commit()
+
+        # Hold a reader snapshot so WAL frames cannot be auto-checkpointed into main DB
+        reader = sqlite3.connect(str(db_path))
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM items").fetchall()
+
+        writer.execute("INSERT INTO items VALUES (2, 'wal_only_row')")
+        writer.commit()
+        assert (data_dir / "hpo_data.db-wal").exists()
+
+        def populate_manifest(manifest, _db_path):
+            manifest.hpo_version = "v2026-01-01"
+            manifest.active_terms = 2
+            manifest.total_terms = 2
+
+        try:
+            with patch(
+                "phentrieve.data_processing.bundle_packager._populate_manifest_from_db",
+                side_effect=populate_manifest,
+            ):
+                bundle_path = create_bundle(
+                    output_dir=output_dir, model_name=None, data_dir=data_dir
+                )
+        finally:
+            reader.close()
+            writer.close()
+
+        extract_dir = tmp_path / "extracted"
+        extract_bundle(bundle_path, extract_dir)
+        check = sqlite3.connect(str(extract_dir / "hpo_data.db"))
+        try:
+            rows = check.execute("SELECT id, name FROM items ORDER BY id").fetchall()
+        finally:
+            check.close()
+        assert rows == [(1, "committed_before_wal"), (2, "wal_only_row")]
+
+    def test_extract_bundle_cleans_and_rolls_back_sqlite_wal_sidecars(self, tmp_path):
+        """extract_bundle removes stale -wal/-shm sidecars and restores them on rollback."""
+        data_dir = tmp_path / "src_data"
+        data_dir.mkdir()
+        db_path = data_dir / "hpo_data.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE t (x INTEGER)")
+        conn.execute("INSERT INTO t VALUES (42)")
+        conn.commit()
+        conn.close()
+
+        def populate_manifest(manifest, _db_path):
+            manifest.hpo_version = "v2026-01-01"
+            manifest.active_terms = 1
+            manifest.total_terms = 1
+
+        with patch(
+            "phentrieve.data_processing.bundle_packager._populate_manifest_from_db",
+            side_effect=populate_manifest,
+        ):
+            bundle_path = create_bundle(
+                output_dir=tmp_path / "out", model_name=None, data_dir=data_dir
+            )
+
+        # Case 1: Successful extract removes stale sidecars
+        target_dir = tmp_path / "target_ok"
+        target_dir.mkdir()
+        (target_dir / "hpo_data.db").write_bytes(b"old-db")
+        (target_dir / "hpo_data.db-wal").write_bytes(b"stale-wal")
+        (target_dir / "hpo_data.db-shm").write_bytes(b"stale-shm")
+
+        extract_bundle(bundle_path, target_dir)
+        assert not (target_dir / "hpo_data.db-wal").exists()
+        assert not (target_dir / "hpo_data.db-shm").exists()
+
+        # Case 2: Failed replace restores original db AND its -wal/-shm sidecars
+        target_rb = tmp_path / "target_rollback"
+        target_rb.mkdir()
+        (target_rb / "hpo_data.db").write_bytes(b"orig-db")
+        (target_rb / "hpo_data.db-wal").write_bytes(b"orig-wal")
+        (target_rb / "hpo_data.db-shm").write_bytes(b"orig-shm")
+
+        real_replace = os.replace
+
+        def fail_on_manifest(src, dst):
+            if Path(dst).name == "manifest.json":
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        with (
+            patch(
+                "phentrieve.data_processing.bundle_packager.os.replace",
+                side_effect=fail_on_manifest,
+            ),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            extract_bundle(bundle_path, target_rb)
+
+        assert (target_rb / "hpo_data.db").read_bytes() == b"orig-db"
+        assert (target_rb / "hpo_data.db-wal").read_bytes() == b"orig-wal"
+        assert (target_rb / "hpo_data.db-shm").read_bytes() == b"orig-shm"
+
+    def test_verify_collection_exists_preserves_live_chromadb_client(self, tmp_path):
+        """Calling _verify_collection_exists must not stop a shared live PersistentClient."""
+        import chromadb
+
+        from phentrieve.config import VectorStoreConfig
+
+        index_dir = tmp_path / "chroma_live"
+        index_dir.mkdir()
+        cfg = VectorStoreConfig(path=str(index_dir), collection_name="live_col")
+        live_client = chromadb.PersistentClient(
+            path=str(index_dir), settings=cfg.to_chromadb_settings()
+        )
+        try:
+            col = live_client.get_or_create_collection("live_col")
+            col.add(ids=["id1"], embeddings=[[1.0, 0.0]], documents=["doc1"])
+
+            assert _verify_collection_exists(index_dir, "live_col") is True
+            # Live client must still be usable after _verify_collection_exists closes its handle
+            assert col.count() == 1
+        finally:
+            live_client.close()

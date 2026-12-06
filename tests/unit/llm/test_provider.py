@@ -2542,6 +2542,310 @@ def test_transient_retry_delay_is_capped_after_jitter(monkeypatch) -> None:
     assert delay == 8.0
 
 
+def test_provider_retry_rng_propagates_to_base_module(monkeypatch) -> None:
+    import phentrieve.llm.providers.base as base_module
+
+    class _FixedRng:
+        @staticmethod
+        def uniform(_start: float, end: float) -> float:
+            return end
+
+    fixed_rng = _FixedRng()
+    monkeypatch.setattr(provider_module, "_retry_rng", fixed_rng)
+
+    assert base_module._retry_rng is fixed_rng
+
+    provider = GeminiStructuredOutputProvider(
+        model_name="gemini-2.5-flash",
+        api_key="test-key",
+        retry_initial_backoff_seconds=1.0,
+        retry_backoff_multiplier=2.0,
+        retry_max_backoff_seconds=8.0,
+        retry_jitter_seconds=0.25,
+    )
+    assert provider._next_transient_retry_delay(attempt=1) == pytest.approx(1.25)
+
+
+def test_gemini_retries_real_genai_429_and_504_errors(monkeypatch, caplog) -> None:
+    import logging
+
+    from google.genai import errors as genai_errors
+
+    client_429 = genai_errors.ClientError(
+        429, {"error": {"code": 429, "message": "Resource exhausted"}}
+    )
+    server_504 = genai_errors.ServerError(
+        504, {"error": {"code": 504, "message": "Gateway timeout"}}
+    )
+    provider = GeminiStructuredOutputProvider(
+        model_name="gemini-2.5-flash",
+        api_key="test-key",
+        transient_retries=2,
+    )
+
+    assert provider._is_retryable_provider_error(client_429) is True
+    assert provider._is_retryable_provider_error(server_504) is True
+
+    attempts = 0
+
+    def _flaky():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise client_429
+        if attempts == 2:
+            raise server_504
+        return "ok"
+
+    with caplog.at_level(logging.WARNING, logger="phentrieve.llm.providers.base"):
+        result, count = provider._run_with_transient_retry(
+            call=_flaky,
+            is_retryable=provider._is_retryable_provider_error,
+            provider_label="Gemini",
+            sleep_fn=lambda _s: None,
+        )
+
+    assert result == "ok"
+    assert count == 3
+    assert any("status=429" in record.getMessage() for record in caplog.records)
+    assert any("status=504" in record.getMessage() for record in caplog.records)
+
+
+def test_openai_does_not_forward_seed_and_retries_timeout_502_529(monkeypatch) -> None:
+    import openai
+
+    timeout_exc = openai.APITimeoutError(
+        request=httpx.Request("POST", "https://api.openai.com/v1/responses")
+    )
+    assert (
+        OpenAIStructuredOutputProvider._is_retryable_provider_error(timeout_exc) is True
+    )
+    assert (
+        AnthropicStructuredOutputProvider._is_retryable_provider_error(timeout_exc)
+        is True
+    )
+    for status in (502, 529):
+        status_exc = type("StatusErr", (Exception,), {"status_code": status})("boom")
+        assert (
+            OpenAIStructuredOutputProvider._is_retryable_provider_error(status_exc)
+            is True
+        )
+        assert (
+            AnthropicStructuredOutputProvider._is_retryable_provider_error(status_exc)
+            is True
+        )
+
+    captured_kwargs: list[dict[str, Any]] = []
+    created_clients: list[object] = []
+    closed_clients: list[object] = []
+
+    class _FakeResponses:
+        def create(self, **kwargs):
+            captured_kwargs.append(kwargs)
+            if len(captured_kwargs) == 1:
+                raise timeout_exc
+            return SimpleNamespace(
+                output_text='{"phenotypes": []}',
+                output=[],
+                status="completed",
+                incomplete_details=None,
+                usage=SimpleNamespace(input_tokens=5, output_tokens=2, total_tokens=7),
+            )
+
+    class _FakeOpenAI:
+        def __init__(self, **_kwargs):
+            self.responses = _FakeResponses()
+            created_clients.append(self)
+
+        def close(self):
+            closed_clients.append(self)
+
+    monkeypatch.setattr(
+        "phentrieve.llm.providers.openai._load_openai_module",
+        lambda: SimpleNamespace(OpenAI=_FakeOpenAI),
+    )
+    monkeypatch.setattr("phentrieve.llm.providers.openai.time.sleep", lambda _s: None)
+
+    provider = OpenAIStructuredOutputProvider(
+        model_name="gpt-5.4-mini",
+        api_key="test-key",
+        seed=42,
+        transient_retries=2,
+    )
+    assert provider.seed == 42
+    assert created_clients == []
+
+    response = provider.complete([{"role": "user", "content": "hi"}])
+    provider.complete([{"role": "user", "content": "hi again"}])
+
+    assert response.content == '{"phenotypes": []}'
+    assert all("seed" not in kwargs for kwargs in captured_kwargs)
+    assert len(created_clients) == 1
+    assert closed_clients == []
+    provider.close()
+    assert len(closed_clients) == 1
+
+
+def test_gemini_and_anthropic_reuse_client_and_retry_count_tokens(monkeypatch) -> None:
+    from google.genai import errors as genai_errors
+
+    gemini_created: list[object] = []
+    gemini_closed: list[object] = []
+    gemini_count_calls = 0
+
+    class _FakeGeminiModels:
+        def count_tokens(self, **_kwargs):
+            nonlocal gemini_count_calls
+            gemini_count_calls += 1
+            if gemini_count_calls == 1:
+                raise genai_errors.ClientError(429, {"error": {"code": 429}})
+            return SimpleNamespace(total_tokens=123)
+
+        def generate_content(self, **_kwargs):
+            return SimpleNamespace(
+                text="ok",
+                finish_reason="STOP",
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=10,
+                    candidates_token_count=2,
+                    total_token_count=12,
+                ),
+            )
+
+    class _FakeGeminiClient:
+        def __init__(self, **_kwargs):
+            self.models = _FakeGeminiModels()
+            gemini_created.append(self)
+
+        def close(self):
+            gemini_closed.append(self)
+
+    google_module = ModuleType("google")
+    genai_module = ModuleType("google.genai")
+    types_module = ModuleType("google.genai.types")
+    types_module.GenerateContentConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    types_module.CountTokensConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    types_module.HttpOptions = lambda **kwargs: SimpleNamespace(**kwargs)
+    genai_module.Client = _FakeGeminiClient
+    genai_module.types = types_module
+    google_module.genai = genai_module
+    monkeypatch.setitem(sys.modules, "google", google_module)
+    monkeypatch.setitem(sys.modules, "google.genai", genai_module)
+    monkeypatch.setitem(sys.modules, "google.genai.types", types_module)
+    monkeypatch.setattr("phentrieve.llm.providers.gemini.time.sleep", lambda _s: None)
+
+    gemini_provider = GeminiStructuredOutputProvider(
+        model_name="gemini-2.5-flash",
+        api_key="test-key",
+        transient_retries=2,
+    )
+    assert gemini_created == []
+    counts = gemini_provider.count_tokens(system_prompt="sys", user_prompt="usr")
+    gemini_provider.complete([{"role": "user", "content": "hi"}])
+    assert counts["prompt_tokens"] == 123
+    assert gemini_count_calls == 2
+    assert len(gemini_created) == 1
+    assert gemini_closed == []
+    gemini_provider.close()
+    assert len(gemini_closed) == 1
+
+    anthropic_created: list[object] = []
+    anthropic_closed: list[object] = []
+    anthropic_count_calls = 0
+
+    class _FakeAnthropicMessages:
+        def count_tokens(self, **_kwargs):
+            nonlocal anthropic_count_calls
+            anthropic_count_calls += 1
+            if anthropic_count_calls == 1:
+                raise type("RateLimit", (Exception,), {"status_code": 529})(
+                    "overloaded"
+                )
+            return SimpleNamespace(input_tokens=77)
+
+        def create(self, **_kwargs):
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="ok")],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+                stop_reason="end_turn",
+            )
+
+    class _FakeAnthropicClient:
+        def __init__(self, **_kwargs):
+            self.messages = _FakeAnthropicMessages()
+            anthropic_created.append(self)
+
+        def close(self):
+            anthropic_closed.append(self)
+
+    monkeypatch.setattr(
+        "phentrieve.llm.providers.anthropic._load_anthropic_module",
+        lambda: SimpleNamespace(Anthropic=_FakeAnthropicClient),
+    )
+    monkeypatch.setattr(
+        "phentrieve.llm.providers.anthropic.time.sleep", lambda _s: None
+    )
+
+    anthropic_provider = AnthropicStructuredOutputProvider(
+        model_name="claude-sonnet-4-6",
+        api_key="test-key",
+        transient_retries=2,
+    )
+    assert anthropic_created == []
+    anth_counts = anthropic_provider.count_tokens(
+        system_prompt="sys", user_prompt="usr"
+    )
+    anthropic_provider.complete([{"role": "user", "content": "hi"}])
+    assert anth_counts["prompt_tokens"] == 77
+    assert anthropic_count_calls == 2
+    assert len(anthropic_created) == 1
+    assert anthropic_closed == []
+    anthropic_provider.close()
+    assert len(anthropic_closed) == 1
+
+
+def test_ollama_reuses_httpx_client_lazily_and_closes(monkeypatch) -> None:
+    created: list[object] = []
+    closed: list[object] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "message": {"content": "ok"},
+                "done_reason": "stop",
+                "prompt_eval_count": 5,
+                "eval_count": 2,
+            }
+
+    class _FakeClient:
+        def __init__(self, *, timeout: int) -> None:
+            self.timeout = timeout
+            created.append(self)
+
+        def post(self, _url: str, json: dict[str, Any]):
+            return _FakeResp()
+
+        def close(self) -> None:
+            closed.append(self)
+
+    provider = OllamaStructuredOutputProvider(
+        model_name="qwen3.5:35b",
+        base_url="http://localhost:11434",
+    )
+    assert created == []
+    monkeypatch.setattr("phentrieve.llm.providers.ollama.httpx.Client", _FakeClient)
+
+    provider.complete([{"role": "user", "content": "one"}])
+    provider.complete([{"role": "user", "content": "two"}])
+    assert len(created) == 1
+    assert closed == []
+    provider.close()
+    assert len(closed) == 1
+
+
 def test_tool_executor_batch_retrieval_uses_the_requested_count() -> None:
     # The tool-call cap must not shrink the pipeline's batch retrieval (#492).
     retriever = FakeRetriever()

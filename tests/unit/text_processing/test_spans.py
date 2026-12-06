@@ -185,3 +185,35 @@ class TestFindSpanInText:
         assert span is not None
         # Verify the returned text is the exact slice from haystack
         assert span.text == haystack[span.start_char : span.end_char]
+
+    def test_prefers_word_bounded_match_over_earlier_mid_word_substring(self) -> None:
+        """Exact search skips mid-word substring when a word-bounded match follows."""
+        haystack = "lymphedema and edema"
+        span = find_span_in_text("edema", haystack)
+        assert span is not None
+        assert span.start_char == 15
+        assert span.end_char == 20
+        assert span.text == "edema"
+
+    def test_whitespace_fallback_prefers_word_bounded_match(self) -> None:
+        """Whitespace-normalized fallback skips mid-word match for later bounded match."""
+        haystack = "preshort  term and short  term"
+        span = find_span_in_text("short term", haystack)
+        assert span is not None
+        assert span.start_char == 19
+        assert span.end_char == 30
+        assert span.text == "short  term"
+
+    def test_word_boundary_preserves_french_elision_and_punctuation(self) -> None:
+        """Apostrophes and punctuation still count as word boundaries."""
+        span_fr = find_span_in_text("ataxie", "L'ataxie, sévère.")
+        assert span_fr is not None
+        assert span_fr.start_char == 2
+        assert span_fr.end_char == 8
+
+    def test_falls_back_to_unbounded_match_when_no_bounded_match_exists(self) -> None:
+        """When only a substring inside a compound exists, still return it."""
+        span = find_span_in_text("edema", "lymphedema")
+        assert span is not None
+        assert span.start_char == 5
+        assert span.end_char == 10

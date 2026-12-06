@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.resources
 import json
+from functools import lru_cache
 from typing import Any, cast
 
 from phentrieve.phenopackets.export_models import NormalizedPhenotypeExportRecord
@@ -13,14 +15,34 @@ _SCHEMA_VERSION = "1.0.0"
 _ARTIFACT_TYPE = "phenotype_annotation_bundle"
 
 
-def load_annotation_sidecar_schema() -> dict[str, Any]:
-    """Load the checked-in JSON Schema for annotation sidecars."""
+@lru_cache(maxsize=1)
+def _load_annotation_sidecar_schema_cached() -> dict[str, Any]:
+    """Load and cache the checked-in JSON Schema for internal validator use."""
     schema_text = (
         importlib.resources.files("phentrieve.phenopackets")
         .joinpath("schemas", _SCHEMA_FILENAME)
         .read_text(encoding="utf-8")
     )
     return cast(dict[str, Any], json.loads(schema_text))
+
+
+def load_annotation_sidecar_schema() -> dict[str, Any]:
+    """Load the checked-in JSON Schema for annotation sidecars."""
+    return copy.deepcopy(_load_annotation_sidecar_schema_cached())
+
+
+@lru_cache(maxsize=1)
+def _get_sidecar_validator() -> Any:
+    """Build and cache the Draft 2020-12 JSON Schema validator."""
+    try:
+        import jsonschema
+    except ImportError as exc:  # pragma: no cover - depends on installation extras
+        raise ImportError(
+            "Annotation sidecar validation requires jsonschema. "
+            "Install phentrieve[phenopackets] to enable this feature."
+        ) from exc
+
+    return jsonschema.Draft202012Validator(_load_annotation_sidecar_schema_cached())
 
 
 def build_annotation_sidecar(
@@ -80,16 +102,11 @@ def build_annotation_sidecar(
 
 def validate_annotation_sidecar(sidecar: dict[str, Any]) -> None:
     """Validate a sidecar against the checked-in JSON Schema."""
-    try:
-        import jsonschema
-    except ImportError as exc:  # pragma: no cover - depends on installation extras
-        raise ImportError(
-            "Annotation sidecar validation requires jsonschema. "
-            "Install phentrieve[phenopackets] to enable this feature."
-        ) from exc
+    validator = _get_sidecar_validator()
+    import jsonschema
 
     try:
-        jsonschema.validate(instance=sidecar, schema=load_annotation_sidecar_schema())
+        validator.validate(sidecar)
     except jsonschema.ValidationError as exc:
         path_parts = ["$"]
         for part in exc.absolute_path:

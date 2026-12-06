@@ -286,6 +286,162 @@ class TestConnectionReuse:
         # Clean up
         get_shared_database.cache_clear()
 
+    def test_shared_database_refreshes_and_closes_old_on_os_replace(self, tmp_path):
+        """Atomic os.replace of the SQLite file invalidates cache and closes old handle."""
+        import os
+
+        get_shared_database.cache_clear()
+        db_path = tmp_path / "hpo_data.db"
+        alt_path = tmp_path / "hpo_data_new.db"
+
+        db_v1 = HPODatabase(db_path)
+        db_v1.initialize_schema()
+        db_v1.bulk_insert_terms(
+            [
+                {
+                    "id": "HP:0001250",
+                    "label": "Seizure",
+                    "definition": "v1 definition",
+                    "synonyms": "[]",
+                    "comments": "[]",
+                }
+            ]
+        )
+        db_v1.close()
+
+        db_v2 = HPODatabase(alt_path)
+        db_v2.initialize_schema()
+        db_v2.bulk_insert_terms(
+            [
+                {
+                    "id": "HP:0001250",
+                    "label": "Seizure",
+                    "definition": "v2 updated definition",
+                    "synonyms": "[]",
+                    "comments": "[]",
+                }
+            ]
+        )
+        db_v2.close()
+
+        cached1 = get_shared_database(str(db_path))
+        assert (
+            cached1.get_terms_by_ids(["HP:0001250"])["HP:0001250"]["definition"]
+            == "v1 definition"
+        )
+
+        os.replace(alt_path, db_path)
+
+        cached2 = get_shared_database(str(db_path))
+        assert cached2 is not cached1
+        assert cached1._connections == set()
+        assert (
+            cached2.get_terms_by_ids(["HP:0001250"])["HP:0001250"]["definition"]
+            == "v2 updated definition"
+        )
+        get_shared_database.cache_clear()
+
+    def test_concurrent_reader_survives_cache_eviction_and_closes_after_exit(
+        self, tmp_path, monkeypatch
+    ):
+        """Evicting a cached DB mid-query defers close until active readers finish."""
+        import os
+        import threading
+
+        from phentrieve.data_processing import hpo_database as hpo_db_module
+
+        get_shared_database.cache_clear()
+        db_path = tmp_path / "hpo_data.db"
+        alt_path = tmp_path / "hpo_data_new.db"
+
+        for path, suffix in ((db_path, "v1"), (alt_path, "v2")):
+            db = HPODatabase(path)
+            db.initialize_schema()
+            db.bulk_insert_terms(
+                [
+                    {
+                        "id": "HP:0001250",
+                        "label": "Seizure",
+                        "definition": f"seizure {suffix}",
+                        "synonyms": "[]",
+                        "comments": "[]",
+                    },
+                    {
+                        "id": "HP:0002119",
+                        "label": "Ventriculomegaly",
+                        "definition": f"ventriculomegaly {suffix}",
+                        "synonyms": "[]",
+                        "comments": "[]",
+                    },
+                ]
+            )
+            db.close()
+
+        # Force two SQL batches inside a single get_terms_by_ids() call so batch 2
+        # executes on the same connection *after* the concurrent cache eviction.
+        monkeypatch.setattr(hpo_db_module, "TERM_LOOKUP_BATCH_SIZE", 1)
+
+        cached1 = get_shared_database(str(db_path))
+        in_query = threading.Event()
+        eviction_done = threading.Event()
+        orig_deserialize = cached1._deserialize_term_row
+        paused_once = False
+
+        def paused_deserialize(row):
+            nonlocal paused_once
+            if not paused_once:
+                paused_once = True
+                in_query.set()
+                assert eviction_done.wait(timeout=5)
+            return orig_deserialize(row)
+
+        monkeypatch.setattr(cached1, "_deserialize_term_row", paused_deserialize)
+
+        reader_result: list[dict] = []
+        reader_errors: list[BaseException] = []
+
+        def reader():
+            try:
+                reader_result.extend(
+                    enrich_results_with_details(
+                        [
+                            {"hpo_id": "HP:0001250", "label": "Seizure"},
+                            {"hpo_id": "HP:0002119", "label": "Ventriculomegaly"},
+                        ],
+                        data_dir_override=str(tmp_path),
+                    )
+                )
+            except BaseException as exc:  # pragma: no cover - assertion target
+                reader_errors.append(exc)
+
+        thread = threading.Thread(target=reader)
+        thread.start()
+        assert in_query.wait(timeout=5)
+
+        # Evict cached1 while the reader thread is mid-query between batches
+        os.replace(alt_path, db_path)
+        cached2 = get_shared_database(str(db_path))
+        assert cached2 is not cached1
+        assert cached1._closing is True
+        assert not cached1.is_closed
+
+        eviction_done.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert reader_errors == []
+        assert [r["definition"] for r in reader_result] == [
+            "seizure v1",
+            "ventriculomegaly v1",
+        ]
+        # Once the last active reader exits, cached1 closes deterministically
+        assert cached1.is_closed
+        assert cached1._connections == set()
+        assert (
+            cached2.get_terms_by_ids(["HP:0001250"])["HP:0001250"]["definition"]
+            == "seizure v2"
+        )
+        get_shared_database.cache_clear()
+
 
 class TestEdgeCases:
     """Test edge cases and boundary conditions."""

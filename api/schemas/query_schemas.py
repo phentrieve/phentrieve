@@ -156,19 +156,10 @@ class HPOResultItem(BaseModel):
     )
 
 
-class QueryResponseSegment(BaseModel):  # If processing in segments (e.g. sentences)
-    segment_text: str
-    hpo_results: list[HPOResultItem]
-
-
 class QueryResponse(BaseModel):
     query_text_received: str  # The original full text query from the user
     language_detected: str | None = None
     model_used_for_retrieval: str
     # Assertion status from query text
     query_assertion_status: str | None = None
-    # If processing as a single block (initial approach):
     results: list[HPOResultItem]
-    # If supporting sentence_mode and returning per-sentence results:
-    # processed_segments: List[QueryResponseSegment]
-    # For now, implement the simpler `results: List[HPOResultItem]` for the whole query

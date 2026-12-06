@@ -52,6 +52,14 @@ class TestRootEndpoint:
         assert "HPO Term Similarity" in endpoints
         assert "Health Check" in endpoints
 
+    def test_root_documentation_links_point_to_v1_prefix(self, client):
+        response = client.get("/")
+        doc_paths = [
+            ep["path"]
+            for ep in response.json()["endpoints"]["Documentation"]["endpoints"]
+        ]
+        assert doc_paths == ["/api/v1/docs", "/api/v1/redoc"]
+
 
 class TestRouterMounting:
     def test_health_endpoint_exists(self, client):
@@ -93,6 +101,7 @@ class TestProductionAuthStartupChecks:
         monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_ENABLED", True)
         monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_JWT_SECRET", "s" * 32)
         monkeypatch.setattr(api_config, "PHENTRIEVE_EMAIL_BACKEND", "smtp")
+        monkeypatch.setattr(api_config, "PHENTRIEVE_SMTP_HOST", "smtp.example.com")
         monkeypatch.setattr(
             api_config, "PHENTRIEVE_AUTH_DB_PATH", str(tmp_path / "users.db")
         )
@@ -127,3 +136,41 @@ class TestProductionAuthStartupChecks:
         monkeypatch.setattr(prod_auth, "PHENTRIEVE_AUTH_JWT_SECRET", "")
         monkeypatch.setattr(prod_auth, "PHENTRIEVE_EMAIL_BACKEND", "console")
         create_app()
+
+    @pytest.mark.parametrize("smtp_host", ["", "   "])
+    def test_refuses_empty_smtp_host(self, prod_auth, monkeypatch, smtp_host):
+        from api.main import create_app
+
+        monkeypatch.setattr(prod_auth, "PHENTRIEVE_SMTP_HOST", smtp_host)
+        with pytest.raises(RuntimeError, match="PHENTRIEVE_SMTP_HOST"):
+            create_app()
+
+
+def test_resolve_allowed_origins_production_drops_localhost_and_preserves_cache(
+    monkeypatch,
+):
+    import api.config as api_config
+
+    cached_yaml_list = ["http://localhost:5734", "http://127.0.0.1:8734"]
+    monkeypatch.setattr(
+        api_config,
+        "get_api_config_value",
+        lambda key, default, nested_key=None: cached_yaml_list,
+    )
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    monkeypatch.delenv("CORS_EXTRA_ORIGINS", raising=False)
+    monkeypatch.setenv("PHENTRIEVE_ENV", "production")
+
+    assert api_config._resolve_allowed_origins() == []
+
+    monkeypatch.setenv("CORS_EXTRA_ORIGINS", "https://phentrieve.org")
+    assert api_config._resolve_allowed_origins() == ["https://phentrieve.org"]
+
+    # Cached YAML list must never be mutated in place across calls.
+    monkeypatch.setenv("PHENTRIEVE_ENV", "development")
+    assert api_config._resolve_allowed_origins() == [
+        "http://localhost:5734",
+        "http://127.0.0.1:8734",
+        "https://phentrieve.org",
+    ]
+    assert cached_yaml_list == ["http://localhost:5734", "http://127.0.0.1:8734"]

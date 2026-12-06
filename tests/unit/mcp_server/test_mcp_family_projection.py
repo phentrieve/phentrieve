@@ -153,6 +153,13 @@ def test_capabilities_version_hash_stability_preserved():
 
 
 def _call_extract(monkeypatch, service_payload: dict, args: dict) -> dict:
+    async def fake_retriever(**_kwargs):
+        return object()
+
+    monkeypatch.setattr(
+        "api.dependencies.get_dense_retriever_dependency",
+        fake_retriever,
+    )
     monkeypatch.setattr(
         "api.mcp.tools.retrieval.extract_hpo_terms_service",
         lambda **_kwargs: service_payload,

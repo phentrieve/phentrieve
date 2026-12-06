@@ -906,7 +906,7 @@ class ExtractionBenchmark:
         chunks: list[dict[str, Any]] = []
 
         for result in results:
-            captured = canonical_details[result.doc_id]
+            captured = canonical_details[str(result.doc_id)]
             document = captured["document"]
             details = captured["details"]
             predicted = dict(result.predicted)

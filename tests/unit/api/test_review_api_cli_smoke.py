@@ -397,20 +397,23 @@ def test_f33_config_and_version_cleanups(
 
 
 # --------------------------------------------------------------------------- #
-# F-22: MCP cached default retriever & pinned model load
+# F-22: MCP default retriever shares api.dependencies caches & pinned model load
 # --------------------------------------------------------------------------- #
-def test_mcp_cached_default_retriever_populates_dependency_caches(
+@pytest.mark.asyncio
+async def test_mcp_cached_default_retriever_populates_dependency_caches(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     from api import dependencies
-    from api.mcp import service_adapters
+    from api.mcp.service_adapters import DEFAULT_MODEL, DEFAULT_MULTI_VECTOR
 
     dependencies.LOADED_RETRIEVERS.clear()
     dependencies.LOADED_SBERT_MODELS.clear()
     dependencies.MODEL_LOADING_STATUS.clear()
+    dependencies._CONNECTED_COLLECTIONS.clear()
 
     fake_model = object()
-    fake_retriever = SimpleNamespace(model=fake_model)
+    fake_collection = SimpleNamespace(metadata={"index_type": "multi_vector"})
     load_kwargs: dict[str, object] = {}
 
     def fake_load(model_name, **kwargs):
@@ -418,23 +421,30 @@ def test_mcp_cached_default_retriever_populates_dependency_caches(
         load_kwargs.update(kwargs)
         return fake_model
 
-    monkeypatch.setattr("phentrieve.embeddings.load_embedding_model", fake_load)
+    monkeypatch.setattr(dependencies, "load_embedding_model", fake_load)
     monkeypatch.setattr(
-        "phentrieve.retrieval.dense_retriever.DenseRetriever.from_model_name",
-        lambda **_kw: fake_retriever,
+        "phentrieve.retrieval.dense_retriever.DenseRetriever.connect_collection",
+        lambda **_kw: (fake_collection, tmp_path / "fake-index"),
     )
 
-    r1 = service_adapters._cached_default_retriever()
-    r2 = service_adapters._cached_default_retriever()
-    assert r1 is fake_retriever
-    assert r2 is fake_retriever
+    r1 = await dependencies.get_dense_retriever_dependency(
+        sbert_model_name_for_retriever=DEFAULT_MODEL, multi_vector=DEFAULT_MULTI_VECTOR
+    )
+    r2 = await dependencies.get_dense_retriever_dependency(
+        sbert_model_name_for_retriever=DEFAULT_MODEL, multi_vector=DEFAULT_MULTI_VECTOR
+    )
+    assert r1 is r2
+    assert r1.model is fake_model
+    assert r1.collection is fake_collection
     assert "revision" in load_kwargs
     assert dependencies.LOADED_SBERT_MODELS[DEFAULT_MODEL] is fake_model
     assert dependencies.MODEL_LOADING_STATUS[DEFAULT_MODEL] == "loaded"
+    assert dependencies.default_retriever_loaded() is True
 
     dependencies.LOADED_RETRIEVERS.clear()
     dependencies.LOADED_SBERT_MODELS.clear()
     dependencies.MODEL_LOADING_STATUS.clear()
+    dependencies._CONNECTED_COLLECTIONS.clear()
 
 
 # --------------------------------------------------------------------------- #

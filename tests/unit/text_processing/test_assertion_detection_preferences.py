@@ -85,6 +85,53 @@ def test_any_negative_preference_keeps_uncertain_result_when_detectors_disagree(
     assert details["dependency_status"] == "affirmed"
 
 
+def test_any_negative_preference_prioritizes_negated_over_uncertain_over_normal() -> (
+    None
+):
+    neg_vs_unc = make_detector(
+        preference="any_negative",
+        keyword_status=AssertionStatus.NEGATED,
+        dependency_status=AssertionStatus.UNCERTAIN,
+    )
+    assert neg_vs_unc.detect("fever")[0] is AssertionStatus.NEGATED
+
+    norm_vs_aff = make_detector(
+        preference="any_negative",
+        keyword_status=AssertionStatus.NORMAL,
+        dependency_status=AssertionStatus.AFFIRMED,
+    )
+    assert norm_vs_aff.detect("normal exam")[0] is AssertionStatus.NORMAL
+
+    unc_vs_norm = make_detector(
+        preference="any_negative",
+        keyword_status=AssertionStatus.NORMAL,
+        dependency_status=AssertionStatus.UNCERTAIN,
+    )
+    assert unc_vs_norm.detect("possible normal")[0] is AssertionStatus.UNCERTAIN
+
+
+def test_dependency_detector_requires_non_empty_directional_scope_for_multi_word_cues() -> (
+    None
+):
+    from phentrieve.text_processing.assertion_detection import (
+        DependencyAssertionDetector,
+        get_spacy_model,
+    )
+
+    if get_spacy_model("en") is None:
+        pytest.skip("en_core_web_sm not installed")
+
+    detector = DependencyAssertionDetector(language="en")
+    # Forward cue with only punctuation or terminated immediately -> no negated scope
+    assert detector.detect("Negative for.")[0] is not AssertionStatus.NEGATED
+    assert detector.detect("Negative for, but fever.")[0] is not AssertionStatus.NEGATED
+    # Backward cue with nothing before it -> no negated scope
+    assert detector.detect("Ruled out.")[0] is not AssertionStatus.NEGATED
+    # Real directional scope still negates
+    assert detector.detect("Negative for seizures.")[0] is AssertionStatus.NEGATED
+    assert detector.detect("Seizures were ruled out.")[0] is AssertionStatus.NEGATED
+
+
 @pytest.mark.parametrize(
     ("language", "text"),
     [

@@ -1,6 +1,8 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -9,9 +11,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.errors import ServerErrorMiddleware
 
 import api.config as api_config
 from api.dependencies import (
+    MODEL_LOADING_STATUS,
+    MODEL_LOADING_TASKS,
     cleanup_model_caches,
     get_dense_retriever_dependency,
     get_sbert_model_dependency,
@@ -95,6 +100,7 @@ async def _warm_default_index(retriever: DenseRetriever) -> None:
 async def lifespan(app: FastAPI):
     logger.info("Phentrieve API starting up. Attempting to pre-load default models...")
     default_policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
+    default_warmup_followup_task: asyncio.Task[None] | None = None
     try:
         # Pre-load default SBERT model for retrieval
         await get_sbert_model_dependency(
@@ -115,11 +121,42 @@ async def lifespan(app: FastAPI):
         await _warm_default_index(default_retriever)
 
     except HTTPException as http_exc:
-        if http_exc.status_code == 503 and "is being prepared" in str(http_exc.detail):
+        detail_str = str(http_exc.detail)
+        if http_exc.status_code == 503 and (
+            "is being prepared" in detail_str
+            or "taking longer than expected" in detail_str
+        ):
             logger.warning(
                 f"API Startup: A default model is still loading in the background: {http_exc.detail}"
             )
-        elif http_exc.status_code == 503 and "failed to load" in str(http_exc.detail):
+            loading_task = MODEL_LOADING_TASKS.get(default_policy.model_name)
+            if loading_task is not None and not loading_task.done():
+
+                async def _complete_default_startup(task: asyncio.Task[Any]) -> None:
+                    try:
+                        await asyncio.shield(task)
+                        if (
+                            MODEL_LOADING_STATUS.get(default_policy.model_name)
+                            == "failed"
+                        ):
+                            return
+                        retriever = await get_dense_retriever_dependency(
+                            sbert_model_name_for_retriever=DEFAULT_MODEL,
+                            multi_vector=DEFAULT_MULTI_VECTOR,
+                        )
+                        await _warm_default_index(retriever)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "API Startup: Deferred default retriever/index warm-up failed: %s",
+                            exc,
+                        )
+
+                default_warmup_followup_task = asyncio.create_task(
+                    _complete_default_startup(loading_task)
+                )
+        elif http_exc.status_code == 503 and "failed to load" in detail_str:
             logger.error(
                 f"API Startup CRITICAL FAILURE: A default model ('{DEFAULT_MODEL}') failed to load: {http_exc.detail}. The API will start, but this model will be unavailable."
             )
@@ -157,6 +194,14 @@ async def lifespan(app: FastAPI):
             async with mcp_http_app.router.lifespan_context(app):
                 yield
     finally:
+        if (
+            default_warmup_followup_task is not None
+            and not default_warmup_followup_task.done()
+        ):
+            default_warmup_followup_task.cancel()
+        if default_warmup_followup_task is not None:
+            with suppress(asyncio.CancelledError):
+                await default_warmup_followup_task
         # Shutdown — cancel outstanding loads, then clear caches
         await cleanup_model_caches()
         logger.info("Shutting down Phentrieve API...")
@@ -176,6 +221,32 @@ def create_app() -> FastAPI:
         openapi_url=f"{API_V1_PREFIX}/openapi.json",
     )
 
+    async def unhandled_exception_handler(
+        _request: Request, exc: Exception
+    ) -> JSONResponse:
+        """Catch-all 500 handler so unhandled exceptions still conform to
+        the ErrorResponse contract.
+
+        Logs the full traceback server-side and returns a generic
+        ``internal_server_error`` payload without leaking exception
+        internals to clients.
+        """
+        logger.exception("Unhandled exception in request path: %s", type(exc).__name__)
+        body = ErrorResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            error="internal_server_error",
+            detail="An unexpected error occurred.",
+        )
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content=body.model_dump(exclude_none=True),
+        )
+
+    # Register ServerErrorMiddleware inside CORSMiddleware (add_middleware
+    # wraps LIFO) so 500 responses still receive CORS headers.
+    application.add_middleware(
+        ServerErrorMiddleware, handler=unhandled_exception_handler
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=api_config.ALLOWED_ORIGINS,
@@ -235,28 +306,6 @@ def create_app() -> FastAPI:
             content=body.model_dump(exclude_none=True),
         )
 
-    @application.exception_handler(Exception)
-    async def unhandled_exception_handler(
-        _request: Request, exc: Exception
-    ) -> JSONResponse:
-        """Catch-all 500 handler so unhandled exceptions still conform to
-        the ErrorResponse contract.
-
-        Logs the full traceback server-side and returns a generic
-        ``internal_server_error`` payload without leaking exception
-        internals to clients.
-        """
-        logger.exception("Unhandled exception in request path: %s", type(exc).__name__)
-        body = ErrorResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            error="internal_server_error",
-            detail="An unexpected error occurred.",
-        )
-        return JSONResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content=body.model_dump(exclude_none=True),
-        )
-
     application.include_router(
         query_router.router, prefix=f"{API_V1_PREFIX}/query", tags=["HPO Term Query"]
     )
@@ -307,6 +356,12 @@ def create_app() -> FastAPI:
                     f"got {api_config.PHENTRIEVE_EMAIL_BACKEND!r}. "
                     "Or set PHENTRIEVE_AUTH_ENABLED=false."
                 )
+            if not api_config.PHENTRIEVE_SMTP_HOST.strip():
+                raise RuntimeError(
+                    "PHENTRIEVE_AUTH_ENABLED=true in production requires "
+                    "a non-empty PHENTRIEVE_SMTP_HOST. "
+                    "Or set PHENTRIEVE_AUTH_ENABLED=false."
+                )
         if not api_config.PHENTRIEVE_AUTH_JWT_SECRET:
             message = (
                 "PHENTRIEVE_AUTH_ENABLED is set but PHENTRIEVE_AUTH_JWT_SECRET is "
@@ -330,7 +385,7 @@ def create_app() -> FastAPI:
         """API Information endpoint.
 
         Returns information about the Phentrieve API, its purpose, and available endpoints.
-        For full API documentation, visit the /docs endpoint.
+        For full API documentation, visit the /api/v1/docs endpoint.
         """
         return {
             "api": "Phentrieve API",
@@ -381,12 +436,12 @@ def create_app() -> FastAPI:
                     "description": "API documentation",
                     "endpoints": [
                         {
-                            "path": "/docs",
+                            "path": f"{API_V1_PREFIX}/docs",
                             "methods": ["GET"],
                             "description": "Swagger UI documentation",
                         },
                         {
-                            "path": "/redoc",
+                            "path": f"{API_V1_PREFIX}/redoc",
                             "methods": ["GET"],
                             "description": "ReDoc documentation",
                         },

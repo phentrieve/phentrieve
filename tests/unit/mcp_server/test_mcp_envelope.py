@@ -155,3 +155,95 @@ def test_run_mcp_tool_internal_error_sanitized_and_recorded():
     assert "/etc/passwd" not in out["message"]
     recent = get_recent_errors()
     assert recent and recent[-1]["tool"] == "search_hpo_terms"
+
+
+def test_http_exception_mapping_and_safe_detail():
+    """M4: Starlette/FastAPI HTTPException maps status codes accurately."""
+    from fastapi import HTTPException
+
+    for status, expected_code, expected_retryable in [
+        (502, "upstream_unavailable", True),
+        (503, "upstream_unavailable", True),
+        (504, "upstream_unavailable", True),
+        (429, "rate_limited", True),
+        (404, "not_found", False),
+        (400, "invalid_input", False),
+        (422, "invalid_input", False),
+        (500, "internal", False),
+    ]:
+        exc = HTTPException(status_code=status, detail=f"detail-{status}")
+        assert error_code_for_exception(exc) == expected_code
+
+        async def call(e=exc):
+            raise e
+
+        res = _run(run_mcp_tool("search_hpo_terms", call))
+        env = res.structured_content
+        assert env["error_code"] == expected_code
+        assert env["retryable"] is expected_retryable
+        if expected_code == "internal":
+            assert f"detail-{status}" not in env["message"]
+        else:
+            assert env["message"] == f"detail-{status}"
+
+
+def test_quota_exceeded_envelope_surfaces_quota_details():
+    """M8: QuotaExceededError surfaces quota_limit, quota_remaining, quota_reset_at."""
+
+    async def call():
+        raise QuotaExceededError(
+            quota_used=5, quota_limit=5, quota_remaining=0, usage_date_utc="2026-06-13"
+        )
+
+    res = _run(run_mcp_tool("extract_hpo_terms_llm", call))
+    env = res.structured_content
+    assert env["error_code"] == "rate_limited"
+    assert env["retryable"] is True
+    assert env["details"]["quota_limit"] == 5
+    assert env["details"]["quota_remaining"] == 0
+    assert env["details"]["quota_reset_at"] == "2026-06-14T00:00:00+00:00"
+
+
+def test_provenance_uses_immutable_swap_and_skips_thread_hop_when_cached(
+    tmp_path, monkeypatch
+):
+    """M10: provenance swaps a fresh dict and run_mcp_tool avoids to_thread when cached."""
+    import anyio.to_thread
+
+    from api.mcp import envelope
+    from phentrieve.data_processing.hpo_database import HPODatabase
+
+    with HPODatabase(tmp_path / "hpo_data.db") as db:
+        db.initialize_schema()
+        db.set_metadata("hpo_version", "v2026-02-16")
+        db.set_metadata("hpo_download_date", "2026-05-22T20:24:44.746817+00:00")
+
+    monkeypatch.setattr("phentrieve.utils.get_default_data_dir", lambda: tmp_path)
+    original: dict[str, str] = {}
+    monkeypatch.setattr(envelope, "_PROVENANCE", original)
+
+    loaded = envelope.provenance()
+    assert loaded is not original
+    assert original == {}  # never mutated in place
+    assert envelope._PROVENANCE is loaded
+
+    # Once cached, run_mcp_tool skips anyio.to_thread.run_sync entirely.
+    def fail_run_sync(*_args, **_kwargs):
+        raise AssertionError(
+            "should not hop to worker thread when provenance is cached"
+        )
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", fail_run_sync)
+
+    async def call():
+        return {"results": []}
+
+    out = _run(run_mcp_tool("search_hpo_terms", call))
+    assert out["_meta"]["data_version"] == "v2026-02-16"
+
+
+def test_dead_mcp_error_context_deleted():
+    """M12: McpErrorContext dead code removed."""
+    from api.mcp import envelope
+
+    assert not hasattr(envelope, "McpErrorContext")

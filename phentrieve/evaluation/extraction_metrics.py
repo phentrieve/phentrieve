@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -185,12 +186,13 @@ def serialize_ontology_metrics(
 def calculate_document_ontology_metrics(
     result: ExtractionResult,
     config: OntologyCreditConfig | None = None,
+    credit_cache: dict[tuple[str, str], Any] | None = None,
 ) -> DocumentOntologyMetrics:
     from phentrieve.evaluation.ontology_matching import (
         calculate_document_ontology_metrics as calculate,
     )
 
-    return calculate(result, config)
+    return calculate(result, config, credit_cache=credit_cache)
 
 
 class CorpusExtractionMetrics:
@@ -244,8 +246,22 @@ class CorpusExtractionMetrics:
                 document_metrics=[],
             )
 
+        shared_credit_cache: dict[tuple[str, str], Any] = {}
+        try:
+            sig = inspect.signature(calculate_document_ontology_metrics)
+            supports_credit_cache = "credit_cache" in sig.parameters or any(
+                param.kind == inspect.Parameter.VAR_KEYWORD
+                for param in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            supports_credit_cache = False
         document_metrics = [
-            calculate_document_ontology_metrics(result, config) for result in results
+            calculate_document_ontology_metrics(
+                result, config, credit_cache=shared_credit_cache
+            )
+            if supports_credit_cache
+            else calculate_document_ontology_metrics(result, config)
+            for result in results
         ]
         strict = _ontology_block_from_corpus_metrics(
             self.calculate_all_metrics(results)

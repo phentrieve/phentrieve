@@ -8,7 +8,11 @@ import pytest
 from typer.testing import CliRunner
 
 from phentrieve.cli import app
-from phentrieve.utils import detect_language, resolve_language
+from phentrieve.utils import (
+    detect_language,
+    normalize_language_code,
+    resolve_language,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -34,7 +38,9 @@ class TestResolveLanguage:
             ("de", "de"),
             ("DE", "de"),
             (" fr ", "fr"),
-            ("en-US", "en-us"),
+            ("en-US", "en"),
+            ("de_DE", "de"),
+            (" FR-ca ", "fr"),
         ],
     )
     def test_explicit_language_is_normalized_without_detection(
@@ -47,6 +53,25 @@ class TestResolveLanguage:
         assert resolve_language(None, "short", default_lang="en") == "en"
 
 
+class TestNormalizeLanguageCode:
+    @pytest.mark.parametrize(
+        ("raw", "default", "expected"),
+        [
+            ("en-US", "en", "en"),
+            ("de_DE", "en", "de"),
+            (" FR ", "en", "fr"),
+            ("es-419", "en", "es"),
+            (None, "en", "en"),
+            ("", "de", "de"),
+            ("   ", "", ""),
+        ],
+    )
+    def test_normalize_language_code(
+        self, raw: str | None, default: str, expected: str
+    ) -> None:
+        assert normalize_language_code(raw, default=default) == expected
+
+
 class TestDetectLanguageDeterminism:
     def test_detect_language_is_deterministic(self) -> None:
         text = "Patient mit Fieber, Husten und Dyspnoe seit drei Tagen."
@@ -57,6 +82,17 @@ class TestDetectLanguageDeterminism:
     def test_short_text_returns_default_language(self) -> None:
         assert detect_language("Kein Fieber", default_lang="en") == "en"
         assert detect_language("", default_lang="fr") == "fr"
+
+    def test_unsupported_detected_language_falls_back_to_default(self) -> None:
+        # Latinate medical lists like "Ataxia, nystagmus, dysarthria" are mis-classified
+        # as Lithuanian ('lt') by langdetect; clamp unsupported codes to default_lang.
+        assert (
+            detect_language("Ataxia, nystagmus, dysarthria", default_lang="en") == "en"
+        )
+        assert (
+            resolve_language("auto", "Ataxia, nystagmus, dysarthria", default_lang="en")
+            == "en"
+        )
 
 
 class TestCliAutoLanguageResolution:

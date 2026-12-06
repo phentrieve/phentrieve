@@ -195,7 +195,7 @@ const origin = typeof window !== 'undefined' ? window.location.origin : 'https:/
 const mcpEndpoint = ref((import.meta.env.VITE_MCP_URL || `${origin}/mcp`).replace(/\/+$/, ''));
 
 // Live OpenAPI (Swagger UI) docs URL, derived from the configured API base.
-const apiDocsUrl = `${API_URL.replace(/\/+$/, '')}/docs`;
+const apiDocsUrl = `${API_URL}/docs`;
 
 // Read-only tools exposed by the server (kept in sync with docs/mcp-server.md).
 const tools = [

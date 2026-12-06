@@ -164,8 +164,8 @@ def load_term_details(
             f"Loading {'synonyms and definitions' if include_details else 'synonyms'} "
             f"for {len(all_hpo_ids)} unique HPO terms"
         )
-        db = get_shared_database(str(db_path))
-        terms_map = db.get_terms_by_ids(list(all_hpo_ids))
+        with get_shared_database.acquire(str(db_path)) as db:
+            terms_map = db.get_terms_by_ids(list(all_hpo_ids))
 
         for hpo_id, term_data in terms_map.items():
             hpo_synonyms_cache[hpo_id] = term_data.get("synonyms", [])

@@ -15,6 +15,7 @@
 import { ref } from 'vue';
 import axios from 'axios';
 import { logService } from './logService';
+import { API_URL } from './tokenRefresh';
 
 class ApiHealthService {
   constructor() {
@@ -67,17 +68,29 @@ class ApiHealthService {
     const startTime = performance.now();
 
     try {
-      const response = await axios.get('/api/v1/health', {
+      const response = await axios.get(`${API_URL}/health`, {
         timeout: this.requestTimeout,
       });
 
       const endTime = performance.now();
       const responseTimeMs = Math.round(endTime - startTime);
+      const isHealthy =
+        response.status === 200 &&
+        response.data !== null &&
+        typeof response.data === 'object' &&
+        !Array.isArray(response.data);
 
       // Update reactive state
-      this.connected.value = response.status === 200;
+      this.connected.value = isHealthy;
       this.lastCheck.value = new Date();
-      this.responseTime.value = responseTimeMs;
+      this.responseTime.value = isHealthy ? responseTimeMs : null;
+
+      if (!isHealthy) {
+        logService.warn('API health check returned unexpected payload', {
+          status: response.status,
+        });
+        return false;
+      }
 
       logService.debug('API health check successful', { responseTimeMs });
 

@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,8 +28,9 @@ import anyio
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 from pydantic import ValidationError as PydanticValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.llm_quota import QuotaExceededError
+from api.llm_quota import QuotaExceededError, quota_reset_at_iso
 
 logger = logging.getLogger("phentrieve.mcp")
 
@@ -72,14 +73,6 @@ _SAFE_DIAGNOSTIC_MESSAGES: dict[str, str] = {
 }
 
 
-@dataclass
-class McpErrorContext:
-    """Per-call context so envelopes can name the failing tool and recovery."""
-
-    tool_name: str
-    arguments: dict[str, Any] = field(default_factory=dict)
-
-
 class McpToolError(Exception):
     """Raised inside a tool body to emit a specific error code/message."""
 
@@ -106,6 +99,16 @@ def error_code_for_exception(exc: BaseException) -> str:
     """Map an exception to a stable error_code (used by run_mcp_tool)."""
     if isinstance(exc, McpToolError):
         return exc.error_code
+    if isinstance(exc, StarletteHTTPException):
+        if exc.status_code in (502, 503, 504):
+            return "upstream_unavailable"
+        if exc.status_code == 429:
+            return "rate_limited"
+        if exc.status_code == 404:
+            return "not_found"
+        if exc.status_code in (400, 422):
+            return "invalid_input"
+        return "internal"
     if isinstance(exc, QuotaExceededError):
         return "rate_limited"
     if isinstance(exc, TimeoutError):
@@ -124,6 +127,28 @@ def _classify(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
     code = error_code_for_exception(exc)
     if isinstance(exc, McpToolError):
         return code, exc.message, dict(exc.details)
+    if isinstance(exc, StarletteHTTPException):
+        if code == "internal":
+            return code, _SAFE_INTERNAL_MESSAGE, {}
+        detail = exc.detail
+        msg = (
+            detail
+            if isinstance(detail, str) and detail.strip()
+            else _SAFE_DIAGNOSTIC_MESSAGES.get(code, _SAFE_INTERNAL_MESSAGE)
+        )
+        return code, msg[:280], {}
+    if isinstance(exc, QuotaExceededError):
+        return (
+            code,
+            _safe_message(exc),
+            {
+                "details": {
+                    "quota_limit": exc.quota_limit,
+                    "quota_remaining": exc.quota_remaining,
+                    "quota_reset_at": quota_reset_at_iso(exc.usage_date_utc),
+                }
+            },
+        )
     if isinstance(exc, TimeoutError):
         return code, _SAFE_TIMEOUT_MESSAGE, {}
     if isinstance(exc, PydanticValidationError):
@@ -146,6 +171,7 @@ def get_recent_errors() -> list[dict[str, Any]]:
     return list(_RECENT_ERRORS)
 
 
+_PROVENANCE_LOCK = threading.Lock()
 _PROVENANCE: dict[str, str] = {}
 
 
@@ -155,31 +181,41 @@ def provenance() -> dict[str, str]:
     Read once from the HPO database metadata (the release and its download time) and
     cached; empty while no HPO database is present (only discovery tools work then).
     """
-    if _PROVENANCE:
-        return _PROVENANCE
-    try:
-        from phentrieve.config import DEFAULT_HPO_DB_FILENAME
-        from phentrieve.data_processing.hpo_database import HPODatabase
-        from phentrieve.utils import get_default_data_dir
+    global _PROVENANCE
+    cached = _PROVENANCE
+    if cached:
+        return cached
+    with _PROVENANCE_LOCK:
+        cached = _PROVENANCE
+        if cached:
+            return cached
+        try:
+            from phentrieve.config import DEFAULT_HPO_DB_FILENAME
+            from phentrieve.data_processing.hpo_database import HPODatabase
+            from phentrieve.utils import get_default_data_dir
 
-        db_file = get_default_data_dir() / DEFAULT_HPO_DB_FILENAME
-        if not db_file.exists():
+            db_file = get_default_data_dir() / DEFAULT_HPO_DB_FILENAME
+            if not db_file.exists():
+                return {}
+            with HPODatabase(db_file) as db:
+                version = db.get_metadata("hpo_version")
+                fetched = db.get_metadata("hpo_download_date")
+            if not version or not fetched:
+                return {}
+            retrieved = datetime.fromisoformat(fetched).astimezone(UTC)
+        except Exception:  # noqa: BLE001 - provenance must never fail a tool call
+            logger.debug("Could not read HPO provenance", exc_info=True)
             return {}
-        with HPODatabase(db_file) as db:
-            version = db.get_metadata("hpo_version")
-            fetched = db.get_metadata("hpo_download_date")
-        if not version or not fetched:
-            return {}
-        retrieved = datetime.fromisoformat(fetched).astimezone(UTC)
-    except Exception:  # noqa: BLE001 - provenance must never fail a tool call
-        logger.debug("Could not read HPO provenance", exc_info=True)
-        return {}
-    _PROVENANCE.update(
-        source="hpo",
-        data_version=version,
-        retrieved_at=retrieved.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
-    return _PROVENANCE
+        loaded = {
+            "source": "hpo",
+            "data_version": version,
+            "retrieved_at": retrieved.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        _PROVENANCE = loaded
+        return loaded
+
+
+_DEFAULT_PROVENANCE = provenance
 
 
 def error_tool_result(envelope: dict[str, Any]) -> ToolResult:
@@ -217,7 +253,6 @@ async def run_mcp_tool(
     call: Callable[[], Awaitable[dict[str, Any]]],
     *,
     response_mode: str | None = None,
-    context: McpErrorContext | None = None,
 ) -> dict[str, Any] | ToolResult:
     """Execute a tool body, returning the success envelope or an ``isError`` result.
 
@@ -236,12 +271,17 @@ async def run_mcp_tool(
         success = result.pop("success", True)
         if not {"result", "results"} & result.keys():
             result = {"result": result}
+        prov = (
+            _PROVENANCE
+            if provenance is _DEFAULT_PROVENANCE and _PROVENANCE
+            else await anyio.to_thread.run_sync(provenance)
+        )
         result = {
             "success": success,
             **result,
             "_meta": {
                 **_base_meta(tool_name, request_id, elapsed, response_mode),
-                **(await anyio.to_thread.run_sync(provenance)),
+                **prov,
                 **body_meta,
             },
         }

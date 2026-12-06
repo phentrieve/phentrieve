@@ -44,6 +44,7 @@ function createState(overrides = {}) {
 
 function createController({ state = createState(), routeQuery = {}, piiFindings = false } = {}) {
   const conversationStore = {
+    sessionResetCount: 0,
     addQuery: vi.fn(() => 'turn-1'),
     updateQueryResponse: vi.fn(),
   };
@@ -302,5 +303,93 @@ describe('useQueryInterfaceController', () => {
     expect(piiReviewFlow.continueWithPiiRedaction).toHaveBeenCalledWith(
       expect.objectContaining({ selectedFindingIds: ['a'] })
     );
+  });
+
+  it('dispose cancels a pending auto-submit timer before it fires', async () => {
+    const { controller, service } = createController({
+      routeQuery: { text: 'Seizures' },
+    });
+
+    await controller.fetchAvailableModels();
+    controller.dispose();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(service.queryHpo).not.toHaveBeenCalled();
+  });
+
+  it('dispose prevents URL auto-submit when fetchAvailableModels resolves after unmount', async () => {
+    let resolveConfig;
+    const { controller, service } = createController({
+      routeQuery: { text: 'Seizures' },
+    });
+    service.getConfigInfo.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConfig = resolve;
+        })
+    );
+
+    const pending = controller.fetchAvailableModels();
+    controller.dispose();
+    resolveConfig({
+      available_embedding_models: [{ id: 'org/model-a' }],
+      default_embedding_model: 'org/model-a',
+    });
+    await pending;
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(service.queryHpo).not.toHaveBeenCalled();
+  });
+
+  it('cancelQuery clears a pending auto-submit timer', async () => {
+    const { controller, service } = createController({
+      routeQuery: { text: 'Seizures' },
+    });
+
+    await controller.fetchAvailableModels();
+    controller.cancelQuery();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(service.queryHpo).not.toHaveBeenCalled();
+  });
+
+  it('aborts submitQuery if the session resets while async PII scanning is in flight', async () => {
+    let resolveScan;
+    const state = createState({ queryText: ref('Seizures'), selectedModel: ref('m') });
+    const { controller, conversationStore, piiReviewFlow, service } = createController({ state });
+    piiReviewFlow.scanSubmissionForPii.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveScan = resolve;
+        })
+    );
+
+    const pending = controller.submitQuery();
+    conversationStore.sessionResetCount += 1;
+    resolveScan({ needsReview: false, scanResult: { summary: { high: {}, review: {} } } });
+    await pending;
+
+    expect(conversationStore.addQuery).not.toHaveBeenCalled();
+    expect(service.queryHpo).not.toHaveBeenCalled();
+  });
+
+  it('aborts submitQuery if disposed while async PII scanning is in flight', async () => {
+    let resolveScan;
+    const state = createState({ queryText: ref('Seizures'), selectedModel: ref('m') });
+    const { controller, conversationStore, piiReviewFlow, service } = createController({ state });
+    piiReviewFlow.scanSubmissionForPii.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveScan = resolve;
+        })
+    );
+
+    const pending = controller.submitQuery();
+    controller.dispose();
+    resolveScan({ needsReview: false, scanResult: { summary: { high: {}, review: {} } } });
+    await pending;
+
+    expect(conversationStore.addQuery).not.toHaveBeenCalled();
+    expect(service.queryHpo).not.toHaveBeenCalled();
   });
 });

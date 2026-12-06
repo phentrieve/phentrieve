@@ -1,7 +1,6 @@
 """This module provides utilities for creating and handling Phenopackets."""
 
 import datetime
-import json
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
@@ -26,6 +25,7 @@ from phenopackets import (
 from phentrieve.phenopackets.export_models import (
     NormalizedModifier,
     NormalizedPhenotypeExportRecord,
+    get_cached_hpo_version_from_db,
 )
 from phentrieve.phenopackets.sidecar import (
     build_annotation_sidecar,
@@ -44,6 +44,9 @@ _DEFAULT_MODIFIER_SLOT_ROOTS: dict[str, str] = {
     "severity": _SEVERITY_ROOT,
     "onset": _ONSET_ROOT,
 }
+_NON_PROBAND_EXPERIENCERS = frozenset(
+    {"family_history", "family history", "family_member", "other"}
+)
 
 
 def _coerce_rank(value: Any) -> int:
@@ -67,7 +70,10 @@ def _select_export_records(
     """
     groups: dict[str, list[int]] = {}
     for index, record in enumerate(records):
-        if record.assertion not in {"uncertain", "family_history"}:
+        if (
+            record.assertion not in {"uncertain", "family_history"}
+            and record.experiencer not in _NON_PROBAND_EXPERIENCERS
+        ):
             groups.setdefault(record.hpo_id, []).append(index)
     selected: list[tuple[int, list[NormalizedPhenotypeExportRecord]]] = []
     for indices in groups.values():
@@ -224,60 +230,8 @@ def _build_phenotypic_feature(
 
 
 def _get_hpo_version_from_db(db_path: Path | str | None = None) -> str:
-    """
-    Get HPO version from database metadata.
-
-    Args:
-        db_path: Optional path to HPO database. If not provided, uses default.
-
-    Returns:
-        HPO version string (e.g., "v2025-03-03") or "unknown" if not found
-    """
-    try:
-        from phentrieve.config import DEFAULT_HPO_DB_FILENAME
-        from phentrieve.utils import get_default_data_dir
-
-        candidates: list[Path] = []
-
-        # If caller provided an explicit path, try that first
-        if db_path is not None:
-            candidates.append(Path(db_path))
-
-        # Primary configured data dir (could be ~/.phentrieve/data or env override)
-        candidates.append(get_default_data_dir() / DEFAULT_HPO_DB_FILENAME)
-
-        # Common repo-local data dir (useful when running from project root)
-        candidates.append(Path.cwd() / "data" / DEFAULT_HPO_DB_FILENAME)
-
-        # Package-relative data dir (in case code is executed from installed package)
-        package_root = Path(__file__).resolve().parents[2]
-        candidates.append(package_root / "data" / DEFAULT_HPO_DB_FILENAME)
-
-        # Try candidates in order and pick the first that exists
-        db_file: Path | None = None
-        for p in candidates:
-            try:
-                if p and p.exists():
-                    db_file = p
-                    break
-            except Exception:
-                continue
-
-        if db_file is None:
-            logger.debug(
-                "HPO database not found in any known locations: %s", candidates
-            )
-            return "unknown"
-
-        from phentrieve.data_processing.hpo_database import HPODatabase
-
-        with HPODatabase(db_file) as db:
-            version = db.get_metadata("hpo_version")
-
-        return version or "unknown"
-    except Exception as e:
-        logger.debug("Failed to retrieve HPO version from database: %s", e)
-        return "unknown"
+    """Get HPO version from database metadata (cached by path/mtime/size)."""
+    return get_cached_hpo_version_from_db(db_path)
 
 
 def format_as_phenopacket_v2(
@@ -376,6 +330,90 @@ def format_as_phenopacket_v2(
         )
 
 
+def _build_chunk_phenotypic_features(
+    normalized_records: list[NormalizedPhenotypeExportRecord],
+    selected_records: list[tuple[int, list[NormalizedPhenotypeExportRecord]]],
+    *,
+    ancestors_map: Mapping[str, frozenset[str]] | None = None,
+    slot_roots: Mapping[str, str] | None = None,
+) -> list[PhenotypicFeature]:
+    merged_modifiers_list = [
+        _merge_collapsed_modifiers(normalized_records[index], others)
+        for index, others in selected_records
+    ]
+    resolved_ancestors = ancestors_map
+    if resolved_ancestors is None and any(merged_modifiers_list):
+        resolved_ancestors = _load_ancestors_map_safe()
+
+    phenotypic_features: list[PhenotypicFeature] = []
+    for (index, others), merged_modifiers in zip(
+        selected_records, merged_modifiers_list, strict=True
+    ):
+        record = normalized_records[index]
+        description_parts = [
+            f"Phentrieve retrieval confidence: {(record.confidence or 0.0):.4f}",
+        ]
+        if record.chunk_refs:
+            description_parts.append(f"Chunk: {record.chunk_refs[0] + 1}")
+        if record.spans:
+            description_parts.append(f"Start: {record.spans[0].start_char}")
+            description_parts.append(f"End: {record.spans[0].end_char}")
+        if record.assertion:
+            description_parts.append(f"Assertion: {record.assertion}")
+        description_parts.extend(_temporal_note_parts(record, others))
+        if record.evidence_text:
+            description_parts.append(f"Source text: {record.evidence_text}")
+        phenotypic_features.append(
+            _build_phenotypic_feature(
+                record,
+                description_parts=description_parts,
+                modifiers=merged_modifiers,
+                ancestors_map=resolved_ancestors,
+                slot_roots=slot_roots,
+            )
+        )
+    return phenotypic_features
+
+
+def _build_aggregated_phenotypic_features(
+    sorted_results: list[dict[str, Any]],
+    normalized_results: list[NormalizedPhenotypeExportRecord],
+    selected_records: list[tuple[int, list[NormalizedPhenotypeExportRecord]]],
+    *,
+    ancestors_map: Mapping[str, frozenset[str]] | None = None,
+    slot_roots: Mapping[str, str] | None = None,
+) -> list[PhenotypicFeature]:
+    merged_modifiers_list = [
+        _merge_collapsed_modifiers(normalized_results[index], others)
+        for index, others in selected_records
+    ]
+    resolved_ancestors = ancestors_map
+    if resolved_ancestors is None and any(merged_modifiers_list):
+        resolved_ancestors = _load_ancestors_map_safe()
+
+    phenotypic_features: list[PhenotypicFeature] = []
+    for (index, others), merged_modifiers in zip(
+        selected_records, merged_modifiers_list, strict=True
+    ):
+        result = normalized_results[index]
+        confidence = result.confidence or 0.0
+        rank = sorted_results[index].get("rank", index + 1)
+
+        phenotypic_features.append(
+            _build_phenotypic_feature(
+                result,
+                description_parts=[
+                    f"Phentrieve retrieval confidence: {confidence:.4f}, Rank: {rank}",
+                    *_temporal_note_parts(result, others),
+                ],
+                modifiers=merged_modifiers,
+                ancestors_map=resolved_ancestors,
+                slot_roots=slot_roots,
+            )
+        )
+    return phenotypic_features
+
+
 def export_phenopacket_bundle(
     *,
     aggregated_results: list[dict[str, Any]] | None = None,
@@ -406,51 +444,78 @@ def export_phenopacket_bundle(
     if resolved_hpo_version is None:
         resolved_hpo_version = _get_hpo_version_from_db()
 
-    phenopacket_json = format_as_phenopacket_v2(
-        aggregated_results=aggregated_results,
-        chunk_results=chunk_results,
+    resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
+
+    use_chunks = chunk_results is not None and len(chunk_results) > 0
+    use_aggregated = (
+        not use_chunks
+        and aggregated_results is not None
+        and len(aggregated_results) > 0
+    )
+
+    sorted_aggregated: list[dict[str, Any]] = []
+    if use_chunks:
+        normalized_records = _normalize_export_records(chunk_results=chunk_results)
+    elif use_aggregated:
+        sorted_aggregated = sorted(
+            aggregated_results or [], key=lambda x: _coerce_rank(x.get("rank", 0))
+        )
+        normalized_records = _normalize_aggregated_results(sorted_aggregated)
+    else:
+        normalized_records = []
+
+    selected_records = _select_export_records(normalized_records)
+
+    annotation_sidecar = None
+    extra_external_references: list[ExternalReference] | None = None
+    if include_annotation_sidecar:
+        annotation_sidecar = build_annotation_sidecar(
+            phenopacket_id=resolved_id,
+            records=[normalized_records[index] for index, _ in selected_records],
+            generated_by_version=resolved_phentrieve_version,
+        )
+        validate_annotation_sidecar(annotation_sidecar)
+        extra_external_references = [
+            ExternalReference(
+                id=_SIDECAR_EXTERNAL_REFERENCE_ID,
+                reference=(
+                    f"urn:phentrieve:phenotype-annotation-bundle:"
+                    f"{annotation_sidecar['schema_version']}:{resolved_id}"
+                ),
+                description="Linked phenotype annotation sidecar emitted with this Phenopacket bundle.",
+            )
+        ]
+
+    if use_chunks:
+        phenotypic_features = _build_chunk_phenotypic_features(
+            normalized_records,
+            selected_records,
+            ancestors_map=ancestors_map,
+            slot_roots=slot_roots,
+        )
+    elif use_aggregated:
+        phenotypic_features = _build_aggregated_phenotypic_features(
+            sorted_aggregated,
+            normalized_records,
+            selected_records,
+            ancestors_map=ancestors_map,
+            slot_roots=slot_roots,
+        )
+    else:
+        phenotypic_features = []
+
+    phenopacket_json = _create_phenopacket_json(
+        resolved_id,
+        phenotypic_features,
         phentrieve_version=resolved_phentrieve_version,
         embedding_model=embedding_model,
         hpo_version=resolved_hpo_version,
         input_text=input_text,
-        ancestors_map=ancestors_map,
-        slot_roots=slot_roots,
-        phenopacket_id=phenopacket_id,
         subject_id=subject_id,
         subject_sex=subject_sex,
         created=created,
+        extra_external_references=extra_external_references,
     )
-
-    annotation_sidecar = None
-    if include_annotation_sidecar:
-        normalized_records = _normalize_export_records(
-            aggregated_results=aggregated_results,
-            chunk_results=chunk_results,
-        )
-        phenopacket_id = json.loads(phenopacket_json)["id"]
-        annotation_sidecar = build_annotation_sidecar(
-            phenopacket_id=phenopacket_id,
-            records=[
-                normalized_records[index]
-                for index, _ in _select_export_records(normalized_records)
-            ],
-            generated_by_version=resolved_phentrieve_version,
-        )
-        validate_annotation_sidecar(annotation_sidecar)
-        phenopacket_payload = json.loads(phenopacket_json)
-        meta = phenopacket_payload.setdefault("metaData", {})
-        external_references = meta.setdefault("externalReferences", [])
-        external_references.append(
-            {
-                "id": _SIDECAR_EXTERNAL_REFERENCE_ID,
-                "reference": (
-                    f"urn:phentrieve:phenotype-annotation-bundle:"
-                    f"{annotation_sidecar['schema_version']}:{phenopacket_id}"
-                ),
-                "description": "Linked phenotype annotation sidecar emitted with this Phenopacket bundle.",
-            }
-        )
-        phenopacket_json = json.dumps(phenopacket_payload, indent=2)
 
     return {
         "phenopacket_json": phenopacket_json,
@@ -471,63 +536,16 @@ def _format_from_chunk_results(
     subject_sex: str | None = None,
     created: datetime.datetime | None = None,
 ) -> str:
-    """Format phenopacket from chunk-level results with text evidence.
-
-    Each chunk's HPO matches are included as separate phenotypic features,
-    with the source text chunk included in the evidence. No global ranking is
-    provided since rankings cannot be compared across different text chunks.
-
-    Args:
-        chunk_results: List of chunk results, each containing 'chunk_idx',
-            'chunk_text', and 'matches' (list of HPO term matches).
-        phentrieve_version: Phentrieve version string.
-        embedding_model: Name of embedding model used.
-        hpo_version: HPO version string.
-        input_text: Original input text for metadata.
-        ancestors_map: Optional ontology ancestry map for modifier slot routing.
-        slot_roots: Optional slot root mapping.
-
-    Returns:
-        A JSON string representing the Phenopacket.
-    """
+    """Format phenopacket from chunk-level results with text evidence."""
     resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
     normalized_records = _normalize_export_records(chunk_results=chunk_results)
     selected_records = _select_export_records(normalized_records)
-    merged_modifiers_list = [
-        _merge_collapsed_modifiers(normalized_records[index], others)
-        for index, others in selected_records
-    ]
-    resolved_ancestors = ancestors_map
-    if resolved_ancestors is None and any(merged_modifiers_list):
-        resolved_ancestors = _load_ancestors_map_safe()
-
-    phenotypic_features = []
-    for (index, others), merged_modifiers in zip(
-        selected_records, merged_modifiers_list, strict=True
-    ):
-        record = normalized_records[index]
-        description_parts = [
-            f"Phentrieve retrieval confidence: {(record.confidence or 0.0):.4f}",
-        ]
-        if record.chunk_refs:
-            description_parts.append(f"Chunk: {record.chunk_refs[0] + 1}")
-        if record.spans:
-            description_parts.append(f"Start: {record.spans[0].start_char}")
-            description_parts.append(f"End: {record.spans[0].end_char}")
-        if record.assertion:
-            description_parts.append(f"Assertion: {record.assertion}")
-        description_parts.extend(_temporal_note_parts(record, others))
-        if record.evidence_text:
-            description_parts.append(f"Source text: {record.evidence_text}")
-        phenotypic_features.append(
-            _build_phenotypic_feature(
-                record,
-                description_parts=description_parts,
-                modifiers=merged_modifiers,
-                ancestors_map=resolved_ancestors,
-                slot_roots=slot_roots,
-            )
-        )
+    phenotypic_features = _build_chunk_phenotypic_features(
+        normalized_records,
+        selected_records,
+        ancestors_map=ancestors_map,
+        slot_roots=slot_roots,
+    )
 
     return _create_phenopacket_json(
         resolved_id,
@@ -555,56 +573,20 @@ def _format_from_aggregated_results(
     subject_sex: str | None = None,
     created: datetime.datetime | None = None,
 ) -> str:
-    """Format phenopacket from aggregated results (legacy/fallback format).
-
-    Args:
-        aggregated_results: A list of dictionaries representing aggregated HPO
-        term results with 'id', 'name', 'confidence', and 'rank' fields.
-        phentrieve_version: Phentrieve version string.
-        embedding_model: Name of embedding model used.
-        hpo_version: HPO version string.
-        input_text: Original input text/query for metadata.
-        ancestors_map: Optional ontology ancestry map for modifier slot routing.
-        slot_roots: Optional slot root mapping.
-
-    Returns:
-        A JSON string representing the Phenopacket.
-    """
+    """Format phenopacket from aggregated results (legacy/fallback format)."""
     resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
-
     sorted_results = sorted(
         aggregated_results, key=lambda x: _coerce_rank(x.get("rank", 0))
     )
     normalized_results = _normalize_aggregated_results(sorted_results)
     selected_records = _select_export_records(normalized_results)
-    merged_modifiers_list = [
-        _merge_collapsed_modifiers(normalized_results[index], others)
-        for index, others in selected_records
-    ]
-    resolved_ancestors = ancestors_map
-    if resolved_ancestors is None and any(merged_modifiers_list):
-        resolved_ancestors = _load_ancestors_map_safe()
-
-    phenotypic_features = []
-    for (index, others), merged_modifiers in zip(
-        selected_records, merged_modifiers_list, strict=True
-    ):
-        result = normalized_results[index]
-        confidence = result.confidence or 0.0
-        rank = sorted_results[index].get("rank", index + 1)
-
-        phenotypic_features.append(
-            _build_phenotypic_feature(
-                result,
-                description_parts=[
-                    f"Phentrieve retrieval confidence: {confidence:.4f}, Rank: {rank}",
-                    *_temporal_note_parts(result, others),
-                ],
-                modifiers=merged_modifiers,
-                ancestors_map=resolved_ancestors,
-                slot_roots=slot_roots,
-            )
-        )
+    phenotypic_features = _build_aggregated_phenotypic_features(
+        sorted_results,
+        normalized_results,
+        selected_records,
+        ancestors_map=ancestors_map,
+        slot_roots=slot_roots,
+    )
 
     return _create_phenopacket_json(
         resolved_id,
@@ -640,6 +622,7 @@ def _normalize_export_records(
             chunk_text = chunk_result.get("chunk_text")
             start_char = chunk_result.get("start_char")
             end_char = chunk_result.get("end_char")
+            chunk_experiencer = chunk_result.get("experiencer")
             matches = chunk_result.get("matches", [])
 
             for match in matches:
@@ -651,6 +634,11 @@ def _normalize_export_records(
                 )
                 normalized_match["evidence_text"] = chunk_text
                 normalized_match["chunk_refs"] = [chunk_idx]
+                if (
+                    chunk_experiencer is not None
+                    and normalized_match.get("experiencer") is None
+                ):
+                    normalized_match["experiencer"] = chunk_experiencer
                 valid_span = (
                     isinstance(start_char, int)
                     and isinstance(end_char, int)
@@ -693,6 +681,7 @@ def _create_phenopacket_json(
     subject_id: str | None = None,
     subject_sex: str | None = None,
     created: datetime.datetime | None = None,
+    extra_external_references: Sequence[ExternalReference] | None = None,
 ) -> str:
     """Create the final Phenopacket JSON from components."""
     created_timestamp = Timestamp()
@@ -720,6 +709,8 @@ def _create_phenopacket_json(
                 description=truncated,
             )
         )
+    if extra_external_references:
+        external_references.extend(extra_external_references)
 
     meta_data = MetaData(
         created=created_timestamp,

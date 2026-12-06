@@ -6,7 +6,10 @@ Following functional programming principles: no side effects, returns new object
 """
 
 import logging
-from functools import lru_cache
+import os
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from phentrieve.config import DEFAULT_HPO_DB_FILENAME
 from phentrieve.data_processing.hpo_database import HPODatabase
@@ -16,32 +19,69 @@ from phentrieve.utils import sanitize_log_value as _sanitize
 logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=1)
-def get_shared_database(db_path_str: str) -> HPODatabase:
-    """
-    Get shared HPODatabase instance for reuse across requests.
+def _db_cache_key(db_path_str: str) -> tuple[str, int, int, int, int]:
+    try:
+        st = os.stat(db_path_str)
+        return (db_path_str, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (db_path_str, -1, -1, -1, -1)
 
-    Thread-safe for concurrent reads (SQLite Row factory).
-    Connection is cached and reused to avoid overhead.
 
-    Args:
-        db_path_str: String path to database (strings are hashable for LRU cache)
+class _SharedDatabaseCache:
+    """Thread-safe single-entry HPODatabase cache invalidated on file stat changes."""
 
-    Returns:
-        Shared HPODatabase instance
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple[str, int, int, int, int] | None = None
+        self._instance: HPODatabase | None = None
 
-    Note:
-        Following existing codebase pattern (@lru_cache for singletons).
-        Call .cache_clear() in tests to reset connection.
+    def __call__(self, db_path_str: str) -> HPODatabase:
+        """Get shared HPODatabase instance, refreshing if the backing file changed."""
+        key = _db_cache_key(db_path_str)
+        old_db: HPODatabase | None = None
+        with self._lock:
+            if self._instance is not None and self._key == key:
+                return self._instance
+            new_db = HPODatabase(db_path_str)
+            old_db = self._instance
+            self._key = key
+            self._instance = new_db
+        if old_db is not None:
+            old_db.close()
+        return new_db
 
-    Example:
-        >>> db = get_shared_database("/path/to/hpo_data.db")
-        >>> terms = db.get_terms_by_ids(["HP:0001250"])
-        >>> # Next call reuses same connection
-        >>> db2 = get_shared_database("/path/to/hpo_data.db")
-        >>> assert db is db2  # Same instance
-    """
-    return HPODatabase(db_path_str)
+    @contextmanager
+    def acquire(self, db_path_str: str) -> Iterator[HPODatabase]:
+        """Borrow the shared HPODatabase, deferring eviction close until exit."""
+        key = _db_cache_key(db_path_str)
+        old_db: HPODatabase | None = None
+        with self._lock:
+            if self._instance is not None and self._key == key:
+                db = self._instance
+            else:
+                db = HPODatabase(db_path_str)
+                old_db = self._instance
+                self._key = key
+                self._instance = db
+            db._acquire_reader()
+        try:
+            if old_db is not None:
+                old_db.close()
+            yield db
+        finally:
+            db._release_reader()
+
+    def cache_clear(self) -> None:
+        """Evict and close the cached HPODatabase instance."""
+        with self._lock:
+            old_db = self._instance
+            self._key = None
+            self._instance = None
+        if old_db is not None:
+            old_db.close()
+
+
+get_shared_database = _SharedDatabaseCache()
 
 
 def enrich_results_with_details(
@@ -116,12 +156,11 @@ def enrich_results_with_details(
     # Fetch term details (let database errors propagate - unexpected failures)
     hpo_ids = [result["hpo_id"] for result in results]
 
-    # Use shared connection (cached, thread-safe)
-    db = get_shared_database(str(db_path))
-
-    # No close() - connection is shared and reused
-    # Let any database errors propagate (fail fast)
-    terms_map = db.get_terms_by_ids(hpo_ids)
+    # Use shared connection (cached, thread-safe); hold reader ref across query
+    # so concurrent cache eviction defers closing handles until query exits.
+    # Let any database errors propagate (fail fast).
+    with get_shared_database.acquire(str(db_path)) as db:
+        terms_map = db.get_terms_by_ids(hpo_ids)
 
     # Create NEW enriched dictionaries (pure function - no mutation)
     enriched_results = []

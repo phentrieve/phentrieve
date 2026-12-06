@@ -431,3 +431,22 @@ class TestModelSlugsMapping:
 
         for slug in MODEL_SLUGS.values():
             assert url_safe_pattern.match(slug), f"Slug '{slug}' is not URL-safe"
+
+
+def test_bundle_manifest_from_dict_does_not_mutate_input():
+    """from_dict() must not pop keys from the caller's dictionary."""
+    original = {
+        "hpo_version": "v2026-01-01",
+        "model": {
+            "name": "FremyCompany/BioLORD-2023-M",
+            "slug": "biolord",
+            "dimension": 768,
+        },
+    }
+    snapshot = dict(original)
+
+    manifest = BundleManifest.from_dict(original)
+
+    assert manifest.model is not None
+    assert original == snapshot
+    assert "model" in original

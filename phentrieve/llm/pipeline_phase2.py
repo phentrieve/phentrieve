@@ -89,7 +89,8 @@ def _assertion_cue_pattern(language: str) -> re.Pattern[str] | None:
         ("normality_cues.json", "normality_cues_file"),
     ):
         resource = load_language_resource(filename, config_key)
-        cues.update(cue.strip() for cue in resource.get(base_lang, []) if cue.strip())
+        lang_cues = resource.get(base_lang) or resource.get("en", [])
+        cues.update(cue.strip() for cue in lang_cues if cue.strip())
     if not cues:
         return None
     alternatives = "|".join(
@@ -395,6 +396,57 @@ def hybrid_select_candidates(
     return selected
 
 
+def _run_bounded_mapping_prompt(
+    *,
+    provider: Any,
+    system_prompt: str,
+    user_prompt: str,
+    response_model: type[Any],
+    batch_size: int,
+) -> tuple[Any, dict[str, int]]:
+    """Run a Phase 2B mapping call with a scaled initial cap and one truncation fallback."""
+    from phentrieve.llm.config import DEFAULT_PROVIDER_MAX_TOKENS
+    from phentrieve.llm.providers.base import is_output_truncation_finish_reason
+
+    initial_budget = min(4096, max(512, 256 * batch_size))
+    try:
+        response = provider.run_structured_prompt(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_model=response_model,
+            max_output_tokens=initial_budget,
+        )
+        usage = dict(getattr(provider, "last_usage", {}) or {})
+        return response, usage
+    except Exception:
+        finish_reason = getattr(provider, "last_finish_reason", None)
+        if (
+            not is_output_truncation_finish_reason(finish_reason)
+            or initial_budget >= DEFAULT_PROVIDER_MAX_TOKENS
+        ):
+            raise
+        first_usage = dict(getattr(provider, "last_usage", {}) or {})
+        first_requests = int(getattr(provider, "last_request_count", 0) or 0)
+        response = provider.run_structured_prompt(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_model=response_model,
+            max_output_tokens=DEFAULT_PROVIDER_MAX_TOKENS,
+        )
+        second_usage = dict(getattr(provider, "last_usage", {}) or {})
+        merged_usage = {
+            key: int(first_usage.get(key, 0) or 0) + int(second_usage.get(key, 0) or 0)
+            for key in set(first_usage) | set(second_usage)
+        }
+        if hasattr(provider, "last_usage"):
+            provider.last_usage = merged_usage
+        if hasattr(provider, "last_request_count"):
+            provider.last_request_count = first_requests + int(
+                getattr(provider, "last_request_count", 0) or 0
+            )
+        return response, merged_usage
+
+
 def run_mapping_batch(
     *,
     provider,
@@ -427,8 +479,8 @@ def run_mapping_batch(
             separators=(",", ":"),
         )
         response_model = LLMBatchMappingSelections
-    max_output_tokens = min(4096, max(512, 256 * len(batch)))
-    response = provider.run_structured_prompt(
+    return _run_bounded_mapping_prompt(
+        provider=provider,
         system_prompt=batch_mapping_prompt.render_system_prompt(
             language=batch_mapping_prompt.language
         ),
@@ -437,10 +489,8 @@ def run_mapping_batch(
             language=batch_mapping_prompt.language,
         ),
         response_model=response_model,
-        max_output_tokens=max_output_tokens,
+        batch_size=len(batch),
     )
-    usage = dict(getattr(provider, "last_usage", {}) or {})
-    return response, usage
 
 
 def run_modifier_mapping_batch(
@@ -477,8 +527,8 @@ def run_modifier_mapping_batch(
             separators=(",", ":"),
         )
         response_model = LLMBatchMappingSelections
-    max_output_tokens = min(4096, max(512, 256 * len(batch)))
-    response = provider.run_structured_prompt(
+    return _run_bounded_mapping_prompt(
+        provider=provider,
         system_prompt=batch_mapping_prompt.render_system_prompt(
             language=batch_mapping_prompt.language
         ),
@@ -487,10 +537,8 @@ def run_modifier_mapping_batch(
             language=batch_mapping_prompt.language,
         ),
         response_model=response_model,
-        max_output_tokens=max_output_tokens,
+        batch_size=len(batch),
     )
-    usage = dict(getattr(provider, "last_usage", {}) or {})
-    return response, usage
 
 
 def finding_already_expresses_modifier(

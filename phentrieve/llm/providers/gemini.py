@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Any
 
@@ -107,6 +108,23 @@ class GeminiStructuredOutputProvider(LLMProvider):
                 "Gemini API key not configured. Set PHENTRIEVE_GEMINI_API_KEY, "
                 "GEMINI_API_KEY, or GOOGLE_API_KEY."
             )
+        self._client_lock = threading.Lock()
+        self._client: Any | None = None
+
+    def _get_client(self, *, genai_module: Any) -> Any:
+        with self._client_lock:
+            if self._client is None:
+                self._client = genai_module.Client(api_key=self._api_key)
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                close_client()
 
     def complete(self, messages: list[dict[str, Any]]) -> LLMResponse:
         try:
@@ -213,12 +231,23 @@ class GeminiStructuredOutputProvider(LLMProvider):
         config = types.CountTokensConfig(
             http_options=types.HttpOptions(timeout=self.timeout_seconds * 1000),
         )
-        with genai.Client(api_key=self._api_key) as client:
-            response = client.models.count_tokens(
+
+        def _call() -> Any:
+            client = self._get_client(genai_module=genai)
+            return client.models.count_tokens(
                 model=self.model_name,
                 contents=contents,
                 config=config,
             )
+
+        response, _request_count = self._run_with_transient_retry(
+            call=_call,
+            is_retryable=self._is_retryable_provider_error,
+            provider_label="Gemini",
+            delay_fn=self._next_transient_retry_delay,
+            sleep_fn=time.sleep,
+            extra_context="count_tokens=True",
+        )
         total_tokens = int(getattr(response, "total_tokens", 0) or 0)
         return {
             "prompt_tokens": total_tokens,
@@ -319,12 +348,12 @@ class GeminiStructuredOutputProvider(LLMProvider):
         structured: bool = False,
     ) -> tuple[Any, int]:
         def _call() -> Any:
-            with genai_module.Client(api_key=self._api_key) as client:
-                return client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config,
-                )
+            client = self._get_client(genai_module=genai_module)
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
 
         return self._run_with_transient_retry(
             call=_call,
@@ -340,6 +369,9 @@ class GeminiStructuredOutputProvider(LLMProvider):
             return True
 
         status_code = getattr(exc, "status_code", None)
+        if not isinstance(status_code, int):
+            code = getattr(exc, "code", None)
+            status_code = code if isinstance(code, int) else None
         if isinstance(status_code, int) and status_code in self.retryable_status_codes:
             return True
 

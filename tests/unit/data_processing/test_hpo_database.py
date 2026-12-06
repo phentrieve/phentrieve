@@ -592,6 +592,31 @@ class TestBatchTermRetrieval:
         assert len(execute_spy.call_args_list[0].args[1]) == TERM_LOOKUP_BATCH_SIZE
         assert len(execute_spy.call_args_list[1].args[1]) == 5
 
+    def test_get_terms_by_ids_deduplicates_without_false_missing_warning(
+        self, temp_db, sample_terms, caplog
+    ):
+        """Duplicate input IDs must not trigger a bogus missing-terms warning."""
+        import logging
+
+        temp_db.bulk_insert_terms(sample_terms)
+        with caplog.at_level(
+            logging.WARNING, logger="phentrieve.data_processing.hpo_database"
+        ):
+            result = temp_db.get_terms_by_ids(
+                ["HP:0001250", "HP:0001250", "HP:0000001", "HP:0001250"]
+            )
+        assert set(result.keys()) == {"HP:0001250", "HP:0000001"}
+        assert "Terms not found" not in caplog.text
+
+    def test_open_connection_applies_reader_pragmas(self, temp_file_db):
+        """Fresh file-backed connections apply reader performance and busy_timeout PRAGMAs."""
+        with HPODatabase(temp_file_db.db_path) as reader_db:
+            conn = reader_db.get_connection()
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -16000
+            assert conn.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            assert conn.execute("PRAGMA mmap_size").fetchone()[0] >= 0
+
 
 class TestDeserializeHelper:
     """Test _deserialize_term_row helper method (DRY principle)."""

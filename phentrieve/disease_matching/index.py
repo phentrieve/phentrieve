@@ -72,6 +72,10 @@ class DiseaseIndex:
     disease_genes: list[list[str]] = field(init=False, repr=False)
     twin_of: dict[int, list[int]] = field(init=False, repr=False)
     other_term_set: frozenset[str] = field(init=False, repr=False)
+    anc_ic_f32: np.ndarray = field(init=False, repr=False)
+    inv_ic: np.ndarray = field(init=False, repr=False)
+    nonempty: np.ndarray = field(init=False, repr=False)
+    starts_nonempty: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.term_index = {t: i for i, t in enumerate(self.term_ids)}
@@ -94,6 +98,11 @@ class DiseaseIndex:
                 twin_of.setdefault(o, []).append(d)
         self.twin_of = twin_of
         self.other_term_set = frozenset(self.other_terms)
+        self.anc_ic_f32 = self.ic[self.anc_idx].astype(np.float32)
+        with np.errstate(divide="ignore"):
+            self.inv_ic = np.where(self.self_ic > 0, 1.0 / self.self_ic, 0.0)
+        self.nonempty = np.diff(self.dis_ptr) > 0
+        self.starts_nonempty = self.dis_ptr[:-1][self.nonempty]
 
     @property
     def n_diseases(self) -> int:

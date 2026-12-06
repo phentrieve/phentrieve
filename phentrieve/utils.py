@@ -512,6 +512,11 @@ def load_translation_text(hpo_id: str, translation_dir: str) -> str | None:
         return None
 
 
+SUPPORTED_DETECTION_LANGUAGES: frozenset[str] = frozenset(
+    {"en", "de", "fr", "es", "nl"}
+)
+
+
 def detect_language(text: str, default_lang: str = "en") -> str:
     """
     Detect the language of a given text string.
@@ -521,11 +526,12 @@ def detect_language(text: str, default_lang: str = "en") -> str:
         default_lang: Fallback language code if detection fails or is unavailable
 
     Returns:
-        ISO 639-1 language code (e.g., 'en', 'de', 'fr', etc.)
+        ISO 639-1 language code from Phentrieve's supported language set, or ``default_lang``
 
     Note:
         Requires langdetect package to be installed. If not available, returns default_lang.
-        For very short texts or ambiguous content, detection may not be reliable.
+        For very short texts or ambiguous content (e.g. Latinate medical term lists
+        mis-classified as an unsupported language), falls back to default_lang.
     """
     # Check if langdetect is available
     if not LANGDETECT_AVAILABLE:
@@ -544,7 +550,14 @@ def detect_language(text: str, default_lang: str = "en") -> str:
 
     try:
         # Detect language
-        detected = str(detect(text))
+        detected = normalize_language_code(str(detect(text)), default=default_lang)
+        if detected not in SUPPORTED_DETECTION_LANGUAGES:
+            logger.info(
+                "Detected unsupported language '%s'; falling back to default '%s'",
+                detected,
+                default_lang,
+            )
+            return default_lang
         logger.info(f"Detected language: {detected}")
         return detected
     except LangDetectException as e:
@@ -554,13 +567,25 @@ def detect_language(text: str, default_lang: str = "en") -> str:
         return default_lang
 
 
+def normalize_language_code(lang: str | None, default: str = "en") -> str:
+    """Normalize a language tag (e.g., 'en-US', 'de_DE', ' FR ') to its base ISO code."""
+    if not isinstance(lang, str):
+        return default
+    cleaned = lang.strip().lower()
+    if not cleaned:
+        return default
+    return cleaned.replace("_", "-").split("-", 1)[0] or default
+
+
 def resolve_language(
     language: str | None,
     text: str,
     default_lang: str = "en",
 ) -> str:
     """Resolve an optional language code, auto-detecting on None, empty, or 'auto'."""
-    normalized = language.strip().lower() if isinstance(language, str) else ""
+    normalized_default = normalize_language_code(default_lang, default="en")
+    normalized = normalize_language_code(language, default="")
     if not normalized or normalized == "auto":
-        return detect_language(text, default_lang=default_lang)
+        detected = detect_language(text, default_lang=normalized_default)
+        return normalize_language_code(detected, default=normalized_default)
     return normalized

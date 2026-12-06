@@ -486,28 +486,3 @@ def check_for_updates(
             )
 
     return False, f"Up to date: {installed.hpo_version}"
-
-
-def cleanup_downloaded_bundles(data_dir: Path | None = None) -> int:
-    """
-    Clean up any leftover downloaded bundle files.
-
-    Args:
-        data_dir: Data directory to clean
-
-    Returns:
-        Number of files cleaned up
-    """
-    data_dir = data_dir or get_default_data_dir()
-    count = 0
-
-    for item in data_dir.glob("*.tar.gz"):
-        if item.name.startswith("phentrieve-data-"):
-            try:
-                item.unlink()
-                count += 1
-                logger.info(f"Removed: {item}")
-            except OSError as e:
-                logger.warning(f"Failed to remove {item}: {e}")
-
-    return count

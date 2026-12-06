@@ -94,8 +94,22 @@ def _set_session_cookies(
 
 
 def _clear_session_cookies(response: Response) -> None:
-    response.delete_cookie(REFRESH_COOKIE, path=AUTH_COOKIE_PATH)
-    response.delete_cookie(CSRF_COOKIE, path="/")
+    secure = api_config.PHENTRIEVE_AUTH_COOKIE_SECURE
+    samesite = _samesite()
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=AUTH_COOKIE_PATH,
+        httponly=True,
+        secure=secure,
+        samesite=samesite,
+    )
+    response.delete_cookie(
+        CSRF_COOKIE,
+        path="/",
+        httponly=False,
+        secure=secure,
+        samesite=samesite,
+    )
 
 
 def _require_csrf(request: Request) -> None:
@@ -105,24 +119,6 @@ def _require_csrf(request: Request) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed."
         )
-
-
-def _issue_session(response: Response, store: UserStore, user: User) -> str:
-    """Create a refresh session + CSRF token, set cookies, return access JWT."""
-    refresh_raw = tokens.generate_refresh_token()
-    csrf_raw = tokens.generate_csrf_token()
-    expires_at = datetime.now(UTC) + timedelta(
-        seconds=api_config.PHENTRIEVE_AUTH_REFRESH_TTL_SECONDS
-    )
-    store.create_refresh_session(
-        tokens.hash_token(refresh_raw), user_id=user.id, expires_at=expires_at
-    )
-    _set_session_cookies(response, refresh_raw=refresh_raw, csrf_raw=csrf_raw)
-    return tokens.create_access_token(
-        user_id=user.id,
-        secret=api_config.PHENTRIEVE_AUTH_JWT_SECRET,
-        ttl_seconds=api_config.PHENTRIEVE_AUTH_ACCESS_TTL_SECONDS,
-    )
 
 
 async def _safe_send(*, to: str, subject: str, text: str) -> None:
@@ -148,7 +144,8 @@ def _prepare_verify_email(store: UserStore, user: User) -> tuple[str, str, str]:
         user_id=user.id,
         expires_at=datetime.now(UTC) + _VERIFY_TTL,
     )
-    link = f"{api_config.PHENTRIEVE_PUBLIC_BASE_URL}/verify?token={raw}"
+    base_url = api_config.PHENTRIEVE_PUBLIC_BASE_URL.rstrip("/")
+    link = f"{base_url}/verify?token={raw}"
     subject, text = build_verify_email(link)
     return user.email, subject, text
 
@@ -189,15 +186,7 @@ async def register(
 @router.post("/verify", response_model=MessageResponse)
 async def verify(body: TokenRequest) -> MessageResponse:
     def _verify_sync() -> bool:
-        store = get_user_store()
-        user_id = store.consume_token(tokens.hash_token(body.token), purpose="verify")
-        if user_id is None:
-            return False
-        store.mark_verified(user_id)
-        store.revoke_tokens_for_user(user_id, purpose="verify")
-        # Drop sessions opened before the mailbox owner proved control.
-        store.revoke_all_for_user(user_id)
-        return True
+        return get_user_store().verify_user_with_token(tokens.hash_token(body.token))
 
     if not await run_in_threadpool(_verify_sync):
         raise HTTPException(
@@ -234,26 +223,31 @@ async def login(body: LoginRequest, response: Response) -> LoginResponse:
         if user is None:
             verify_password(body.password, _DUMMY_PASSWORD_HASH)
             return None
-        # Always run bcrypt and answer locked accounts with the same 401, so neither
-        # timing nor status code distinguishes locked/unknown/wrong-password.
-        locked = store.is_locked(user)
-        if not verify_password(body.password, user.password_hash) or locked:
-            if not locked:
-                store.record_failed_login(
-                    user.id,
-                    max_attempts=api_config.PHENTRIEVE_AUTH_MAX_FAILED_ATTEMPTS,
-                    lockout_seconds=api_config.PHENTRIEVE_AUTH_LOCKOUT_SECONDS,
-                )
+        # Reserve an attempt atomically before running bcrypt so concurrent
+        # requests cannot bypass lockout. Always run bcrypt and answer locked
+        # accounts with the same 401 so timing/status do not distinguish state.
+        allowed = store.reserve_login_attempt(
+            user.id,
+            max_attempts=api_config.PHENTRIEVE_AUTH_MAX_FAILED_ATTEMPTS,
+            lockout_seconds=api_config.PHENTRIEVE_AUTH_LOCKOUT_SECONDS,
+        )
+        if not allowed:
+            verify_password(body.password, _DUMMY_PASSWORD_HASH)
             return None
-        store.reset_failed_login(user.id)
+        if not verify_password(body.password, user.password_hash):
+            return None
         refresh_raw = tokens.generate_refresh_token()
         csrf_raw = tokens.generate_csrf_token()
         expires_at = datetime.now(UTC) + timedelta(
             seconds=api_config.PHENTRIEVE_AUTH_REFRESH_TTL_SECONDS
         )
-        store.create_refresh_session(
-            tokens.hash_token(refresh_raw), user_id=user.id, expires_at=expires_at
-        )
+        if not store.complete_login_if_password_matches(
+            user.id,
+            user.password_hash,
+            token_hash=tokens.hash_token(refresh_raw),
+            expires_at=expires_at,
+        ):
+            return None
         access_token = tokens.create_access_token(
             user_id=user.id,
             secret=api_config.PHENTRIEVE_AUTH_JWT_SECRET,
@@ -364,7 +358,8 @@ async def password_reset_request(
             user_id=user.id,
             expires_at=datetime.now(UTC) + _RESET_TTL,
         )
-        link = f"{api_config.PHENTRIEVE_PUBLIC_BASE_URL}/reset-password?token={raw}"
+        base_url = api_config.PHENTRIEVE_PUBLIC_BASE_URL.rstrip("/")
+        link = f"{base_url}/reset-password?token={raw}"
         subject, text = build_reset_email(link)
         return user.email, subject, text
 
@@ -381,13 +376,9 @@ async def password_reset_confirm(body: PasswordResetConfirm) -> MessageResponse:
         store = get_user_store()
         # Hash first: a hashing failure must not burn the single-use token.
         password_hash = hash_password(body.new_password)
-        user_id = store.consume_token(tokens.hash_token(body.token), purpose="reset")
-        if user_id is None:
-            return False
-        store.update_password(user_id, password_hash)
-        store.revoke_tokens_for_user(user_id, purpose="reset")
-        store.revoke_all_for_user(user_id)
-        return True
+        return store.reset_password_with_token(
+            tokens.hash_token(body.token), password_hash
+        )
 
     if not await run_in_threadpool(_reset_confirm_sync):
         raise HTTPException(

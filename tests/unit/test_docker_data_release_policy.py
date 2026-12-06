@@ -23,3 +23,26 @@ def test_docker_builds_default_to_the_current_verified_data_release() -> None:
 
     assert f'ARG BUNDLE_URL="{DEFAULT_BUNDLE_URL}"' in api_dockerfile
     assert f"BUNDLE_URL={DEFAULT_BUNDLE_URL}" in publish_workflow
+
+
+def test_docker_compose_and_template_align_proxy_cidrs_and_runtime_env_vars() -> None:
+    """docker-compose.yml and .env.docker.template stay aligned with runtime config."""
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    template = (REPO_ROOT / ".env.docker.template").read_text(encoding="utf-8")
+
+    expected_cidrs = "172.16.0.0/12,127.0.0.1/32"
+    assert (
+        f"PHENTRIEVE_TRUSTED_PROXY_CIDRS=${{PHENTRIEVE_TRUSTED_PROXY_CIDRS:-{expected_cidrs}}}"
+        in compose
+    )
+    assert f"PHENTRIEVE_TRUSTED_PROXY_CIDRS={expected_cidrs}" in template
+    assert "proxy_redirect http:// $forwarded_proto://" in compose
+
+    for var in (
+        "PHENTRIEVE_PUBLIC_HOSTED_MODE",
+        "PHENTRIEVE_REQUIRE_RESEARCH_ACK",
+        "PHENTRIEVE_MAX_CONCURRENT_INFERENCE",
+        "PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS",
+    ):
+        assert f"{var}=" in compose, f"{var} missing from docker-compose.yml"
+        assert f"{var}=" in template, f"{var} missing from .env.docker.template"

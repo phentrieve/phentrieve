@@ -146,15 +146,14 @@ def test_build_fails_immediately_when_embedding_fails(
     )
 
     assert not success
-    assert client.collection is not None
-    assert client.collection.count() == 0
+    assert client.collection is None
     assert client.closed
 
 
 def test_build_rejects_a_persisted_count_mismatch(
     monkeypatch, tmp_path, documents, metadatas, ids
 ):
-    _install_client(monkeypatch, persist_adds=False)
+    client = _install_client(monkeypatch, persist_adds=False)
 
     success = chromadb_indexer.build_chromadb_index(
         documents=documents,
@@ -168,6 +167,8 @@ def test_build_rejects_a_persisted_count_mismatch(
     )
 
     assert not success
+    assert client.collection is None
+    assert client.closed
 
 
 def test_build_rejects_an_unpinned_hpo_version(
