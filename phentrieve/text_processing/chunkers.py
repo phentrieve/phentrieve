@@ -20,9 +20,10 @@ if TYPE_CHECKING:
 from phentrieve.text_processing.cleaners import (
     clean_internal_newlines_and_extra_spaces,
     normalize_line_endings,
+    same_length_lower,
 )
 from phentrieve.text_processing.resource_loader import load_language_resource
-from phentrieve.utils import load_user_config
+from phentrieve.utils import load_user_config, normalize_language_code
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 # Punctuation to be stripped from the ends of segments
@@ -65,7 +66,7 @@ class TextChunker(ABC):
             **kwargs: Additional configuration parameters for specific chunker
                 implementations
         """
-        self.language = language
+        self.language = normalize_language_code(language)
 
     @abstractmethod
     def chunk(self, text_segments: list[str]) -> list[str]:
@@ -186,6 +187,19 @@ class FinalChunkCleaner(TextChunker):
         # Sort by length descending to attempt removal of longer phrases first (e.g., "negative for " before "for ")
         self.leading_words_to_strip.sort(key=len, reverse=True)
         self.trailing_words_to_strip.sort(key=len, reverse=True)
+        # Precompute lowercased, space-adjusted tuples for fast tuple startswith/endswith
+        # checks in _clean_single_segment (append trailing space only for alphanumeric
+        # endings so French elisions like "l'" / "d'" match directly).
+        self._leading_prefixes: tuple[str, ...] = tuple(
+            (w + " " if w[-1].isalnum() else w).lower()
+            for w in self.leading_words_to_strip
+            if w
+        )
+        self._trailing_suffixes: tuple[str, ...] = tuple(
+            (w if w.startswith(" ") else " " + w).lower()
+            for w in self.trailing_words_to_strip
+            if w
+        )
 
         # Load low_value_words for filtering short chunks
         if custom_low_value_words is not None:
@@ -347,51 +361,26 @@ class FinalChunkCleaner(TextChunker):
 
             # 2. Strip leading words (case-insensitive match, actual strip preserves case of rest)
             # Iterate because stripping one might reveal another
-            made_leading_change_in_iteration = True
-            while made_leading_change_in_iteration and temp_segment:
-                made_leading_change_in_iteration = False
-                for word_to_remove_spaced in (
-                    self.leading_words_to_strip
-                ):  # Assumes word_to_remove has trailing space
-                    if not word_to_remove_spaced:
-                        continue
-                    # Append trailing space only for alphanumeric word endings so
-                    # elisions like French "l'" / "d'" match directly.
-                    if word_to_remove_spaced[-1].isalnum():
-                        word_to_remove_spaced_adjusted = word_to_remove_spaced + " "
-                    else:
-                        word_to_remove_spaced_adjusted = word_to_remove_spaced
-
-                    if temp_segment.lower().startswith(
-                        word_to_remove_spaced_adjusted.lower()
-                    ):
-                        temp_segment = temp_segment[
-                            len(word_to_remove_spaced_adjusted) :
-                        ].lstrip()
-                        made_leading_change_in_iteration = True
-                        break  # Restart checking leading words from the beginning of the modified segment
+            if self._leading_prefixes:
+                while temp_segment:
+                    lowered = same_length_lower(temp_segment)
+                    if not lowered.startswith(self._leading_prefixes):
+                        break
+                    for prefix in self._leading_prefixes:
+                        if lowered.startswith(prefix):
+                            temp_segment = temp_segment[len(prefix) :].lstrip()
+                            break
 
             # 3. Strip trailing words (case-insensitive match)
-            made_trailing_change_in_iteration = True
-            while made_trailing_change_in_iteration and temp_segment:
-                made_trailing_change_in_iteration = False
-                for word_to_remove_spaced in (
-                    self.trailing_words_to_strip
-                ):  # Assumes word_to_remove has leading space
-                    # Ensure word_to_remove_spaced starts with a space
-                    if not word_to_remove_spaced.startswith(" "):
-                        word_to_remove_spaced_adjusted = " " + word_to_remove_spaced
-                    else:
-                        word_to_remove_spaced_adjusted = word_to_remove_spaced
-
-                    if temp_segment.lower().endswith(
-                        word_to_remove_spaced_adjusted.lower()
-                    ):
-                        temp_segment = temp_segment[
-                            : -len(word_to_remove_spaced_adjusted)
-                        ].rstrip()
-                        made_trailing_change_in_iteration = True
-                        break  # Restart checking trailing words
+            if self._trailing_suffixes:
+                while temp_segment:
+                    lowered = same_length_lower(temp_segment)
+                    if not lowered.endswith(self._trailing_suffixes):
+                        break
+                    for suffix in self._trailing_suffixes:
+                        if lowered.endswith(suffix):
+                            temp_segment = temp_segment[: -len(suffix)].rstrip()
+                            break
 
             if (
                 temp_segment == original_segment_for_pass
@@ -517,18 +506,19 @@ class SentenceChunker(TextChunker):
         if not text.strip():
             return []
 
+        norm_lang = normalize_language_code(lang)
         try:
             # Lazy import pysbd (loads 25+ language modules, adds 30ms to import time)
             import pysbd
 
-            segmenter = pysbd.Segmenter(language=lang, clean=False)
+            segmenter = pysbd.Segmenter(language=norm_lang, clean=False)
             sentences = segmenter.segment(text)
             return [s.strip() for s in sentences if s.strip()]
         except Exception as e:
             logger.warning(
                 "pysbd error for lang '%s' on text '%s...': %s. "
                 "Using fallback sentence splitting.",
-                _sanitize(lang),
+                _sanitize(norm_lang),
                 _sanitize(text[:50]),
                 _sanitize(str(e)),
             )
@@ -728,17 +718,6 @@ _FINE_GRAINED_ABBR_PATTERN = re.compile(
 _FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"\d+[.,]\d+")
 _FINE_GRAINED_PUNCT_SPLIT_PATTERN = re.compile(r"[.,:;?!]\s+")
 
-# Dictionary of coordinating conjunctions for supported languages
-# These are used by ConjunctionChunker to split text at conjunction points
-# All conjunctions must be lowercase
-COORDINATING_CONJUNCTIONS = {
-    "en": ["and", "or", "but"],
-    "de": ["und", "oder", "aber", "sondern"],
-    "fr": ["et", "ou", "mais"],
-    "es": ["y", "e", "o", "u", "pero"],  # 'e' before 'i'/'hi', 'u' before 'o'/'ho'
-    "nl": ["en", "of", "maar"],
-}
-
 # Multi-word progression/transition markers that introduce a second clinical
 # concept. ConjunctionChunker splits before them (defect D2) so co-occurring
 # phenotypes (e.g. "hypotonia progressing to hypertonia") each become a chunk.
@@ -797,7 +776,7 @@ class SlidingWindowSemanticSplitter(TextChunker):
                 "SentenceTransformer model is required for SlidingWindowSemanticSplitter."
             )
         self.model = model
-        self.window_size_tokens = window_size_tokens
+        self.window_size_tokens = max(1, window_size_tokens)
         self.step_size_tokens = max(1, step_size_tokens)  # Ensure step is at least 1
         self.splitting_threshold = splitting_threshold
         self.min_split_segment_length_words = min_split_segment_length_words
@@ -805,6 +784,31 @@ class SlidingWindowSemanticSplitter(TextChunker):
         # Simple whitespace tokenizer. Consider enhancing with spaCy for robustness if needed.
         # Simple tokenizer that removes empty tokens
         self.tokenizer = lambda text: [token for token in text.split() if token]
+
+        # Preload negation-aware merging resources once instead of per split segment.
+        user_config_main = load_user_config()
+        language_resources_section = user_config_main.get("language_resources", {})
+        negation_prefixes = load_language_resource(
+            default_resource_filename="negation_prefixes.json",
+            config_key_for_custom_file="negation_prefixes_file",
+            language_resources_config_section=language_resources_section,
+        )
+        self._neg_standalone_prefixes: frozenset[str] = frozenset(
+            prefix.strip()
+            for prefix in negation_prefixes.get(
+                self.language, negation_prefixes.get("en", [])
+            )
+        )
+        avoid_merge_resources = load_language_resource(
+            default_resource_filename="avoid_merge_after_negation_if_next_is.json",
+            config_key_for_custom_file="avoid_merge_after_negation_file",
+            language_resources_config_section=language_resources_section,
+        )
+        self._avoid_merge_next_starts_with: frozenset[str] = frozenset(
+            avoid_merge_resources.get(
+                self.language, avoid_merge_resources.get("en", [])
+            )
+        )
 
         logger.info(
             "Initialized SlidingWindowSemanticSplitter: "
@@ -1109,37 +1113,8 @@ class SlidingWindowSemanticSplitter(TextChunker):
         if not segments or len(segments) < 2:
             return segments
 
-        # Load user configuration
-        user_config_main = load_user_config()
-        language_resources_section = user_config_main.get("language_resources", {})
-
-        lang_key = self.language.lower()
-
-        # Load negation prefixes from resource files
-        negation_prefixes = load_language_resource(
-            default_resource_filename="negation_prefixes.json",
-            config_key_for_custom_file="negation_prefixes_file",
-            language_resources_config_section=language_resources_section,
-        )
-
-        # Create a clean set of negation prefixes by stripping whitespace
-        current_neg_standalone_prefixes = {
-            prefix.strip()
-            for prefix in negation_prefixes.get(
-                lang_key, negation_prefixes.get("en", [])
-            )
-        }
-
-        # Load words to avoid merging after negation from resource files
-        avoid_merge_resources = load_language_resource(
-            default_resource_filename="avoid_merge_after_negation_if_next_is.json",
-            config_key_for_custom_file="avoid_merge_after_negation_file",
-            language_resources_config_section=language_resources_section,
-        )
-
-        current_avoid_merge_next_starts_with = avoid_merge_resources.get(
-            lang_key, avoid_merge_resources.get("en", [])
-        )
+        current_neg_standalone_prefixes = self._neg_standalone_prefixes
+        current_avoid_merge_next_starts_with = self._avoid_merge_next_starts_with
 
         merged_segments: list[str] = []
         i = 0

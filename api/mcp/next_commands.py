@@ -31,7 +31,7 @@ def after_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         ]
     if not hits:
-        return [cmd("get_capabilities", details=["languages", "models"])]
+        return [cmd("get_capabilities", details=["sample_calls"])]
     top = hits[0]
     return [
         cmd(
@@ -80,7 +80,7 @@ def after_extract(
             entry["label"] = t.get("label") or t.get("name")
         phenotypes.append(entry)
     if not phenotypes:
-        return [cmd("get_capabilities", details=["models"])]
+        return [cmd("get_capabilities", details=["sample_calls"])]
     return [cmd("export_phenopacket", case_id="<case-id>", phenotypes=phenotypes)]
 
 

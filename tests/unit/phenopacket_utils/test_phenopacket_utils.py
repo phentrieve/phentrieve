@@ -1010,3 +1010,203 @@ class TestGetHpoVersionFromDb:
         )
 
         assert _get_hpo_version_from_db(db_file) == "unknown"
+
+
+class TestExportHardeningN4N6N11:
+    """Regression tests for N4 (experiencer filtering), N6 (confidence clamp), N11 (caching/single-pass)."""
+
+    @pytest.mark.parametrize(
+        "experiencer",
+        ["family_history", "Family History", "family_member", "other"],
+    )
+    def test_non_proband_experiencer_filtered_from_phenopacket_and_sidecar(
+        self, experiencer: str
+    ) -> None:
+        chunk_results = [
+            {
+                "chunk_idx": 0,
+                "chunk_text": "His brother has scoliosis.",
+                "start_char": 0,
+                "end_char": 26,
+                "experiencer": experiencer,
+                "matches": [
+                    {
+                        "id": "HP:0002650",
+                        "name": "Scoliosis",
+                        "score": 0.92,
+                        "assertion_status": "affirmed",
+                    }
+                ],
+            },
+            {
+                "chunk_idx": 1,
+                "chunk_text": "The patient has ataxia.",
+                "start_char": 27,
+                "end_char": 50,
+                "experiencer": "proband",
+                "matches": [
+                    {
+                        "id": "HP:0001251",
+                        "name": "Ataxia",
+                        "score": 0.95,
+                        "assertion_status": "affirmed",
+                    }
+                ],
+            },
+        ]
+        bundle = export_phenopacket_bundle(
+            chunk_results=chunk_results,
+            hpo_version="v2026-01-01",
+            phentrieve_version="0.33.0",
+            include_annotation_sidecar=True,
+        )
+        packet = json.loads(bundle["phenopacket_json"])
+        assert [f["type"]["id"] for f in packet["phenotypicFeatures"]] == ["HP:0001251"]
+        assert [a["hpo_id"] for a in bundle["annotation_sidecar"]["annotations"]] == [
+            "HP:0001251"
+        ]
+
+    def test_confidence_is_clamped_and_non_finite_converted_to_none(self) -> None:
+        rec_high = NormalizedPhenotypeExportRecord(
+            hpo_id="HP:0001250",
+            label="Seizure",
+            assertion="affirmed",
+            confidence=1.000001,
+        )
+        rec_low = NormalizedPhenotypeExportRecord(
+            hpo_id="HP:0001251",
+            label="Ataxia",
+            assertion="affirmed",
+            confidence=-0.2,
+        )
+        rec_nan = NormalizedPhenotypeExportRecord(
+            hpo_id="HP:0001945",
+            label="Fever",
+            assertion="affirmed",
+            confidence=float("nan"),
+        )
+        rec_inf = NormalizedPhenotypeExportRecord(
+            hpo_id="HP:0002013",
+            label="Vomiting",
+            assertion="affirmed",
+            confidence=float("inf"),
+        )
+        assert rec_high.confidence == 1.0
+        assert rec_low.confidence == 0.0
+        assert rec_nan.confidence is None
+        assert rec_inf.confidence is None
+
+        # Sidecar validation passes with out-of-range/non-finite input scores
+        bundle = export_phenopacket_bundle(
+            aggregated_results=[
+                {"id": "HP:0001250", "name": "Seizure", "confidence": 1.0000005},
+                {"id": "HP:0001251", "name": "Ataxia", "confidence": float("nan")},
+            ],
+            hpo_version="v2026-01-01",
+            phentrieve_version="0.33.0",
+            include_annotation_sidecar=True,
+        )
+        anns = bundle["annotation_sidecar"]["annotations"]
+        assert anns[0]["confidence"] == 1.0
+        assert "confidence" not in anns[1]
+
+    def test_hpo_version_lookup_is_cached_and_does_not_cache_unknown(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from phentrieve.phenopackets import export_models
+
+        db_file = tmp_path / "hpo.db"
+        db_file.write_bytes(b"v1")
+        calls = 0
+        returned_version: list[str | None] = [None]
+
+        class FakeHPODatabase:
+            def __init__(self, path):
+                nonlocal calls
+                calls += 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get_metadata(self, key):
+                return returned_version[0]
+
+        monkeypatch.setattr(
+            "phentrieve.data_processing.hpo_database.HPODatabase",
+            FakeHPODatabase,
+        )
+        export_models._HPO_VERSION_CACHE.clear()
+
+        # Unknown is not cached
+        assert _get_hpo_version_from_db(db_file) == "unknown"
+        assert calls == 1
+
+        # Valid version is cached across calls
+        returned_version[0] = "v2026-03-01"
+        assert _get_hpo_version_from_db(db_file) == "v2026-03-01"
+        assert _get_hpo_version_from_db(db_file) == "v2026-03-01"
+        assert calls == 2
+
+        # File change invalidates cache
+        db_file.write_bytes(b"v2-longer-content")
+        returned_version[0] = "v2026-04-01"
+        assert _get_hpo_version_from_db(db_file) == "v2026-04-01"
+        assert calls == 3
+
+    def test_export_phenopacket_bundle_single_pass_no_json_loads(
+        self, monkeypatch
+    ) -> None:
+        from phentrieve.phenopackets import sidecar as sidecar_mod
+
+        # Warm the cached schema so sidecar loading does not call json.loads
+        sidecar_mod.load_annotation_sidecar_schema()
+
+        def fail_loads(*args, **kwargs):
+            raise AssertionError("export_phenopacket_bundle should not call json.loads")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(json, "loads", fail_loads)
+            bundle = export_phenopacket_bundle(
+                aggregated_results=[
+                    {"id": "HP:0001250", "name": "Seizure", "confidence": 0.9}
+                ],
+                hpo_version="v2026-01-01",
+                phentrieve_version="0.33.0",
+                phenopacket_id="pkt-single-pass",
+                include_annotation_sidecar=True,
+            )
+
+        assert bundle["annotation_sidecar"]["phenopacket_id"] == "pkt-single-pass"
+        packet = json.loads(bundle["phenopacket_json"])
+        assert packet["id"] == "pkt-single-pass"
+        ref_ids = [r["id"] for r in packet["metaData"]["externalReferences"]]
+        assert "phentrieve:annotation_sidecar" in ref_ids
+
+    def test_mutating_loaded_sidecar_schema_does_not_affect_validation(self) -> None:
+        from phentrieve.phenopackets import sidecar as sidecar_mod
+
+        schema = load_annotation_sidecar_schema()
+        schema["required"].append("nonexistent_mutated_field")
+        schema["properties"].clear()
+
+        # Rebuild validator from cached schema to verify internal cache is untouched
+        sidecar_mod._get_sidecar_validator.cache_clear()
+        fresh_schema = load_annotation_sidecar_schema()
+        assert "nonexistent_mutated_field" not in fresh_schema["required"]
+        assert fresh_schema["properties"]
+
+        sidecar = build_annotation_sidecar(
+            phenopacket_id="pkt-schema-immutable",
+            records=[
+                NormalizedPhenotypeExportRecord(
+                    hpo_id="HP:0001250",
+                    label="Seizure",
+                    assertion="affirmed",
+                )
+            ],
+            generated_by_version="0.33.0",
+        )
+        validate_annotation_sidecar(sidecar)

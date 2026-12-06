@@ -211,4 +211,14 @@ describe('scanPii', () => {
     expect(address).toBeDefined();
     expect(address.end).toBeLessThan(text.indexOf('Seizures'));
   });
+
+  it('handles pathological email-like input in linear time without catastrophic backtracking', () => {
+    const pathological = `user@${'a.'.repeat(2500)}!`;
+    const started = performance.now();
+    const result = scanPii(pathological, { locale: 'en' });
+    const elapsedMs = performance.now() - started;
+
+    expect(result.summary.high.email).toBeUndefined();
+    expect(elapsedMs).toBeLessThan(200);
+  });
 });

@@ -129,16 +129,48 @@ def test_diagnostics_reports_cold_then_loaded_subsystems(monkeypatch):
     assert cold["status"] == "ok"  # cold is not an error
 
     # Warm: a search has populated the dependency caches.
+    from phentrieve.config import DEFAULT_MULTI_VECTOR
+    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+
+    default_key = dependencies.retriever_cache_key_for(
+        resolve_retrieval_model_policy(DEFAULT_MODEL).model_name,
+        DEFAULT_MULTI_VECTOR,
+    )
     monkeypatch.setattr(
         dependencies, "LOADED_SBERT_MODELS", {DEFAULT_MODEL: object()}, raising=False
     )
     monkeypatch.setattr(
-        dependencies, "LOADED_RETRIEVERS", {("idx",): object()}, raising=False
+        dependencies, "LOADED_RETRIEVERS", {default_key: object()}, raising=False
     )
 
     warm = service_adapters.diagnostics_service()
     assert warm["subsystems"]["embedding_model"] == "loaded"
     assert warm["subsystems"]["vector_index"] == "loaded"
+
+
+def test_diagnostics_probes_default_retriever_and_llm_api_keys(monkeypatch):
+    """M9: vector_index uses default_retriever_loaded(); llm_backend probes API keys."""
+    from api import dependencies
+
+    monkeypatch.setattr(service_adapters, "_probe_ontology_data", lambda: "ok")
+    monkeypatch.setattr(dependencies, "LOADED_SBERT_MODELS", {}, raising=False)
+    monkeypatch.setattr(dependencies, "MODEL_LOADING_STATUS", {}, raising=False)
+    monkeypatch.setattr("phentrieve.embeddings._MODEL_REGISTRY", {}, raising=False)
+    # Non-default retriever key must still report cold.
+    monkeypatch.setattr(
+        dependencies, "LOADED_RETRIEVERS", {"retriever_for_other_multi=True": object()}
+    )
+    for var in ("PHENTRIEVE_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    unconfigured = service_adapters.diagnostics_service()
+    assert unconfigured["subsystems"]["vector_index"] == "cold"
+    assert unconfigured["subsystems"]["llm_backend"] == "unconfigured"
+    assert unconfigured["status"] == "ok"  # unconfigured is not an error
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    configured = service_adapters.diagnostics_service()
+    assert configured["subsystems"]["llm_backend"] == "configured"
 
 
 def test_diagnostics_reports_loading_state(monkeypatch):
@@ -540,6 +572,9 @@ def test_extract_llm_store_failure_is_temporarily_unavailable(monkeypatch):
     from api.llm_quota import QuotaStoreUnavailableError
 
     monkeypatch.setattr(api_config, "PHENTRIEVE_LLM_QUOTA_ENFORCE", "true")
+    monkeypatch.setattr(
+        service_adapters, "get_http_request", lambda: _http_request("203.0.113.5")
+    )
 
     def broken(**_kwargs):
         raise QuotaStoreUnavailableError("db down")
@@ -548,3 +583,366 @@ def test_extract_llm_store_failure_is_temporarily_unavailable(monkeypatch):
     with pytest.raises(McpToolError) as excinfo:
         _call_llm_service(_llm_ok_service)
     assert excinfo.value.error_code == "upstream_unavailable"
+
+
+def test_mcp_quota_subject_fails_closed_without_http_request(monkeypatch):
+    """M8: missing HTTP request context fails closed instead of using mcp:stdio."""
+
+    def no_request():
+        raise RuntimeError("No active HTTP request")
+
+    monkeypatch.setattr(service_adapters, "get_http_request", no_request)
+    with pytest.raises(McpToolError) as excinfo:
+        service_adapters._mcp_quota_subject_key()
+    assert excinfo.value.error_code == "upstream_unavailable"
+
+
+def test_duplicate_sync_retriever_loader_deleted():
+    """M3: duplicate sync retriever/model loader helpers removed."""
+    for name in (
+        "_DEFAULT_RETRIEVER_LOCK",
+        "_load_default_embedding_model",
+        "_cached_default_retriever",
+        "_cached_retriever_kwargs",
+    ):
+        assert not hasattr(service_adapters, name)
+
+
+def test_extract_llm_checks_quota_before_loading_retriever_and_refunds_on_load_fail(
+    monkeypatch, tmp_path
+):
+    """M3: LLM quota is checked before retriever load, and load failure refunds quota."""
+    import anyio.from_thread
+
+    import api.config as api_config
+    from api.llm_quota import QuotaExceededError
+
+    monkeypatch.setattr(api_config, "PHENTRIEVE_LLM_QUOTA_ENFORCE", "true")
+    monkeypatch.setattr(api_config, "PHENTRIEVE_LLM_DAILY_LIMIT", 1)
+    monkeypatch.setattr(
+        api_config, "PHENTRIEVE_LLM_QUOTA_DB_PATH", str(tmp_path / "q.db")
+    )
+    monkeypatch.setattr(
+        service_adapters, "get_http_request", lambda: _http_request("203.0.113.5")
+    )
+
+    events: list[str] = []
+
+    def fail_retriever(fn, *_args, **_kwargs):
+        events.append("load_retriever")
+        raise RuntimeError("retriever unavailable")
+
+    monkeypatch.setattr(anyio.from_thread, "run", fail_retriever)
+
+    # First call: quota reserved, retriever load fails -> quota refunded!
+    with pytest.raises(RuntimeError, match="retriever unavailable"):
+        extract_hpo_terms_llm_service(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            llm_mode="two_phase",
+            llm_internal_mode="whole_document_grounded",
+            allow_standard_fallback=False,
+        )
+    assert events == ["load_retriever"]
+
+    # Refunded unit is still available to spend.
+    assert _call_llm_service(_llm_ok_service)["meta"]["quota_remaining"] == 0
+
+    # Now quota is exhausted -> retriever load must NOT be attempted!
+    events.clear()
+    with pytest.raises(QuotaExceededError):
+        extract_hpo_terms_llm_service(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            llm_mode="two_phase",
+            llm_internal_mode="whole_document_grounded",
+            allow_standard_fallback=False,
+        )
+    assert events == []
+
+
+def test_standard_fallback_resolves_retriever_before_acquiring_slot(monkeypatch):
+    """M3: _standard_fallback_result resolves retriever before acquiring inference_slots."""
+    import anyio.from_thread
+
+    from api import dependencies
+    from api.services import text_processing_execution
+
+    order: list[str] = []
+    fake_retriever = type("R", (), {"model": object()})()
+
+    def fake_from_thread_run(fn, *_args, **_kwargs):
+        if fn is dependencies.get_dense_retriever_dependency:
+            order.append("retriever")
+            return fake_retriever
+        if fn == text_processing_execution.inference_slots.acquire:
+            order.append("acquire_slot")
+            return None
+        return None
+
+    monkeypatch.setattr(anyio.from_thread, "run", fake_from_thread_run)
+    monkeypatch.setattr(
+        anyio.from_thread,
+        "run_sync",
+        lambda fn, *_a, **_kw: order.append("release_slot"),
+    )
+    monkeypatch.setattr(
+        service_adapters,
+        "run_full_text_service",
+        lambda **_kwargs: {
+            "meta": {},
+            "processed_chunks": [],
+            "aggregated_hpo_terms": [],
+        },
+    )
+
+    service_adapters._standard_fallback_result(
+        text="hi",
+        language="en",
+        include_details=False,
+        include_chunk_positions=False,
+        num_results_per_chunk=5,
+        chunk_retrieval_threshold=0.5,
+        fallback_meta={"fallback_reason": "test"},
+        service=service_adapters.run_full_text_service,
+    )
+    assert order == ["retriever", "acquire_slot", "release_slot"]
+
+
+def test_coerce_export_phenotype_preserves_evidence_and_validates_chunk_ids():
+    """M6: forwards certainty/evidence_text/text_attributions and validates chunk_ids."""
+    coerced = _coerce_export_phenotype(
+        ExportPhenotypeRequest,
+        {
+            "hpo_id": "HP:0001250",
+            "label": "Seizure",
+            "assertion": "affirmed",
+            "certainty": "confirmed",
+            "evidence_text": "generalized tonic-clonic seizure",
+            "chunk_ids": [True, 1, False, 3],
+            "text_attributions": [
+                {
+                    "chunk_idx": 0,
+                    "start_char": 0,
+                    "end_char": 7,
+                    "matched_text_in_chunk": "Seizure",
+                }
+            ],
+        },
+        0,
+    )
+    assert coerced.certainty == "confirmed"
+    assert coerced.evidence_text == "generalized tonic-clonic seizure"
+    assert coerced.source_chunk_ids == [1, 3]
+    assert len(coerced.text_attributions) == 1
+    assert coerced.text_attributions[0].chunk_id == 1
+
+    with pytest.raises(McpToolError) as ei:
+        _coerce_export_phenotype(
+            ExportPhenotypeRequest,
+            {"hpo_id": "HP:0001250", "chunk_ids": "1,2"},
+            0,
+        )
+    assert ei.value.error_code == "invalid_input"
+
+    with pytest.raises(McpToolError) as ei2:
+        _coerce_export_phenotype(
+            ExportPhenotypeRequest,
+            {"hpo_id": "HP:0001250", "text_attributions": "bad"},
+            0,
+        )
+    assert ei2.value.error_code == "invalid_input"
+
+
+@pytest.mark.asyncio
+async def test_search_hpo_terms_service_passes_timeout(monkeypatch):
+    """M7: search_hpo_terms_service enforces 30.0s timeout on run_inference_in_thread."""
+    from api import dependencies
+    from api.services import text_processing_execution
+
+    captured: dict[str, object] = {}
+
+    async def fake_retriever(**_kwargs):
+        return object()
+
+    async def fake_run(fn, **kwargs):
+        captured.update(kwargs)
+        return {"results": []}
+
+    monkeypatch.setattr(dependencies, "get_dense_retriever_dependency", fake_retriever)
+    monkeypatch.setattr(text_processing_execution, "run_inference_in_thread", fake_run)
+
+    await service_adapters.search_hpo_terms_service(
+        text="seizures",
+        language="en",
+        num_results=5,
+        similarity_threshold=0.3,
+        include_details=False,
+    )
+    assert captured["timeout_seconds"] == 30.0
+
+
+def test_extract_llm_retriever_503_reraises_and_refunds_without_fallback(
+    monkeypatch, tmp_path
+):
+    """Retriever 503 must refund quota and propagate as upstream_unavailable, not fallback."""
+    import asyncio
+
+    import anyio.from_thread
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    import api.config as api_config
+    from api.mcp.envelope import run_mcp_tool
+
+    monkeypatch.setattr(api_config, "PHENTRIEVE_LLM_QUOTA_ENFORCE", "true")
+    monkeypatch.setattr(api_config, "PHENTRIEVE_LLM_DAILY_LIMIT", 1)
+    monkeypatch.setattr(
+        api_config, "PHENTRIEVE_LLM_QUOTA_DB_PATH", str(tmp_path / "q.db")
+    )
+    monkeypatch.setattr(
+        service_adapters, "get_http_request", lambda: _http_request("203.0.113.5")
+    )
+
+    fallback_called = False
+
+    def fail_fallback(**_kwargs):
+        nonlocal fallback_called
+        fallback_called = True
+        raise AssertionError("fallback must not run on retriever 503")
+
+    monkeypatch.setattr(service_adapters, "_standard_fallback_result", fail_fallback)
+
+    def raise_503(_fn, *_args, **_kwargs):
+        raise StarletteHTTPException(status_code=503, detail="Vector index unavailable")
+
+    monkeypatch.setattr(anyio.from_thread, "run", raise_503)
+
+    with pytest.raises(StarletteHTTPException) as excinfo:
+        extract_hpo_terms_llm_service(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            llm_mode="two_phase",
+            llm_internal_mode="whole_document_grounded",
+            allow_standard_fallback=True,
+        )
+    assert excinfo.value.status_code == 503
+    assert fallback_called is False
+
+    # Verify run_mcp_tool maps the re-raised 503 to retryable upstream_unavailable.
+    async def _call_through_envelope():
+        return extract_hpo_terms_llm_service(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            llm_mode="two_phase",
+            llm_internal_mode="whole_document_grounded",
+            allow_standard_fallback=True,
+        )
+
+    tool_result = asyncio.run(
+        run_mcp_tool("extract_hpo_terms_llm", _call_through_envelope)
+    )
+    envelope = tool_result.structured_content
+    assert envelope["success"] is False
+    assert envelope["error_code"] == "upstream_unavailable"
+    assert envelope["retryable"] is True
+
+    # Quota was refunded on both 503s, so the unit is still available.
+    assert _call_llm_service(_llm_ok_service)["meta"]["quota_remaining"] == 0
+
+
+def test_standard_fallback_aborts_when_cancelled_after_retriever_or_slot(monkeypatch):
+    """Abandoned fallback threads stop before inference and release any acquired slot."""
+    import anyio.from_thread
+
+    from api import dependencies
+    from api.services import text_processing_execution
+    from phentrieve.text_processing.full_text_service import LLMCancelToken
+
+    # Case 1: cancelled while resolving retriever -> raises before acquiring slot.
+    token1 = LLMCancelToken()
+    events1: list[str] = []
+
+    def run_cancel_on_retriever(fn, *_args, **_kwargs):
+        if fn is dependencies.get_dense_retriever_dependency:
+            events1.append("retriever")
+            token1.set()
+            return type("R", (), {"model": object()})()
+        events1.append("unexpected_acquire")
+        return None
+
+    monkeypatch.setattr(anyio.from_thread, "run", run_cancel_on_retriever)
+    monkeypatch.setattr(
+        service_adapters,
+        "run_full_text_service",
+        lambda **_kwargs: events1.append("service") or {},
+    )
+
+    with pytest.raises(TimeoutError):
+        service_adapters._standard_fallback_result(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            fallback_meta={"fallback_reason": "test"},
+            service=service_adapters.run_full_text_service,
+            cancel_event=token1,
+        )
+    assert events1 == ["retriever"]
+
+    # Case 2: cancelled while waiting for inference slot -> raises and releases slot.
+    token2 = LLMCancelToken()
+    events2: list[str] = []
+
+    def run_cancel_on_slot(fn, *_args, **_kwargs):
+        if fn is dependencies.get_dense_retriever_dependency:
+            events2.append("retriever")
+            return type("R", (), {"model": object()})()
+        if fn == text_processing_execution.inference_slots.acquire:
+            events2.append("acquire_slot")
+            token2.set()
+            return None
+        return None
+
+    monkeypatch.setattr(anyio.from_thread, "run", run_cancel_on_slot)
+    monkeypatch.setattr(
+        anyio.from_thread,
+        "run_sync",
+        lambda fn, *_a, **_kw: events2.append("release_slot"),
+    )
+    monkeypatch.setattr(
+        service_adapters,
+        "run_full_text_service",
+        lambda **_kwargs: events2.append("service") or {},
+    )
+
+    with pytest.raises(TimeoutError):
+        service_adapters._standard_fallback_result(
+            text="hi",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            fallback_meta={"fallback_reason": "test"},
+            service=service_adapters.run_full_text_service,
+            cancel_event=token2,
+        )
+    assert events2 == ["retriever", "acquire_slot", "release_slot"]

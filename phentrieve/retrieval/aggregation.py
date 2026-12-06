@@ -271,9 +271,15 @@ def validate_custom_formula(formula: str) -> None:
     """Validate a custom aggregation formula string against AST rules and probe inputs."""
     _parse_formula(formula)
     for label_score, synonym_scores, definition_score in (
-        (0.8, [0.5], 0.4),
+        (0.0, [0.0], 0.0),
         (0.8, [0.0], 0.0),
+        (0.0, [0.5], 0.0),
+        (0.0, [0.0], 0.4),
+        (0.8, [0.5], 0.0),
+        (0.8, [0.0], 0.4),
         (0.0, [0.5], 0.4),
+        (0.8, [0.5], 0.4),
+        (0.5, [0.5], 0.5),
     ):
         _evaluate_custom_formula(formula, label_score, synonym_scores, definition_score)
 

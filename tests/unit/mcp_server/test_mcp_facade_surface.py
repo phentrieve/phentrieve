@@ -47,3 +47,14 @@ def test_server_has_instructions_and_resources_and_prompts():
         "review_hpo_research_annotations",
         "extract_research_case_phenotypes",
     }
+
+
+def test_facade_uses_settings_name_and_dead_helpers_removed(monkeypatch):
+    """M12: facade honors settings.name; unused description & resource helper deleted."""
+    from api.mcp import config, resources
+
+    assert not hasattr(config.MCPSettings, "description")
+    assert not hasattr(resources, "get_capabilities_resource")
+    monkeypatch.setattr(config.settings, "name", "custom-phentrieve")
+    mcp = create_phentrieve_mcp()
+    assert mcp.name == "custom-phentrieve"

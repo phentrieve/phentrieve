@@ -12,7 +12,12 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from phentrieve.config import DEFAULT_COMPONENT_WEIGHTS as CONFIG_WEIGHTS
+from phentrieve.config import (
+    DEFAULT_COMPONENT_WEIGHTS as CONFIG_WEIGHTS,
+)
+from phentrieve.config import (
+    MULTI_VECTOR_RESULT_MULTIPLIER,
+)
 from phentrieve.embeddings import clear_model_registry, load_embedding_model
 from phentrieve.indexing.chromadb_indexer import _resolve_model_dimension
 from phentrieve.phenopackets.ontospan_export import _declared_matches_slice
@@ -126,6 +131,8 @@ def test_load_term_details_uses_shared_database(tmp_path: Path) -> None:
     fake_db.get_terms_by_ids.return_value = {
         "HP:0001": {"synonyms": ["S1"], "definition": "Def"}
     }
+    fake_shared = MagicMock()
+    fake_shared.acquire.return_value.__enter__.return_value = fake_db
     with (
         patch(
             "phentrieve.text_processing._hpo_extraction_helpers.resolve_data_path",
@@ -133,12 +140,12 @@ def test_load_term_details_uses_shared_database(tmp_path: Path) -> None:
         ),
         patch(
             "phentrieve.text_processing._hpo_extraction_helpers.get_shared_database",
-            return_value=fake_db,
-        ) as mock_shared,
+            fake_shared,
+        ),
     ):
         syns, defs = load_term_details({"HP:0001"}, include_details=True)
 
-    mock_shared.assert_called_once_with(str(db_file))
+    fake_shared.acquire.assert_called_once_with(str(db_file))
     assert syns == {"HP:0001": ["S1"]}
     assert defs == {"HP:0001": "Def"}
 
@@ -353,8 +360,10 @@ def test_dense_retriever_space_warning_max_seq_warning_and_label_only_filter(
         assert any("max_seq_length" in r.message for r in caplog.records)
 
     label_call = fake_collection.query.call_args.kwargs
-    assert label_call["where"] == {"component": "label"}
-    assert label_call["n_results"] == 3 * 3  # raw_n_results=n_results, query_batch x3
+    # Avoid pushing `where={"component": "label"}` to ChromaDB 1.5.x (13-32x slower).
+    assert "where" not in label_call
+    assert label_call["n_results"] == 3 * MULTI_VECTOR_RESULT_MULTIPLIER * 3
+    assert label_call["include"] == ["metadatas", "distances"]
 
     fake_collection.query.reset_mock()
     retriever.query_multi_vector(
@@ -364,6 +373,8 @@ def test_dense_retriever_space_warning_max_seq_warning_and_label_only_filter(
     )
     ls_call = fake_collection.query.call_args.kwargs
     assert "where" not in ls_call
+    assert ls_call["n_results"] == 3 * MULTI_VECTOR_RESULT_MULTIPLIER * 3
+    assert ls_call["include"] == ["metadatas", "distances"]
 
 
 def test_dense_retriever_connect_collection_and_large_subtree_fallback(
@@ -426,7 +437,7 @@ def test_dense_retriever_connect_collection_and_large_subtree_fallback(
     )
     assert mv_res[0]["hpo_id"] == "HP:0000001"
     mv_call = fake_collection.query.call_args.kwargs
-    assert mv_call["where"] == {"component": "label"}
+    assert "where" not in mv_call
     assert mv_call["n_results"] >= 25 * 3
 
 

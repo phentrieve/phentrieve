@@ -195,6 +195,7 @@ async def run_hpo_query(
 
     # Call the core HPO retrieval logic
     # Blocking model inference: keep it off the event loop and bounded by inference_slots.
+    timeout_seconds = 30.0 if len(request.text) < 500 else 60.0
     try:
         query_results_dict = await run_inference_in_thread(
             lambda: execute_hpo_retrieval_for_api(
@@ -216,8 +217,19 @@ async def run_hpo_query(
                 or DEFAULT_AGGREGATION_STRATEGY,
                 component_weights=request.component_weights,
                 custom_formula=request.custom_formula,
-            )
+            ),
+            timeout_seconds=timeout_seconds,
         )
+    except TimeoutError as exc:
+        logger.error(
+            "API: Query timed out after %ss (text length: %s chars)",
+            timeout_seconds,
+            len(request.text),
+        )
+        raise HTTPException(
+            status_code=504,
+            detail=f"HPO query timed out after {int(timeout_seconds)} seconds.",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

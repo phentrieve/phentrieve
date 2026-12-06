@@ -362,3 +362,29 @@ class TestAggregateMultiVectorResults:
 
         assert len(aggregated) == 1
         assert aggregated[0]["hpo_id"] == "HP:0001"
+
+
+class TestValidateCustomFormulaProbes:
+    """Regression tests for expanded validate_custom_formula probe matrix (R10)."""
+
+    @pytest.mark.parametrize(
+        "bad_formula",
+        [
+            "1 / definition",
+            "1 / max(synonyms)",
+            "1 / label",
+            "1 / (label + max(synonyms))",
+            "1 / (label + definition)",
+            "1 / (max(synonyms) + definition)",
+            "1 / (label + max(synonyms) + definition)",
+            "1 / (label - max(synonyms))",
+            "1 / (label - definition)",
+        ],
+    )
+    def test_validate_custom_formula_rejects_division_by_zero_across_probe_matrix(
+        self, bad_formula
+    ):
+        from phentrieve.retrieval.aggregation import validate_custom_formula
+
+        with pytest.raises(ValueError):
+            validate_custom_formula(bad_formula)

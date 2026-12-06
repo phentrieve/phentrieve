@@ -64,6 +64,11 @@ def load_language_resource(
 
     cache_key = f"{default_resource_filename}:{custom_file_path_str}"
 
+    # Lock-free fast-path read for warm cache hits (double-checked locking).
+    cached = _RESOURCE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     # Serialize cache lookup and cold load across worker threads.
     with _RESOURCE_CACHE_LOCK:
         cached = _RESOURCE_CACHE.get(cache_key)

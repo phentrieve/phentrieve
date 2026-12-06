@@ -238,9 +238,30 @@ def _resolve_allowed_origins() -> list[str]:
             if origin.strip()
         ]
     else:
-        base_origins = get_api_config_value(
-            "cors", _DEFAULT_CORS_ORIGINS, "allowed_origins"
+        base_origins = list(
+            get_api_config_value("cors", _DEFAULT_CORS_ORIGINS, "allowed_origins")
         )
+
+    # In production without explicit ALLOWED_ORIGINS, drop localhost defaults
+    # so allow_credentials=True does not trust local processes.
+    env_name = (
+        (os.getenv("PHENTRIEVE_ENV") or os.getenv("ENV") or "development")
+        .strip()
+        .lower()
+    )
+    if env_name == "production" and not os.getenv("ALLOWED_ORIGINS"):
+        base_origins = [
+            origin
+            for origin in base_origins
+            if not origin.startswith(
+                (
+                    "http://localhost",
+                    "https://localhost",
+                    "http://127.0.0.1",
+                    "https://127.0.0.1",
+                )
+            )
+        ]
 
     # Append extra origins if provided (production use case)
     extra_origins_env = os.getenv("CORS_EXTRA_ORIGINS", "")
@@ -248,31 +269,6 @@ def _resolve_allowed_origins() -> list[str]:
         extra_origins = [
             origin.strip() for origin in extra_origins_env.split(",") if origin.strip()
         ]
-        # In production, when explicit external origins are configured via
-        # CORS_EXTRA_ORIGINS without ALLOWED_ORIGINS, drop localhost defaults
-        # so allow_credentials=True does not trust local processes.
-        env_name = (
-            (os.getenv("PHENTRIEVE_ENV") or os.getenv("ENV") or "development")
-            .strip()
-            .lower()
-        )
-        if (
-            env_name == "production"
-            and not os.getenv("ALLOWED_ORIGINS")
-            and extra_origins
-        ):
-            base_origins = [
-                origin
-                for origin in base_origins
-                if not origin.startswith(
-                    (
-                        "http://localhost",
-                        "https://localhost",
-                        "http://127.0.0.1",
-                        "https://127.0.0.1",
-                    )
-                )
-            ]
         # Use set to deduplicate while preserving order
         seen = set(base_origins)
         for origin in extra_origins:
@@ -376,7 +372,7 @@ PHENTRIEVE_SMTP_PASSWORD: str = os.getenv("PHENTRIEVE_SMTP_PASSWORD", "")
 PHENTRIEVE_SMTP_TLS: str = os.getenv("PHENTRIEVE_SMTP_TLS", "starttls").lower()
 PHENTRIEVE_PUBLIC_BASE_URL: str = os.getenv(
     "PHENTRIEVE_PUBLIC_BASE_URL", "http://localhost:5734"
-)
+).rstrip("/")
 
 # Quota: authenticated (verified) users get a higher daily LLM limit.
 PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT: int = _env_int(

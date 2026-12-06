@@ -245,6 +245,7 @@ def _build_grounded_chunks(
     chunking_pipeline_config: list[dict[str, Any]] | None,
     assertion_config: dict[str, Any] | None,
     retrieval_model_name: str,
+    sbert_model_for_semantic_chunking: Any | None = None,
 ) -> list[dict[str, Any]]:
     return [
         {
@@ -261,6 +262,7 @@ def _build_grounded_chunks(
             chunking_pipeline_config=chunking_pipeline_config,
             assertion_config=assertion_config,
             retrieval_model_name=retrieval_model_name,
+            sbert_model_for_semantic_chunking=sbert_model_for_semantic_chunking,
         )
     ]
 
@@ -400,443 +402,522 @@ def run_llm_benchmark(
         seed=resolved_request.seed if resolved_request else llm_seed,
     )
     provider = get_llm_provider(**provider_factory_kwargs)
-    resolved_provider_name = getattr(
-        provider, "provider_name", llm_provider or DEFAULT_PROVIDER_NAME
-    )
-    resolved_model_name = getattr(provider, "model_name", llm_model)
-    resolved_base_url = getattr(provider, "base_url", None)
-    if not isinstance(resolved_base_url, str) or not resolved_base_url:
-        resolved_base_url = llm_base_url
-    if resolved_request is not None and (
-        resolved_provider_name != resolved_request.provider
-        or resolved_model_name != resolved_request.model
-        or resolved_base_url != resolved_request.base_url
-    ):
-        raise ValueError("Provider runtime identity mismatch with resolved request")
-    logger.debug(
-        "Initialized benchmark pipeline for model=%s mode=%s",
-        llm_model,
-        llm_mode,
-    )
-
-    restored_state = _restore_checkpoint_state(
-        checkpoint_state=checkpoint_state,
-        documents=documents,
-    )
-    assertion_results: list[ExtractionResult] = restored_state["assertion_results"]
-    id_only_results: list[ExtractionResult] = restored_state["id_only_results"]
-    results: list[dict[str, Any]] = restored_state["results"]
-    prediction_records: list[dict[str, Any]] = restored_state["prediction_records"]
-    total_prompt_tokens = restored_state["total_prompt_tokens"]
-    total_completion_tokens = restored_state["total_completion_tokens"]
-    total_api_calls = restored_state["total_api_calls"]
-    prior_wall_clock_seconds = restored_state["wall_clock_seconds"]
-    completed_case_indexes: set[int] = restored_state["completed_case_indexes"]
-
-    if completed_case_indexes:
-        logger.info(
-            "Resuming LLM benchmark from checkpoint: completed_cases=%d remaining_cases=%d",
-            len(completed_case_indexes),
-            max(len(documents) - len(completed_case_indexes), 0),
+    run_energy_tracker: Any = None
+    run_energy_stopped = True
+    try:
+        resolved_provider_name = getattr(
+            provider, "provider_name", llm_provider or DEFAULT_PROVIDER_NAME
+        )
+        resolved_model_name = getattr(provider, "model_name", llm_model)
+        resolved_base_url = getattr(provider, "base_url", None)
+        if not isinstance(resolved_base_url, str) or not resolved_base_url:
+            resolved_base_url = llm_base_url
+        if resolved_request is not None and (
+            resolved_provider_name != resolved_request.provider
+            or resolved_model_name != resolved_request.model
+            or resolved_base_url != resolved_request.base_url
+        ):
+            raise ValueError("Provider runtime identity mismatch with resolved request")
+        logger.debug(
+            "Initialized benchmark pipeline for model=%s mode=%s",
+            llm_model,
+            llm_mode,
         )
 
-    benchmark_start_time = time.perf_counter()
-    run_energy_tracker = energy.create_energy_tracker(
-        resolved_accounting_config.energy_accounting
-    )
-    run_energy_tracker.start_run()
-    evaluator = CorpusExtractionMetrics(averaging=DEFAULT_METRIC_AVERAGING)
+        restored_state = _restore_checkpoint_state(
+            checkpoint_state=checkpoint_state,
+            documents=documents,
+        )
+        assertion_results: list[ExtractionResult] = restored_state["assertion_results"]
+        id_only_results: list[ExtractionResult] = restored_state["id_only_results"]
+        results: list[dict[str, Any]] = restored_state["results"]
+        prediction_records: list[dict[str, Any]] = restored_state["prediction_records"]
+        total_prompt_tokens = restored_state["total_prompt_tokens"]
+        total_completion_tokens = restored_state["total_completion_tokens"]
+        total_api_calls = restored_state["total_api_calls"]
+        prior_wall_clock_seconds = restored_state["wall_clock_seconds"]
+        completed_case_indexes: set[int] = restored_state["completed_case_indexes"]
 
-    with _temporary_prompt_templates_dir(prompt_templates_dir):
-        tool_executor = None
-        if _retrieval_asset_identity is not None:
-            tool_executor = ToolExecutor(
-                model_name=_retrieval_asset_identity.embedding_model,
-                model_revision=_retrieval_asset_identity.model_revision or None,
-                trust_remote_code=_retrieval_asset_identity.trust_remote_code,
-                code_revision=_retrieval_asset_identity.code_revision,
-                index_dir=_retrieval_index_dir,
-                multi_vector=_retrieval_asset_identity.asset_type == "multi_vector",
-            )
-        pipeline_kwargs: dict[str, Any] = {"provider": provider}
-        if tool_executor is not None:
-            pipeline_kwargs["tool_executor"] = tool_executor
-        pipeline = TwoPhaseLLMPipeline(
-            **_build_provider_factory_kwargs(TwoPhaseLLMPipeline, **pipeline_kwargs)
-        )
-        config = LLMPipelineConfig(
-            provider=resolved_provider_name,
-            model=resolved_model_name,
-            base_url=resolved_base_url,
-            mode=llm_mode,
-            language=language,
-            seed=llm_seed,
-            capture_phase1_debug=capture_phase1_debug,
-        )
-        if len(completed_case_indexes) < len(documents) and hasattr(pipeline, "warmup"):
-            logger.info("Benchmark warmup start: language=%s", language)
-            warmup_start_time = time.perf_counter()
-            pipeline.warmup(language=language)
+        if completed_case_indexes:
             logger.info(
-                "Benchmark warmup complete: language=%s elapsed=%.3fs",
-                language,
-                time.perf_counter() - warmup_start_time,
+                "Resuming LLM benchmark from checkpoint: completed_cases=%d remaining_cases=%d",
+                len(completed_case_indexes),
+                max(len(documents) - len(completed_case_indexes), 0),
             )
 
-        for index, document in enumerate(documents, start=1):
-            if index in completed_case_indexes:
-                continue
+        benchmark_start_time = time.perf_counter()
+        run_energy_tracker = energy.create_energy_tracker(
+            resolved_accounting_config.energy_accounting
+        )
+        run_energy_tracker.start_run()
+        run_energy_stopped = False
+        evaluator = CorpusExtractionMetrics(averaging=DEFAULT_METRIC_AVERAGING)
 
-            doc_id = str(document["id"])
-            logger.info(
-                "Benchmark document start: %d/%d doc_id=%s",
-                index,
-                len(documents),
-                doc_id,
-            )
-            gold_terms = parse_gold_terms(document["gold_hpo_terms"])
-            gold_ids_only = [
-                (hpo_id, DEFAULT_ID_ONLY_ASSERTION) for hpo_id, _ in gold_terms
-            ]
-            doc_energy_tracker = None
-            if resolved_accounting_config.energy_accounting.per_document_energy:
-                doc_energy_tracker = energy.create_energy_tracker(
-                    resolved_accounting_config.energy_accounting
+        with _temporary_prompt_templates_dir(prompt_templates_dir):
+            tool_executor = None
+            if _retrieval_asset_identity is not None:
+                tool_executor = ToolExecutor(
+                    model_name=_retrieval_asset_identity.embedding_model,
+                    model_revision=_retrieval_asset_identity.model_revision or None,
+                    trust_remote_code=_retrieval_asset_identity.trust_remote_code,
+                    code_revision=_retrieval_asset_identity.code_revision,
+                    index_dir=_retrieval_index_dir,
+                    multi_vector=_retrieval_asset_identity.asset_type == "multi_vector",
                 )
-                doc_energy_tracker.start_run()
-            doc_start_time = time.perf_counter()
-            grounded_chunks: list[dict[str, Any]] = []
-            extraction_groups: list[dict[str, Any]] = []
-            active_extraction_groups: list[dict[str, Any]] = []
-            try:
-                if llm_internal_mode == "whole_document_grounded":
-                    try:
-                        grounded_retrieval_model = (
-                            _retrieval_asset_identity.embedding_model
-                            if _retrieval_asset_identity is not None
-                            else DEFAULT_MODEL
-                        )
-                        grounded_chunks = _build_grounded_chunks(
-                            text=document["text"],
-                            language=language,
-                            chunking_pipeline_config=None,
-                            assertion_config={"disable": True},
-                            retrieval_model_name=grounded_retrieval_model,
-                        )
-                        token_count_fn = getattr(provider, "count_tokens", None)
-                        if callable(token_count_fn):
-                            extraction_prompt = get_prompt(
-                                AnnotationMode.TWO_PHASE, language
-                            )
-                            grounded_chunk_models = [
-                                GroundedChunk(
-                                    chunk_id=int(chunk["chunk_id"]),
-                                    text=str(chunk.get("text", "")),
-                                    start_char=chunk.get("start_char"),
-                                    end_char=chunk.get("end_char"),
-                                    status=str(chunk.get("status", "unknown")),
-                                    prompt_text=chunk.get("prompt_text"),
-                                )
-                                for chunk in grounded_chunks
-                            ]
-                            try:
-                                user_prompt = _render_phase1_user_prompt(
-                                    extraction_prompt=extraction_prompt,
-                                    text=document["text"],
-                                    grounded_chunks=grounded_chunks,
-                                )
-                                system_prompt = extraction_prompt.render_system_prompt()
-                                max_phase1_input_tokens = 30000
-                                if (
-                                    isinstance(provider, LLMProvider)
-                                    and isinstance(system_prompt, str)
-                                    and isinstance(user_prompt, str)
-                                    and len(system_prompt) + len(user_prompt)
-                                    <= max_phase1_input_tokens * 2
-                                ):
-                                    total_tokens = 0
-                                else:
-                                    token_counts = provider.count_tokens(
-                                        system_prompt=system_prompt,
-                                        user_prompt=user_prompt,
-                                    )
-                                    total_tokens = int(
-                                        token_counts.get("total_tokens")
-                                        or token_counts.get("prompt_tokens")
-                                        or 0
-                                    )
-                                if total_tokens > max_phase1_input_tokens:
-                                    extraction_groups = [
-                                        asdict(group)
-                                        for group in build_extraction_groups(
-                                            grounded_chunks=grounded_chunk_models,
-                                            provider=provider,
-                                            system_prompt=system_prompt,
-                                            max_prompt_tokens=max_phase1_input_tokens,
-                                        )
-                                    ]
-                                    active_extraction_groups = (
-                                        extraction_groups
-                                        if len(extraction_groups) > 1
-                                        else []
-                                    )
-                            except (NotImplementedError, TypeError):
-                                extraction_groups = []
-                                active_extraction_groups = []
-                    except Exception as exc:
-                        raise LLMPipelinePhaseError(
-                            "phase1", "Grounded preprocessing failed"
-                        ) from exc
-                run_kwargs: dict[str, Any] = {
-                    "text": document["text"],
-                    "grounded_chunks": grounded_chunks,
-                    "config": config,
-                }
-                if (
-                    active_extraction_groups
-                    and _pipeline_run_supports_extraction_groups(pipeline)
-                ):
-                    run_kwargs["extraction_groups"] = active_extraction_groups
-                pipeline_result = pipeline.run(**run_kwargs)
-            except LLMPipelinePhaseError as exc:
-                if doc_energy_tracker is not None:
-                    doc_energy_tracker.stop_run()
-                logger.exception(
-                    "Benchmark document failed: %d/%d doc_id=%s phase=%s",
+            pipeline_kwargs: dict[str, Any] = {"provider": provider}
+            if tool_executor is not None:
+                pipeline_kwargs["tool_executor"] = tool_executor
+            pipeline = TwoPhaseLLMPipeline(
+                **_build_provider_factory_kwargs(TwoPhaseLLMPipeline, **pipeline_kwargs)
+            )
+            active_tool_executor = (
+                tool_executor
+                if tool_executor is not None
+                else getattr(pipeline, "tool_executor", None)
+            )
+            config = LLMPipelineConfig(
+                provider=resolved_provider_name,
+                model=resolved_model_name,
+                base_url=resolved_base_url,
+                mode=llm_mode,
+                language=language,
+                seed=llm_seed,
+                capture_phase1_debug=capture_phase1_debug,
+            )
+            if len(completed_case_indexes) < len(documents) and hasattr(
+                pipeline, "warmup"
+            ):
+                logger.info("Benchmark warmup start: language=%s", language)
+                warmup_start_time = time.perf_counter()
+                pipeline.warmup(language=language)
+                logger.info(
+                    "Benchmark warmup complete: language=%s elapsed=%.3fs",
+                    language,
+                    time.perf_counter() - warmup_start_time,
+                )
+
+            for index, document in enumerate(documents, start=1):
+                if index in completed_case_indexes:
+                    continue
+
+                doc_id = str(document["id"])
+                logger.info(
+                    "Benchmark document start: %d/%d doc_id=%s",
                     index,
                     len(documents),
                     doc_id,
-                    exc.phase,
                 )
-                error_code, error_message = _public_pipeline_error(exc)
-                result_record = {
-                    "case_index": index,
-                    "doc_id": document["id"],
-                    "source_dataset": document.get("source_dataset"),
-                    "status": "failed",
-                    "error_phase": exc.phase,
-                    "error_code": error_code,
-                    "error_message": error_message,
-                }
-                results.append(result_record)
-                prediction_records.append(
-                    {
-                        "case_index": index,
-                        "doc_id": document["id"],
-                        "status": "failed",
-                        "error_phase": exc.phase,
-                        "error_code": error_code,
-                        "error_message": error_message,
-                    }
+                gold_terms = parse_gold_terms(document["gold_hpo_terms"])
+                gold_ids_only = [
+                    (hpo_id, DEFAULT_ID_ONLY_ASSERTION) for hpo_id, _ in gold_terms
+                ]
+                doc_energy_tracker = None
+                doc_energy_stopped = False
+                if resolved_accounting_config.energy_accounting.per_document_energy:
+                    doc_energy_tracker = energy.create_energy_tracker(
+                        resolved_accounting_config.energy_accounting
+                    )
+                    doc_energy_tracker.start_run()
+                doc_start_time = time.perf_counter()
+                grounded_chunks: list[dict[str, Any]] = []
+                extraction_groups: list[dict[str, Any]] = []
+                active_extraction_groups: list[dict[str, Any]] = []
+                doc_estimated_energy_cost = None
+                try:
+                    try:
+                        if llm_internal_mode == "whole_document_grounded":
+                            try:
+                                grounded_retrieval_model = (
+                                    _retrieval_asset_identity.embedding_model
+                                    if _retrieval_asset_identity is not None
+                                    else DEFAULT_MODEL
+                                )
+                                grounded_semantic_model = getattr(
+                                    active_tool_executor,
+                                    "_cached_embedding_model",
+                                    None,
+                                )
+                                grounded_chunks = _build_grounded_chunks(
+                                    text=document["text"],
+                                    language=language,
+                                    chunking_pipeline_config=None,
+                                    assertion_config={"disable": True},
+                                    retrieval_model_name=grounded_retrieval_model,
+                                    sbert_model_for_semantic_chunking=(
+                                        grounded_semantic_model
+                                    ),
+                                )
+                                token_count_fn = getattr(provider, "count_tokens", None)
+                                if callable(token_count_fn):
+                                    extraction_prompt = get_prompt(
+                                        AnnotationMode.TWO_PHASE, language
+                                    )
+                                    grounded_chunk_models = [
+                                        GroundedChunk(
+                                            chunk_id=int(chunk["chunk_id"]),
+                                            text=str(chunk.get("text", "")),
+                                            start_char=chunk.get("start_char"),
+                                            end_char=chunk.get("end_char"),
+                                            status=str(chunk.get("status", "unknown")),
+                                            prompt_text=chunk.get("prompt_text"),
+                                        )
+                                        for chunk in grounded_chunks
+                                    ]
+                                    try:
+                                        user_prompt = _render_phase1_user_prompt(
+                                            extraction_prompt=extraction_prompt,
+                                            text=document["text"],
+                                            grounded_chunks=grounded_chunks,
+                                        )
+                                        system_prompt = (
+                                            extraction_prompt.render_system_prompt()
+                                        )
+                                        max_phase1_input_tokens = 30000
+                                        if (
+                                            isinstance(provider, LLMProvider)
+                                            and isinstance(system_prompt, str)
+                                            and isinstance(user_prompt, str)
+                                            and len(system_prompt) + len(user_prompt)
+                                            <= max_phase1_input_tokens * 2
+                                        ):
+                                            total_tokens = 0
+                                        else:
+                                            token_counts = provider.count_tokens(
+                                                system_prompt=system_prompt,
+                                                user_prompt=user_prompt,
+                                            )
+                                            total_tokens = int(
+                                                token_counts.get("total_tokens")
+                                                or token_counts.get("prompt_tokens")
+                                                or 0
+                                            )
+                                        if total_tokens > max_phase1_input_tokens:
+                                            extraction_groups = [
+                                                asdict(group)
+                                                for group in build_extraction_groups(
+                                                    grounded_chunks=grounded_chunk_models,
+                                                    provider=provider,
+                                                    system_prompt=system_prompt,
+                                                    max_prompt_tokens=max_phase1_input_tokens,
+                                                )
+                                            ]
+                                            active_extraction_groups = (
+                                                extraction_groups
+                                                if len(extraction_groups) > 1
+                                                else []
+                                            )
+                                    except (NotImplementedError, TypeError):
+                                        extraction_groups = []
+                                        active_extraction_groups = []
+                            except Exception as exc:
+                                raise LLMPipelinePhaseError(
+                                    "phase1", "Grounded preprocessing failed"
+                                ) from exc
+                        run_kwargs: dict[str, Any] = {
+                            "text": document["text"],
+                            "grounded_chunks": grounded_chunks,
+                            "config": config,
+                        }
+                        if (
+                            active_extraction_groups
+                            and _pipeline_run_supports_extraction_groups(pipeline)
+                        ):
+                            run_kwargs["extraction_groups"] = active_extraction_groups
+                        pipeline_result = pipeline.run(**run_kwargs)
+                    except LLMPipelinePhaseError as exc:
+                        doc_elapsed = time.perf_counter() - doc_start_time
+                        if doc_energy_tracker is not None and not doc_energy_stopped:
+                            doc_energy_stopped = True
+                            doc_energy_tracker.stop_run()
+                        logger.exception(
+                            "Benchmark document failed: %d/%d doc_id=%s phase=%s",
+                            index,
+                            len(documents),
+                            doc_id,
+                            exc.phase,
+                        )
+                        error_code, error_message = _public_pipeline_error(exc)
+                        raw_usage = dict(getattr(exc, "usage", {}) or {})
+                        failed_prompt_tokens = int(
+                            raw_usage.get("prompt_tokens", 0) or 0
+                        )
+                        failed_completion_tokens = int(
+                            raw_usage.get("completion_tokens", 0) or 0
+                        )
+                        failed_request_count = int(
+                            getattr(exc, "request_count", 0) or 0
+                        )
+                        failed_token_usage = {
+                            **{
+                                key: int(value or 0) for key, value in raw_usage.items()
+                            },
+                            "prompt_tokens": failed_prompt_tokens,
+                            "completion_tokens": failed_completion_tokens,
+                            "total_tokens": int(
+                                raw_usage.get(
+                                    "total_tokens",
+                                    failed_prompt_tokens + failed_completion_tokens,
+                                )
+                                or 0
+                            ),
+                            "api_calls": failed_request_count,
+                        }
+                        total_prompt_tokens += failed_prompt_tokens
+                        total_completion_tokens += failed_completion_tokens
+                        total_api_calls += failed_request_count
+                        failed_estimated_cost = _estimate_cost(
+                            token_usage=failed_token_usage,
+                            pricing=resolved_accounting_config.token_pricing,
+                        )
+                        result_record = {
+                            "case_index": index,
+                            "doc_id": document["id"],
+                            "source_dataset": document.get("source_dataset"),
+                            "status": "failed",
+                            "error_phase": exc.phase,
+                            "error_code": error_code,
+                            "error_message": error_message,
+                            "timing_seconds": round(doc_elapsed, 6),
+                            "token_usage": failed_token_usage,
+                            "estimated_cost": failed_estimated_cost,
+                        }
+                        results.append(result_record)
+                        prediction_records.append(
+                            {
+                                "case_index": index,
+                                "doc_id": document["id"],
+                                "status": "failed",
+                                "error_phase": exc.phase,
+                                "error_code": error_code,
+                                "error_message": error_message,
+                            }
+                        )
+                        assertion_results.append(
+                            ExtractionResult(
+                                doc_id=doc_id,
+                                predicted=[],
+                                gold=gold_terms,
+                            )
+                        )
+                        id_only_results.append(
+                            ExtractionResult(
+                                doc_id=doc_id,
+                                predicted=[],
+                                gold=gold_ids_only,
+                            )
+                        )
+                        continue
+                    doc_elapsed = time.perf_counter() - doc_start_time
+                    if doc_energy_tracker is not None and not doc_energy_stopped:
+                        doc_energy_stopped = True
+                        doc_estimated_energy_cost = _build_energy_cost(
+                            run_energy=doc_energy_tracker.stop_run(),
+                            config=resolved_accounting_config.energy_accounting,
+                        )
+                finally:
+                    if doc_energy_tracker is not None and not doc_energy_stopped:
+                        doc_energy_stopped = True
+                        doc_energy_tracker.stop_run()
+                token_usage = _normalize_token_usage(pipeline_result.meta)
+                prompt_tokens = int(token_usage.get("prompt_tokens", 0) or 0)
+                completion_tokens = int(token_usage.get("completion_tokens", 0) or 0)
+                request_count = int(token_usage.get("api_calls", 0) or 0)
+                total_prompt_tokens += prompt_tokens
+                total_completion_tokens += completion_tokens
+                total_api_calls += request_count
+                estimated_cost = _estimate_cost(
+                    token_usage=token_usage,
+                    pricing=resolved_accounting_config.token_pricing,
                 )
+
+                predicted_terms = _serialize_predicted_terms(
+                    pipeline_result,
+                    dataset=dataset,
+                    source_dataset=document.get("source_dataset"),
+                )
+                predicted_with_assertions = sorted(
+                    _prediction_tuples_with_assertions(predicted_terms)
+                )
+                predicted_ids_only = sorted(_prediction_tuples_id_only(predicted_terms))
+
                 assertion_results.append(
                     ExtractionResult(
                         doc_id=doc_id,
-                        predicted=[],
+                        predicted=predicted_with_assertions,
                         gold=gold_terms,
                     )
                 )
                 id_only_results.append(
                     ExtractionResult(
                         doc_id=doc_id,
-                        predicted=[],
+                        predicted=predicted_ids_only,
                         gold=gold_ids_only,
                     )
                 )
-                continue
-            doc_elapsed = time.perf_counter() - doc_start_time
-            doc_estimated_energy_cost = None
-            if doc_energy_tracker is not None:
-                doc_estimated_energy_cost = _build_energy_cost(
-                    run_energy=doc_energy_tracker.stop_run(),
-                    config=resolved_accounting_config.energy_accounting,
-                )
-            token_usage = _normalize_token_usage(pipeline_result.meta)
-            prompt_tokens = int(token_usage.get("prompt_tokens", 0) or 0)
-            completion_tokens = int(token_usage.get("completion_tokens", 0) or 0)
-            request_count = int(token_usage.get("api_calls", 0) or 0)
-            total_prompt_tokens += prompt_tokens
-            total_completion_tokens += completion_tokens
-            total_api_calls += request_count
-            estimated_cost = _estimate_cost(
-                token_usage=token_usage,
-                pricing=resolved_accounting_config.token_pricing,
-            )
 
-            predicted_terms = _serialize_predicted_terms(
-                pipeline_result,
-                dataset=dataset,
-                source_dataset=document.get("source_dataset"),
-            )
-            predicted_with_assertions = sorted(
-                _prediction_tuples_with_assertions(predicted_terms)
-            )
-            predicted_ids_only = sorted(_prediction_tuples_id_only(predicted_terms))
-
-            assertion_results.append(
-                ExtractionResult(
-                    doc_id=doc_id,
-                    predicted=predicted_with_assertions,
-                    gold=gold_terms,
-                )
-            )
-            id_only_results.append(
-                ExtractionResult(
-                    doc_id=doc_id,
-                    predicted=predicted_ids_only,
-                    gold=gold_ids_only,
-                )
-            )
-
-            unrecovered_groups = int(
-                pipeline_result.meta.phase_counts.get("phase1_unrecovered_groups", 0)
-                or 0
-            )
-            result_record = {
-                "case_index": index,
-                "doc_id": document["id"],
-                "source_dataset": document.get("source_dataset"),
-                "expected_hpo_ids": sorted({hpo_id for hpo_id, _ in gold_terms}),
-                "predicted_hpo_ids": sorted(
-                    {term["term_id"] for term in predicted_terms if term["term_id"]}
-                ),
-                "predicted_terms": predicted_terms,
-                "timing_seconds": round(doc_elapsed, 6),
-                "token_usage": token_usage,
-                "partial_failure_counts": {
-                    "phase1_completed_groups": int(
-                        pipeline_result.meta.phase_counts.get(
-                            "phase1_completed_groups", 0
-                        )
-                        or 0
-                    ),
-                    "phase1_failed_groups": int(
-                        pipeline_result.meta.phase_counts.get("phase1_failed_groups", 0)
-                        or 0
-                    ),
-                    "phase1_partial_failures": int(
-                        pipeline_result.meta.phase_counts.get(
-                            "phase1_partial_failures", 0
-                        )
-                        or 0
-                    ),
-                    "phase1_unrecovered_groups": unrecovered_groups,
-                },
-                "estimated_cost": estimated_cost,
-            }
-            if unrecovered_groups:
-                # Findings of the unrecovered groups are missing (#494).
-                result_record["status"] = "incomplete"
-            prediction_record = _build_prediction_record(
-                document=document,
-                config=config,
-                pipeline_result=pipeline_result,
-                grounded_chunks=grounded_chunks,
-                extraction_groups=active_extraction_groups,
-                predicted_terms=predicted_terms,
-                language=language,
-                processing_time_seconds=doc_elapsed,
-                prompt_templates_dir=prompt_templates_dir,
-                estimated_cost=estimated_cost,
-                estimated_energy_cost=doc_estimated_energy_cost,
-                dataset=dataset,
-            )
-            if unrecovered_groups:
-                prediction_record["status"] = "incomplete"
-            results.append(result_record)
-            prediction_records.append(prediction_record)
-
-            phase_timings = dict(pipeline_result.meta.phase_timings)
-            phase_counts = dict(pipeline_result.meta.phase_counts)
-            logger.info(
-                "Benchmark document complete: %d/%d doc_id=%s elapsed=%.3fs "
-                "phase1=%.3fs phase2a=%.3fs phase2b_local=%.3fs phase2b_llm=%.3fs "
-                "requests=%d extracted=%d actionable=%d candidate_sets=%d unresolved=%d "
-                "local_matches=%d llm_mapped=%d local_fallbacks=%d",
-                index,
-                len(documents),
-                doc_id,
-                doc_elapsed,
-                phase_timings.get("phase1_seconds", 0.0),
-                phase_timings.get("phase2a_seconds", 0.0),
-                phase_timings.get("phase2b_local_seconds", 0.0),
-                phase_timings.get("phase2b_llm_seconds", 0.0),
-                request_count,
-                phase_counts.get("extracted_phrases", 0),
-                phase_counts.get("actionable_phrases", 0),
-                phase_counts.get("candidate_sets", 0),
-                phase_counts.get("unresolved_phrases", 0),
-                phase_counts.get("local_matches", 0),
-                phase_counts.get("llm_mapped_phrases", 0),
-                phase_counts.get("local_fallbacks", 0),
-            )
-
-            if progress_callback is not None:
-                progress_callback(
-                    _build_benchmark_payload(
-                        test_path=test_path,
-                        dataset=dataset,
-                        documents=documents,
-                        llm_provider=resolved_provider_name,
-                        llm_model=resolved_model_name,
-                        llm_base_url=resolved_base_url,
-                        llm_timeout_seconds=llm_timeout_seconds,
-                        llm_seed=llm_seed,
-                        llm_mode=llm_mode,
-                        llm_internal_mode=llm_internal_mode,
-                        language=language,
-                        prompt_templates_dir=prompt_templates_dir,
-                        capture_phase1_debug=capture_phase1_debug,
-                        ontology_aware_metrics=ontology_aware_metrics,
-                        ontology_semantic_floor=ontology_semantic_floor,
-                        ontology_similarity_formula=ontology_similarity_formula,
-                        dataset_metadata=test_data.get("metadata", {}),
-                        total_prompt_tokens=total_prompt_tokens,
-                        total_completion_tokens=total_completion_tokens,
-                        total_api_calls=total_api_calls,
-                        wall_clock_seconds=prior_wall_clock_seconds
-                        + (time.perf_counter() - benchmark_start_time),
-                        estimated_cost=_estimate_cost(
-                            token_usage=_sum_token_usage(results),
-                            pricing=resolved_accounting_config.token_pricing,
-                        ),
-                        pricing_source=resolved_accounting_config.pricing_source,
-                        requested_doc_ids=doc_ids,
-                        results=results,
-                        prediction_records=prediction_records,
-                        metrics=None,
-                        estimated_energy_cost=None,
-                        status="running",
+                unrecovered_groups = int(
+                    pipeline_result.meta.phase_counts.get(
+                        "phase1_unrecovered_groups", 0
                     )
+                    or 0
+                )
+                result_record = {
+                    "case_index": index,
+                    "doc_id": document["id"],
+                    "source_dataset": document.get("source_dataset"),
+                    "expected_hpo_ids": sorted({hpo_id for hpo_id, _ in gold_terms}),
+                    "predicted_hpo_ids": sorted(
+                        {term["term_id"] for term in predicted_terms if term["term_id"]}
+                    ),
+                    "predicted_terms": predicted_terms,
+                    "timing_seconds": round(doc_elapsed, 6),
+                    "token_usage": token_usage,
+                    "partial_failure_counts": {
+                        "phase1_completed_groups": int(
+                            pipeline_result.meta.phase_counts.get(
+                                "phase1_completed_groups", 0
+                            )
+                            or 0
+                        ),
+                        "phase1_failed_groups": int(
+                            pipeline_result.meta.phase_counts.get(
+                                "phase1_failed_groups", 0
+                            )
+                            or 0
+                        ),
+                        "phase1_partial_failures": int(
+                            pipeline_result.meta.phase_counts.get(
+                                "phase1_partial_failures", 0
+                            )
+                            or 0
+                        ),
+                        "phase1_unrecovered_groups": unrecovered_groups,
+                    },
+                    "estimated_cost": estimated_cost,
+                }
+                if unrecovered_groups:
+                    # Findings of the unrecovered groups are missing (#494).
+                    result_record["status"] = "incomplete"
+                prediction_record = _build_prediction_record(
+                    document=document,
+                    config=config,
+                    pipeline_result=pipeline_result,
+                    grounded_chunks=grounded_chunks,
+                    extraction_groups=active_extraction_groups,
+                    predicted_terms=predicted_terms,
+                    language=language,
+                    processing_time_seconds=doc_elapsed,
+                    prompt_templates_dir=prompt_templates_dir,
+                    estimated_cost=estimated_cost,
+                    estimated_energy_cost=doc_estimated_energy_cost,
+                    dataset=dataset,
+                )
+                if unrecovered_groups:
+                    prediction_record["status"] = "incomplete"
+                results.append(result_record)
+                prediction_records.append(prediction_record)
+
+                phase_timings = dict(pipeline_result.meta.phase_timings)
+                phase_counts = dict(pipeline_result.meta.phase_counts)
+                logger.info(
+                    "Benchmark document complete: %d/%d doc_id=%s elapsed=%.3fs "
+                    "phase1=%.3fs phase2a=%.3fs phase2b_local=%.3fs phase2b_llm=%.3fs "
+                    "requests=%d extracted=%d actionable=%d candidate_sets=%d unresolved=%d "
+                    "local_matches=%d llm_mapped=%d local_fallbacks=%d",
+                    index,
+                    len(documents),
+                    doc_id,
+                    doc_elapsed,
+                    phase_timings.get("phase1_seconds", 0.0),
+                    phase_timings.get("phase2a_seconds", 0.0),
+                    phase_timings.get("phase2b_local_seconds", 0.0),
+                    phase_timings.get("phase2b_llm_seconds", 0.0),
+                    request_count,
+                    phase_counts.get("extracted_phrases", 0),
+                    phase_counts.get("actionable_phrases", 0),
+                    phase_counts.get("candidate_sets", 0),
+                    phase_counts.get("unresolved_phrases", 0),
+                    phase_counts.get("local_matches", 0),
+                    phase_counts.get("llm_mapped_phrases", 0),
+                    phase_counts.get("local_fallbacks", 0),
                 )
 
-    assertion_metrics = evaluator.calculate_all_metrics(assertion_results)
-    id_only_metrics = evaluator.calculate_all_metrics(id_only_results)
-    assertion_metrics_payload = _serialize_corpus_metrics(assertion_metrics)
-    id_only_metrics_payload = _serialize_corpus_metrics(id_only_metrics)
-    if ontology_config is not None:
-        assertion_ontology_metrics = evaluator.calculate_ontology_aware_metrics(
-            assertion_results,
-            config=ontology_config,
+                if progress_callback is not None:
+                    progress_callback(
+                        _build_benchmark_payload(
+                            test_path=test_path,
+                            dataset=dataset,
+                            documents=documents,
+                            llm_provider=resolved_provider_name,
+                            llm_model=resolved_model_name,
+                            llm_base_url=resolved_base_url,
+                            llm_timeout_seconds=llm_timeout_seconds,
+                            llm_seed=llm_seed,
+                            llm_mode=llm_mode,
+                            llm_internal_mode=llm_internal_mode,
+                            language=language,
+                            prompt_templates_dir=prompt_templates_dir,
+                            capture_phase1_debug=capture_phase1_debug,
+                            ontology_aware_metrics=ontology_aware_metrics,
+                            ontology_semantic_floor=ontology_semantic_floor,
+                            ontology_similarity_formula=ontology_similarity_formula,
+                            dataset_metadata=test_data.get("metadata", {}),
+                            total_prompt_tokens=total_prompt_tokens,
+                            total_completion_tokens=total_completion_tokens,
+                            total_api_calls=total_api_calls,
+                            wall_clock_seconds=prior_wall_clock_seconds
+                            + (time.perf_counter() - benchmark_start_time),
+                            estimated_cost=_estimate_cost(
+                                token_usage=_sum_token_usage(results),
+                                pricing=resolved_accounting_config.token_pricing,
+                            ),
+                            pricing_source=resolved_accounting_config.pricing_source,
+                            requested_doc_ids=doc_ids,
+                            results=results,
+                            prediction_records=prediction_records,
+                            metrics=None,
+                            estimated_energy_cost=None,
+                            status="running",
+                        )
+                    )
+
+        assertion_metrics = evaluator.calculate_all_metrics(assertion_results)
+        id_only_metrics = evaluator.calculate_all_metrics(id_only_results)
+        assertion_metrics_payload = _serialize_corpus_metrics(assertion_metrics)
+        id_only_metrics_payload = _serialize_corpus_metrics(id_only_metrics)
+        if ontology_config is not None:
+            assertion_ontology_metrics = evaluator.calculate_ontology_aware_metrics(
+                assertion_results,
+                config=ontology_config,
+            )
+            id_only_ontology_metrics = evaluator.calculate_ontology_aware_metrics(
+                id_only_results,
+                config=ontology_config,
+            )
+            assertion_metrics_payload["ontology_metrics"] = serialize_ontology_metrics(
+                assertion_ontology_metrics
+            )
+            id_only_metrics_payload["ontology_metrics"] = serialize_ontology_metrics(
+                id_only_ontology_metrics
+            )
+        logger.info("Calculated benchmark metrics for %d documents", len(results))
+        wall_clock_seconds = prior_wall_clock_seconds + (
+            time.perf_counter() - benchmark_start_time
         )
-        id_only_ontology_metrics = evaluator.calculate_ontology_aware_metrics(
-            id_only_results,
-            config=ontology_config,
+        run_energy_stopped = True
+        estimated_energy_cost = _build_energy_cost(
+            run_energy=run_energy_tracker.stop_run(),
+            config=resolved_accounting_config.energy_accounting,
         )
-        assertion_metrics_payload["ontology_metrics"] = serialize_ontology_metrics(
-            assertion_ontology_metrics
-        )
-        id_only_metrics_payload["ontology_metrics"] = serialize_ontology_metrics(
-            id_only_ontology_metrics
-        )
-    logger.info("Calculated benchmark metrics for %d documents", len(results))
-    wall_clock_seconds = prior_wall_clock_seconds + (
-        time.perf_counter() - benchmark_start_time
-    )
-    estimated_energy_cost = _build_energy_cost(
-        run_energy=run_energy_tracker.stop_run(),
-        config=resolved_accounting_config.energy_accounting,
-    )
+    finally:
+        try:
+            if run_energy_tracker is not None and not run_energy_stopped:
+                run_energy_stopped = True
+                run_energy_tracker.stop_run()
+        finally:
+            close = getattr(provider, "close", None)
+            if callable(close):
+                close()
 
     term_records, case_records = _build_terms_and_cases(documents, results)
 
@@ -1039,34 +1120,38 @@ def _build_terms_and_cases(
         document = documents[case_index - 1]
         doc_id = str(record.get("doc_id", document.get("id", "")))
         gold_hpo_terms = document.get("gold_hpo_terms", [])
-        gold_assertions = dict(parse_gold_terms(gold_hpo_terms))
+        gold_pairs = set(parse_gold_terms(gold_hpo_terms))
         gold_labels = {
             str(term.get("id") or term.get("hpo_id") or ""): str(term.get("label", ""))
             for term in gold_hpo_terms
             if isinstance(term, dict)
         }
-        gold_ids = set(gold_assertions)
+        gold_ids = {hpo_id for hpo_id, _ in gold_pairs}
 
         predicted_terms = list(record.get("predicted_terms", []))
-        predicted_by_id: dict[str, dict[str, Any]] = {
-            str(term["term_id"]): term
-            for term in predicted_terms
-            if term.get("term_id")
-        }
-        predicted_ids = set(predicted_by_id)
-
-        for hpo_id in sorted(gold_ids | predicted_ids):
-            is_gold = hpo_id in gold_ids
-            is_predicted = hpo_id in predicted_ids
-            predicted_term = predicted_by_id.get(hpo_id, {})
-            gold_assertion = gold_assertions.get(hpo_id)
-            predicted_assertion = predicted_term.get("assertion")
-            assertion_matches = (
-                gold_assertion is None
-                or predicted_assertion is None
-                or str(gold_assertion).lower() == str(predicted_assertion).lower()
+        predicted_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+        predicted_ids: set[str] = set()
+        for term in predicted_terms:
+            term_id = term.get("term_id")
+            if not term_id:
+                continue
+            hpo_id = str(term_id)
+            predicted_ids.add(hpo_id)
+            assertion = term.get("assertion")
+            normalized_assertion = (
+                normalize_benchmark_assertion(assertion, reject_unknown=False)
+                if assertion is not None
+                else DEFAULT_ID_ONLY_ASSERTION
             )
-            if is_gold and is_predicted and assertion_matches:
+            predicted_by_pair.setdefault((hpo_id, normalized_assertion), term)
+        predicted_pairs = set(predicted_by_pair)
+
+        for pair in sorted(gold_pairs | predicted_pairs):
+            hpo_id, assertion = pair
+            is_gold = pair in gold_pairs
+            is_predicted = pair in predicted_pairs
+            predicted_term = predicted_by_pair.get(pair, {})
+            if is_gold and is_predicted:
                 outcome = "tp"
             elif is_predicted:
                 outcome = "fp"
@@ -1079,8 +1164,10 @@ def _build_terms_and_cases(
                     "label": gold_labels.get(hpo_id) or predicted_term.get("label", ""),
                     "is_gold": is_gold,
                     "is_predicted": is_predicted,
-                    "gold_assertion": gold_assertion,
-                    "predicted_assertion": predicted_assertion,
+                    "gold_assertion": assertion if is_gold else None,
+                    "predicted_assertion": (
+                        predicted_term.get("assertion") if is_predicted else None
+                    ),
                     "outcome": outcome,
                     "evidence": predicted_term.get("evidence"),
                     "category": predicted_term.get("category"),
@@ -1093,17 +1180,15 @@ def _build_terms_and_cases(
         predicted_hpo_ids = record.get("predicted_hpo_ids")
         if not isinstance(predicted_hpo_ids, list):
             predicted_hpo_ids = sorted(predicted_ids)
-        expected_set = set(expected_hpo_ids)
-        predicted_set = set(predicted_hpo_ids)
         cases.append(
             {
                 "doc_id": doc_id,
                 "expected_hpo_ids": expected_hpo_ids,
                 "predicted_hpo_ids": predicted_hpo_ids,
                 "metrics": {
-                    "tp": len(predicted_set & expected_set),
-                    "fp": len(predicted_set - expected_set),
-                    "fn": len(expected_set - predicted_set),
+                    "tp": len(predicted_pairs & gold_pairs),
+                    "fp": len(predicted_pairs - gold_pairs),
+                    "fn": len(gold_pairs - predicted_pairs),
                 },
                 "timing_seconds": record.get("timing_seconds"),
                 "token_usage": record.get("token_usage"),
@@ -1251,11 +1336,12 @@ def _estimate_cost(
     billable_output_tokens = max(completion_tokens + thoughts_tokens, 0)
 
     input_cost = billable_input_tokens / 1_000_000 * pricing.input_cost_per_1m_tokens
-    cached_input_cost = 0.0
-    if pricing.cached_input_cost_per_1m_tokens is not None:
-        cached_input_cost = (
-            billable_cached_tokens / 1_000_000 * pricing.cached_input_cost_per_1m_tokens
-        )
+    cached_rate = (
+        pricing.cached_input_cost_per_1m_tokens
+        if pricing.cached_input_cost_per_1m_tokens is not None
+        else pricing.input_cost_per_1m_tokens
+    )
+    cached_input_cost = billable_cached_tokens / 1_000_000 * cached_rate
     output_cost = billable_output_tokens / 1_000_000 * pricing.output_cost_per_1m_tokens
     return {
         "input_cost": round(input_cost, 8),

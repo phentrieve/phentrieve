@@ -103,6 +103,7 @@ def orchestrate_hpo_extraction(
     include_details: bool = False,
     precomputed_query_results: list[dict] | None = None,
     chunk_negated_scope_texts: list[list[str]] | None = None,
+    skip_aggregation: bool = False,
 ) -> OrchestrationResult:
     """Orchestrate HPO term extraction from text.
 
@@ -174,6 +175,12 @@ def orchestrate_hpo_extraction(
         assertion_statuses=assertion_statuses,
         chunk_negated_scope_texts=chunk_negated_scope_texts,
     )
+    if skip_aggregation:
+        return OrchestrationResult(
+            aggregated_results=[],
+            chunk_results=chunk_results,
+            raw_query_results=list(all_query_results),
+        )
     all_hpo_ids = {
         match["id"]
         for chunk_result in chunk_results

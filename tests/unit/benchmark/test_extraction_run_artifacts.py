@@ -167,3 +167,59 @@ def test_extraction_run_preserves_terms_cases_and_raw_chunk_candidates(
         "diagnostics/chunks.jsonl"
     )
     assert (layout.legacy_dir / "extraction_results.json").is_file()
+
+
+def test_save_canonical_run_handles_integer_doc_ids(tmp_path) -> None:
+    from phentrieve.benchmark.extraction_benchmark import (
+        ExtractionBenchmark,
+        ExtractionConfig,
+    )
+    from phentrieve.benchmark.result_store import create_run_layout
+    from phentrieve.evaluation.extraction_metrics import ExtractionResult
+
+    test_file = tmp_path / "corpus.json"
+    test_file.write_text("[]", encoding="utf-8")
+    layout = create_run_layout(
+        tmp_path / "results", "extraction", "corpus", "test-model", run_id="int-id-run"
+    )
+    benchmark = ExtractionBenchmark.__new__(ExtractionBenchmark)
+    results = [
+        ExtractionResult(
+            doc_id=42,  # type: ignore[arg-type]
+            predicted=[("HP:0001250", "PRESENT")],
+            gold=[("HP:0001250", "PRESENT")],
+        )
+    ]
+    canonical_details = {
+        "42": {
+            "document": {
+                "id": 42,
+                "gold_hpo_terms": [
+                    {"id": "HP:0001250", "label": "Seizure", "assertion": "PRESENT"}
+                ],
+            },
+            "details": {
+                "processed_chunks": [],
+                "chunk_results": [],
+                "raw_query_results": [],
+                "aggregated_terms": [],
+                "pipeline_predicted": [("HP:0001250", "PRESENT")],
+                "evaluated_predicted": [("HP:0001250", "PRESENT")],
+                "scoring_mode": "present_only",
+            },
+            "elapsed_seconds": 0.1,
+        }
+    }
+    config = ExtractionConfig(model_name="test-model")
+    benchmark._save_canonical_run(
+        run_layout=layout,
+        results=results,
+        summary={"metrics": {}},
+        config=config,
+        dataset_metadata={},
+        canonical_details=canonical_details,
+        elapsed_seconds=0.1,
+        test_file=test_file,
+    )
+    assert layout.cases_path.is_file()
+    assert layout.terms_path.is_file()

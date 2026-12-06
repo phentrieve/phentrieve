@@ -7,6 +7,7 @@ for HPO term retrieval, supporting both single-model and multi-model evaluations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 from phentrieve.config import (
@@ -31,10 +32,11 @@ from phentrieve.utils import (
 logger = logging.getLogger(__name__)
 
 
-def ensure_directories_exist() -> None:
+def ensure_directories_exist(results_dir: Path | None = None) -> None:
     """Create necessary output directories if they don't exist."""
-    data_dir = get_default_data_dir()
-    results_dir = data_dir / "results"
+    if results_dir is None:
+        data_dir = get_default_data_dir()
+        results_dir = data_dir / "results"
     summaries_dir = results_dir / DEFAULT_SUMMARIES_SUBDIR
     detailed_dir = results_dir / DEFAULT_DETAILED_SUBDIR
     for directory in [results_dir, summaries_dir, detailed_dir]:
@@ -105,7 +107,7 @@ def orchestrate_benchmark(
     )
 
     # Ensure output directories exist
-    ensure_directories_exist()
+    ensure_directories_exist(results_dir)
 
     # Set default test file if not provided
     if not test_file:
@@ -197,8 +199,6 @@ def orchestrate_benchmark(
             from datetime import datetime
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            data_dir = get_default_data_dir()
-            results_dir = data_dir / "results"
             output_path = str(results_dir / f"benchmark_comparison_{timestamp}.csv")
 
         # Save comparison to CSV

@@ -52,6 +52,28 @@ class TestGlobalExceptionHandler:
         assert "detail" in body
         assert body["status_code"] == response.status_code
 
+    def test_unhandled_500_includes_cors_headers_for_allowed_origin(self):
+        app = create_app()
+
+        @app.get("/api/v1/_test_boom")
+        async def _test_boom():
+            raise RuntimeError("boom")
+
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.get(
+            "/api/v1/_test_boom",
+            headers={"Origin": "http://localhost:5734"},
+        )
+        assert response.status_code == 500
+        assert (
+            response.headers.get("access-control-allow-origin")
+            == "http://localhost:5734"
+        )
+        body = response.json()
+        assert body["status_code"] == 500
+        assert body["error"] == "internal_server_error"
+        assert body["detail"] == "An unexpected error occurred."
+
 
 class TestDetailPassthrough:
     """Verifies the handler preserves both string and structured detail payloads.

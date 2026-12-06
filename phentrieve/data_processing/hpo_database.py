@@ -119,6 +119,8 @@ class HPODatabase:
         self._thread_local = threading.local()
         self._connections: set[sqlite3.Connection] = set()
         self._finalizers: dict[sqlite3.Connection, weakref.finalize] = {}
+        self._active_readers = 0
+        self._closing = False
 
     def _open_connection(self) -> sqlite3.Connection:
         db_path_str = (
@@ -130,6 +132,11 @@ class HPODatabase:
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA cache_size = -16000")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        if self.db_path != ":memory:":
+            conn.execute("PRAGMA mmap_size = 268435456")
         return conn
 
     def get_connection(self) -> sqlite3.Connection:
@@ -153,8 +160,8 @@ class HPODatabase:
         conn: sqlite3.Connection | None = getattr(self._thread_local, "conn", None)
         if conn is None:
             conn = self._open_connection()
-            self._thread_local.conn = conn
             with self._lock:
+                self._thread_local.conn = conn
                 self._connections.add(conn)
                 self._finalizers[conn] = weakref.finalize(
                     threading.current_thread(),
@@ -166,14 +173,41 @@ class HPODatabase:
                 )
         return conn
 
+    def _acquire_reader(self) -> None:
+        with self._lock:
+            self._active_readers += 1
+
+    def _release_reader(self) -> None:
+        with self._lock:
+            self._active_readers -= 1
+            if self._closing and self._active_readers == 0:
+                self._close_connections_locked()
+
     @contextmanager
     def _connection_scope(self):
-        """Yield a SQLite connection, serializing shared ``:memory:`` access."""
+        """Yield a SQLite connection while deferring concurrent close().
+
+        Serializes shared ``:memory:`` access and tracks active operations so a
+        concurrent ``close()`` (for example on shared-cache eviction) waits
+        until the last active reader finishes instead of closing handles
+        mid-query.
+        """
         if self.db_path == ":memory:":
             with self._lock:
-                yield self.get_connection()
+                self._active_readers += 1
+                try:
+                    yield self.get_connection()
+                finally:
+                    self._active_readers -= 1
+                    if self._closing and self._active_readers == 0:
+                        self._close_connections_locked()
             return
-        yield self.get_connection()
+
+        self._acquire_reader()
+        try:
+            yield self.get_connection()
+        finally:
+            self._release_reader()
 
     @contextmanager
     def transaction(self):
@@ -430,10 +464,11 @@ class HPODatabase:
             logger.debug("Empty term_ids list provided to get_terms_by_ids")
             return {}
 
+        unique_ids = list(dict.fromkeys(term_ids))
         terms_map: dict[str, dict[str, Any]] = {}
         with self._connection_scope() as conn:
-            for start in range(0, len(term_ids), TERM_LOOKUP_BATCH_SIZE):
-                batch_ids = term_ids[start : start + TERM_LOOKUP_BATCH_SIZE]
+            for start in range(0, len(unique_ids), TERM_LOOKUP_BATCH_SIZE):
+                batch_ids = unique_ids[start : start + TERM_LOOKUP_BATCH_SIZE]
                 placeholders = ",".join("?" * len(batch_ids))
                 query = f"""
                     SELECT id, label, definition, synonyms, comments
@@ -446,15 +481,15 @@ class HPODatabase:
                 )
 
         # Log warning for any missing terms
-        if len(terms_map) < len(term_ids):
+        if len(terms_map) < len(unique_ids):
             found_ids = set(terms_map.keys())
-            missing_ids = set(term_ids) - found_ids
+            missing_ids = set(unique_ids) - found_ids
             # Show first 5 missing IDs (avoid log spam)
             sample = sorted(missing_ids)[:5]
             suffix = "..." if len(missing_ids) > 5 else ""
             logger.warning(f"Terms not found in database: {sample}{suffix}")
 
-        logger.debug(f"Fetched {len(terms_map)}/{len(term_ids)} terms from database")
+        logger.debug(f"Fetched {len(terms_map)}/{len(unique_ids)} terms from database")
         return terms_map
 
     def optimize(self) -> None:
@@ -533,21 +568,33 @@ class HPODatabase:
         logger.debug("Metadata not found: %s", key)
         return None
 
+    def _close_connections_locked(self) -> None:
+        """Close all tracked SQLite handles (caller must hold ``self._lock``)."""
+        for finalizer in self._finalizers.values():
+            finalizer.detach()
+        self._finalizers.clear()
+        for conn in list(self._connections):
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._connections.clear()
+        self._conn = None
+        self._thread_local = threading.local()
+        self._closing = False
+        logger.debug("Database connection closed")
+
     def close(self) -> None:
-        """Close all database connections opened by this helper."""
+        """Close all database connections opened by this helper.
+
+        If another thread is actively running a query, closing is deferred until
+        the last active reader finishes so concurrent readers never hit
+        ``sqlite3.ProgrammingError`` mid-query.
+        """
         with self._lock:
-            for finalizer in self._finalizers.values():
-                finalizer.detach()
-            self._finalizers.clear()
-            for conn in list(self._connections):
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-            self._connections.clear()
-            self._conn = None
-            self._thread_local = threading.local()
-            logger.debug("Database connection closed")
+            self._closing = True
+            if self._active_readers == 0:
+                self._close_connections_locked()
 
     @property
     def is_closed(self) -> bool:

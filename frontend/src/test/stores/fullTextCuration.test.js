@@ -82,4 +82,27 @@ describe('fullTextCuration store', () => {
     s.dropTurn('t1');
     expect(s.isSeeded('t1')).toBe(false);
   });
+
+  it('canRevert is true only for seeded annotations that were replaced', () => {
+    const s = useFullTextCurationStore();
+    s.seedTurn('t1', seedAnn());
+    expect(s.canRevert('t1', 'auto-HP:1-0')).toBe(false);
+
+    s.replaceTerm('t1', 'auto-HP:1-0', { hpoId: 'HP:9', label: 'Z', status: 'affirmed' });
+    expect(s.canRevert('t1', 'auto-HP:1-0')).toBe(true);
+
+    s.revert('t1', 'auto-HP:1-0');
+    expect(s.canRevert('t1', 'auto-HP:1-0')).toBe(false);
+
+    s.addManual(
+      't1',
+      { start: 0, end: 3, text: 'aaa' },
+      { hpoId: 'HP:7', label: 'M', status: 'affirmed' }
+    );
+    const manualId = s.annotationsForTurn('t1').find((a) => a.hpoId === 'HP:7').id;
+    expect(s.canRevert('t1', manualId)).toBe(false);
+
+    s.replaceTerm('t1', manualId, { hpoId: 'HP:8', label: 'N', status: 'affirmed' });
+    expect(s.canRevert('t1', manualId)).toBe(false);
+  });
 });

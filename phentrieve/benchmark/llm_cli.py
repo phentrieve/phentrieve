@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import warnings
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
@@ -113,9 +114,12 @@ def _derive_run_status(case_records: list[dict[str, Any]]) -> str:
     if not case_records:
         return "complete"
     failed = sum(1 for case in case_records if case.get("status") == "failed")
-    if failed == 0:
-        return "complete"
-    return "failed" if failed == len(case_records) else "partial"
+    incomplete = sum(1 for case in case_records if case.get("status") == "incomplete")
+    if failed == len(case_records):
+        return "failed"
+    if failed > 0 or incomplete > 0:
+        return "partial"
+    return "complete"
 
 
 def _endpoint_secrets() -> tuple[str, ...]:
@@ -265,20 +269,6 @@ def run_llm_benchmark_cli(
         run_layout.run_dir,
     )
 
-    accounting_config = _load_accounting_config(
-        pricing_config_path=pricing_config,
-        llm_provider=llm_provider,
-        llm_model=llm_model,
-        input_cost_per_1m_tokens=input_cost_per_1m_tokens,
-        output_cost_per_1m_tokens=output_cost_per_1m_tokens,
-        cached_input_cost_per_1m_tokens=cached_input_cost_per_1m_tokens,
-        measure_energy=measure_energy,
-        per_document_energy=per_document_energy,
-        electricity_cost_per_kwh=electricity_cost_per_kwh,
-        carbon_kg_per_kwh=carbon_kg_per_kwh,
-        currency=currency,
-    )
-
     # Match against the RESOLVED provider/model/base_url, not the raw CLI
     # inputs: run_llm_benchmark() persists whatever the provider resolver
     # settles on (e.g. the default provider when --llm-provider is omitted,
@@ -290,6 +280,20 @@ def run_llm_benchmark_cli(
         llm_model=llm_model,
         llm_base_url=llm_base_url,
         seed=llm_seed,
+    )
+
+    accounting_config = _load_accounting_config(
+        pricing_config_path=pricing_config,
+        llm_provider=resolved_provider_request.provider,
+        llm_model=resolved_provider_request.model,
+        input_cost_per_1m_tokens=input_cost_per_1m_tokens,
+        output_cost_per_1m_tokens=output_cost_per_1m_tokens,
+        cached_input_cost_per_1m_tokens=cached_input_cost_per_1m_tokens,
+        measure_energy=measure_energy,
+        per_document_energy=per_document_energy,
+        electricity_cost_per_kwh=electricity_cost_per_kwh,
+        carbon_kg_per_kwh=carbon_kg_per_kwh,
+        currency=currency,
     )
     effective_doc_ids = doc_ids or None
     dataset_identity = build_dataset_identity(
@@ -392,7 +396,13 @@ def run_llm_benchmark_cli(
     if overwrite:
         reset_run_artifacts(run_layout)
 
+    checkpoint_ticks = 0
+    last_manifest_flush = 0.0
+    manifest_flush_every_n_ticks = 10
+    manifest_flush_interval_seconds = 30.0
+
     def _persist_checkpoint(snapshot: dict[str, Any]) -> None:
+        nonlocal checkpoint_ticks, last_manifest_flush
         # Commit only the checkpoint on each per-document progress tick. The full
         # prediction/trace set is derivable from the checkpoint and is
         # materialized once at completion; re-copying and re-hashing the growing
@@ -403,7 +413,16 @@ def run_llm_benchmark_cli(
         checkpoint_payload.update(checkpoint_identity)
         checkpoint_payload["run_id"] = run_layout.run_id
         checkpoint_payload["output_dir"] = str(output_dir)
-        _write_json_atomic(canonical_checkpoint_path, checkpoint_payload)
+        _write_json_atomic(canonical_checkpoint_path, checkpoint_payload, compact=True)
+        checkpoint_ticks += 1
+        now = time.monotonic()
+        if (
+            checkpoint_ticks > 1
+            and checkpoint_ticks % manifest_flush_every_n_ticks != 0
+            and (now - last_manifest_flush) < manifest_flush_interval_seconds
+        ):
+            return
+        last_manifest_flush = now
         partial_metadata = _manifest_metadata(
             payload=checkpoint_payload,
             dataset_sha256=dataset_sha256,
@@ -804,7 +823,9 @@ def _fetch_openrouter_token_pricing(
     )
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+def _write_json_atomic(
+    path: Path, payload: dict[str, Any], *, compact: bool = False
+) -> None:
     temp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -816,7 +837,12 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
             suffix=f"{path.suffix}.tmp",
             delete=False,
         ) as temp_file:
-            temp_file.write(json.dumps(payload, indent=2))
+            serialized = (
+                json.dumps(payload, separators=(",", ":"))
+                if compact
+                else json.dumps(payload, indent=2)
+            )
+            temp_file.write(serialized)
             temp_path = Path(temp_file.name)
         temp_path.replace(path)
     finally:
@@ -909,7 +935,10 @@ def _manifest_metadata(
         counts["failed"] = sum(
             1 for case in case_records if case.get("status") == "failed"
         )
-        counts["complete"] = counts["cases"] - counts["failed"]
+        counts["incomplete"] = sum(
+            1 for case in case_records if case.get("status") == "incomplete"
+        )
+        counts["complete"] = counts["cases"] - counts["failed"] - counts["incomplete"]
     return {
         "status": status,
         "elapsed_seconds": timing_breakdown.get("wall_clock_seconds"),

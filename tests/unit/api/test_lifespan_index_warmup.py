@@ -53,3 +53,60 @@ def test_lifespan_survives_missing_index(monkeypatch, stub_sbert) -> None:
     )
 
     _start_app()
+
+
+def test_lifespan_deferred_warmup_after_sbert_timeout_makes_ready(
+    monkeypatch, caplog
+) -> None:
+    import asyncio
+    import time
+
+    import api.dependencies as dependencies
+    from phentrieve.config import DEFAULT_MODEL, DEFAULT_MULTI_VECTOR
+    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+
+    default_model_name = resolve_retrieval_model_policy(DEFAULT_MODEL).model_name
+    cache_key = dependencies.retriever_cache_key_for(
+        default_model_name, DEFAULT_MULTI_VECTOR
+    )
+    retriever = MagicMock()
+
+    async def fake_get_sbert(**_kwargs):
+        async def _slow_bg_load():
+            await asyncio.sleep(0.05)
+            dependencies.MODEL_LOADING_STATUS[default_model_name] = "loaded"
+            dependencies.LOADED_SBERT_MODELS[default_model_name] = MagicMock()
+
+        dependencies.MODEL_LOADING_STATUS[default_model_name] = "loading"
+        dependencies.MODEL_LOADING_TASKS[default_model_name] = asyncio.create_task(
+            _slow_bg_load()
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Model '{default_model_name}' is taking longer than expected to load. "
+                "Please try again in 30 seconds."
+            ),
+        )
+
+    async def fake_get_retriever(**_kwargs):
+        dependencies.LOADED_RETRIEVERS[cache_key] = retriever
+        return retriever
+
+    monkeypatch.setattr("api.main.get_sbert_model_dependency", fake_get_sbert)
+    monkeypatch.setattr("api.main.get_dense_retriever_dependency", fake_get_retriever)
+    caplog.set_level("WARNING", logger="api.main")
+
+    with TestClient(create_app(), raise_server_exceptions=False) as client:
+        # Initially still loading in background, then becomes ready once deferred warm-up finishes.
+        deadline = time.monotonic() + 2.0
+        ready_status = 503
+        while time.monotonic() < deadline:
+            ready_status = client.get("/api/v1/health/ready").status_code
+            if ready_status == 200:
+                break
+            time.sleep(0.02)
+        assert ready_status == 200
+
+    retriever.query.assert_called_once_with("warmup", n_results=1)
+    assert "still loading in the background" in caplog.text

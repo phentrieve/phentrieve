@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,11 @@ pytestmark = pytest.mark.unit
 def clean_dependency_caches():
     dependencies.LOADED_RETRIEVERS.clear()
     dependencies.LOADED_SBERT_MODELS.clear()
+    dependencies._CONNECTED_COLLECTIONS.clear()
     yield
     dependencies.LOADED_RETRIEVERS.clear()
     dependencies.LOADED_SBERT_MODELS.clear()
+    dependencies._CONNECTED_COLLECTIONS.clear()
 
 
 @pytest.mark.asyncio
@@ -120,3 +123,66 @@ async def test_dense_retriever_cache_hit_does_not_use_threadpool(
     result = await dependencies.get_dense_retriever_dependency(DEFAULT_MODEL)
 
     assert result is cached_retriever
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cold_retriever_requests_connect_collection_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sbert_model = object()
+    collection = object()
+    index_dir = tmp_path / "test-index"
+    connect_calls = 0
+    sbert_started = asyncio.Event()
+    release_sbert = asyncio.Event()
+    sbert_waiters = 0
+
+    async def fake_get_sbert_model_dependency(**_kwargs: Any) -> object:
+        nonlocal sbert_waiters
+        sbert_waiters += 1
+        if sbert_waiters == 2:
+            sbert_started.set()
+        await release_sbert.wait()
+        return sbert_model
+
+    def fake_connect_collection(**_kwargs: Any) -> tuple[object, Path]:
+        nonlocal connect_calls
+        connect_calls += 1
+        return (collection, index_dir)
+
+    async def fake_run_in_threadpool(
+        func: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> object:
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(
+        dependencies,
+        "get_sbert_model_dependency",
+        fake_get_sbert_model_dependency,
+    )
+    monkeypatch.setattr(
+        dependencies.DenseRetriever,
+        "connect_collection",
+        staticmethod(fake_connect_collection),
+    )
+    monkeypatch.setattr(dependencies, "run_in_threadpool", fake_run_in_threadpool)
+
+    task1 = asyncio.create_task(
+        dependencies.get_dense_retriever_dependency(DEFAULT_MODEL, multi_vector=False)
+    )
+    task2 = asyncio.create_task(
+        dependencies.get_dense_retriever_dependency(DEFAULT_MODEL, multi_vector=False)
+    )
+
+    # Both concurrent cold callers must reach SBERT await without deadlocking on retriever_lock.
+    await asyncio.wait_for(sbert_started.wait(), timeout=2.0)
+    assert connect_calls == 1
+    assert len(dependencies._CONNECTED_COLLECTIONS) == 1
+
+    release_sbert.set()
+    r1, r2 = await asyncio.gather(task1, task2)
+
+    assert r1 is r2
+    assert connect_calls == 1
+    assert dependencies._CONNECTED_COLLECTIONS == {}

@@ -133,10 +133,9 @@ const activeAnnotations = computed(() =>
   activeAnnotationIds.value.map((id) => curation.annotationById(id)).filter(Boolean)
 );
 
-const canRevert = computed(() => {
-  const ann = activeAnnotationId.value ? curation.annotationById(activeAnnotationId.value) : null;
-  return Boolean(ann && (ann.origin === 'manual' || ann.replacedFrom));
-});
+const canRevert = computed(() =>
+  activeAnnotationId.value ? curation.canRevert(activeAnnotationId.value) : false
+);
 
 function rectToTarget(rect) {
   if (!rect) return [0, 0];
@@ -197,6 +196,12 @@ function cancelActiveRequery() {
     requeryController = null;
   }
 }
+
+watch(dialogOpen, (open) => {
+  if (!open) {
+    cancelActiveRequery();
+  }
+});
 
 onBeforeUnmount(() => {
   cancelActiveRequery();

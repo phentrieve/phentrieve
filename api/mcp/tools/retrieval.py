@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio
@@ -10,7 +11,7 @@ from pydantic import Field
 
 from api.mcp.annotations import READ_ONLY_OPEN_WORLD
 from api.mcp.confidence import annotate_search_confidence
-from api.mcp.envelope import McpErrorContext, run_mcp_tool
+from api.mcp.envelope import MAX_RESPONSE_BYTES, run_mcp_tool
 from api.mcp.next_commands import after_chunk, after_extract, after_search
 from api.mcp.projection import project_extract_payload
 from api.mcp.resources import recommended_citation
@@ -42,6 +43,8 @@ from api.mcp.tools._common import (
 from api.services import text_processing_execution
 from phentrieve.config import (
     DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
+    DEFAULT_MODEL,
+    DEFAULT_MULTI_VECTOR,
     DEFAULT_NUM_RESULTS,
     MIN_SIMILARITY_THRESHOLD,
 )
@@ -65,6 +68,56 @@ def _maybe_citation(meta: dict[str, Any], mode: str) -> None:
     meta["recommended_citation"] = recommended_citation()
 
 
+_FULL_CEILING_BYTES = MAX_RESPONSE_BYTES - 8192
+
+
+def _budget_extract_payload(
+    shaped: dict[str, Any], mode: Literal["minimal", "compact", "standard", "full"]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Trim extract lists in reverse clinical priority under mode or 256 KiB cap."""
+    budget_override: int | None = None
+    if (
+        mode == "full"
+        and len(json.dumps(shaped, default=str).encode("utf-8")) > _FULL_CEILING_BYTES
+    ):
+        budget_override = _FULL_CEILING_BYTES
+
+    shaped, other_trunc = enforce_budget(
+        shaped,
+        mode,
+        list_field="other_person_findings",
+        budget_override=budget_override,
+    )
+    shaped, family_trunc = enforce_budget(
+        shaped,
+        mode,
+        list_field="family_history_findings",
+        budget_override=budget_override,
+    )
+    shaped, chunks_trunc = enforce_budget(
+        shaped,
+        mode,
+        list_field="processed_chunks",
+        budget_override=budget_override,
+    )
+    shaped, trunc = enforce_budget(
+        shaped,
+        mode,
+        list_field="aggregated_hpo_terms",
+        budget_override=budget_override,
+    )
+    trunc_meta: dict[str, Any] = {}
+    if trunc:
+        trunc_meta["truncated"] = trunc
+    if chunks_trunc:
+        trunc_meta["processed_chunks_truncated"] = chunks_trunc
+    if family_trunc:
+        trunc_meta["family_history_findings_truncated"] = family_trunc
+    if other_trunc:
+        trunc_meta["other_person_findings_truncated"] = other_trunc
+    return shaped, trunc_meta
+
+
 def register_retrieval_tools(mcp: FastMCP) -> None:
     """Register search, extract, extract_llm, and chunk tools."""
 
@@ -86,11 +139,13 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         num_results: NumResults = DEFAULT_NUM_RESULTS,
         similarity_threshold: SimilarityThreshold = MIN_SIMILARITY_THRESHOLD,
         include_details: IncludeDetails = False,
+        research_use_acknowledged: ResearchAck = False,
         response_mode: ResponseMode = "compact",
     ) -> dict[str, Any] | ToolResult:
         mode = resolve_mode(response_mode)
 
         async def call() -> dict[str, Any]:
+            require_research_ack(research_use_acknowledged)
             raw = await search_hpo_terms_service(
                 text=text,
                 language=language,
@@ -119,7 +174,6 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             "search_hpo_terms",
             call,
             response_mode=mode,
-            context=McpErrorContext("search_hpo_terms", {"text": text}),
         )
 
     @mcp.tool(
@@ -149,6 +203,12 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
 
         async def call() -> dict[str, Any]:
             require_research_ack(research_use_acknowledged)
+            from api.dependencies import get_dense_retriever_dependency
+
+            retriever = await get_dense_retriever_dependency(
+                sbert_model_name_for_retriever=DEFAULT_MODEL,
+                multi_vector=DEFAULT_MULTI_VECTOR,
+            )
             timeout_seconds = (
                 30.0 if len(text) < 500 else (60.0 if len(text) < 2000 else 120.0)
             )
@@ -160,6 +220,7 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                     include_chunk_positions=include_chunk_positions,
                     num_results_per_chunk=num_results_per_chunk,
                     chunk_retrieval_threshold=chunk_retrieval_threshold,
+                    retriever=retriever,
                 ),
                 timeout_seconds=timeout_seconds,
             )
@@ -167,38 +228,18 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                 raw, include_unmatched_chunks=include_unmatched_chunks
             )
             shaped = apply_response_mode(
-                raw, mode, keep_detail_fields=_detail_keep(include_details)
+                raw,
+                mode,
+                keep_detail_fields=_detail_keep(include_details),
+                opaque_keys=("meta",),
             )
-            # Trim in reverse clinical priority toward the SAME total-payload
-            # char budget (enforce_budget measures the whole payload each call):
-            # other-person findings first, then family history, then processed
-            # chunks, and the patient's own aggregated terms only if still over
-            # budget. A large chunk list must never wipe aggregated_hpo_terms.
-            shaped, other_trunc = enforce_budget(
-                shaped, mode, list_field="other_person_findings"
-            )
-            shaped, family_trunc = enforce_budget(
-                shaped, mode, list_field="family_history_findings"
-            )
-            shaped, chunks_trunc = enforce_budget(
-                shaped, mode, list_field="processed_chunks"
-            )
-            shaped, trunc = enforce_budget(
-                shaped, mode, list_field="aggregated_hpo_terms"
-            )
+            shaped, trunc_meta = _budget_extract_payload(shaped, mode)
             meta: dict[str, Any] = {
                 "next_commands": after_extract(
                     shaped.get("aggregated_hpo_terms", []), mode
-                )
+                ),
+                **trunc_meta,
             }
-            if trunc:
-                meta["truncated"] = trunc
-            if chunks_trunc:
-                meta["processed_chunks_truncated"] = chunks_trunc
-            if family_trunc:
-                meta["family_history_findings_truncated"] = family_trunc
-            if other_trunc:
-                meta["other_person_findings_truncated"] = other_trunc
             _maybe_citation(meta, mode)
             shaped["_meta"] = meta
             return shaped
@@ -207,7 +248,6 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             "extract_hpo_terms",
             call,
             response_mode=mode,
-            context=McpErrorContext("extract_hpo_terms", {"text": text}),
         )
 
     @mcp.tool(
@@ -277,36 +317,18 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                 raw, include_unmatched_chunks=include_unmatched_chunks
             )
             shaped = apply_response_mode(
-                raw, mode, keep_detail_fields=_detail_keep(include_details)
+                raw,
+                mode,
+                keep_detail_fields=_detail_keep(include_details),
+                opaque_keys=("meta",),
             )
-            # Trim in reverse clinical priority toward the SAME total-payload
-            # char budget: other-person findings first, then family history,
-            # then processed chunks, and aggregated_hpo_terms last.
-            shaped, other_trunc = enforce_budget(
-                shaped, mode, list_field="other_person_findings"
-            )
-            shaped, family_trunc = enforce_budget(
-                shaped, mode, list_field="family_history_findings"
-            )
-            shaped, chunks_trunc = enforce_budget(
-                shaped, mode, list_field="processed_chunks"
-            )
-            shaped, trunc = enforce_budget(
-                shaped, mode, list_field="aggregated_hpo_terms"
-            )
+            shaped, trunc_meta = _budget_extract_payload(shaped, mode)
             meta: dict[str, Any] = {
                 "next_commands": after_extract(
                     shaped.get("aggregated_hpo_terms", []), mode
-                )
+                ),
+                **trunc_meta,
             }
-            if trunc:
-                meta["truncated"] = trunc
-            if chunks_trunc:
-                meta["processed_chunks_truncated"] = chunks_trunc
-            if family_trunc:
-                meta["family_history_findings_truncated"] = family_trunc
-            if other_trunc:
-                meta["other_person_findings_truncated"] = other_trunc
             # A partial LLM result (a phase-1 group lost for good) is flagged
             # here, where every response mode keeps it (#395).
             raw_meta = raw.get("meta")
@@ -325,7 +347,6 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             "extract_hpo_terms_llm",
             call,
             response_mode=mode,
-            context=McpErrorContext("extract_hpo_terms_llm", {"text": text}),
         )
 
     @mcp.tool(
@@ -337,32 +358,58 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             "Returns the text split into chunks, without HPO retrieval, for clients "
             "driving their own loop. Defaults to the 'simple' (paragraph + sentence) "
             "strategy. Research use only. Signature: "
-            "chunk_text(text, language=, strategy=, response_mode=)."
+            "chunk_text(text, language=, strategy=, research_use_acknowledged=, response_mode=)."
         ),
     )
     async def chunk_text(
         text: TextArg,
         language: LanguageArg = None,
         strategy: ChunkStrategy = None,
+        research_use_acknowledged: ResearchAck = False,
         response_mode: ResponseMode = "compact",
     ) -> dict[str, Any] | ToolResult:
         mode = resolve_mode(response_mode)
 
         async def call() -> dict[str, Any]:
+            require_research_ack(research_use_acknowledged)
+            timeout_seconds = (
+                30.0 if len(text) < 500 else (60.0 if len(text) < 2000 else 120.0)
+            )
             if strategy is not None and strategy.lower() != "simple":
+                from api.dependencies import get_sbert_model_dependency
+                from phentrieve.retrieval.model_policy import (
+                    resolve_retrieval_model_policy,
+                )
+
+                policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
+                sbert_model = await get_sbert_model_dependency(
+                    model_name_requested=policy.model_name,
+                    trust_remote_code=policy.trust_remote_code,
+                )
                 raw = await text_processing_execution.run_inference_in_thread(
                     lambda: chunk_text_service(
-                        text=text, language=language, strategy=strategy
-                    )
+                        text=text,
+                        language=language,
+                        strategy=strategy,
+                        sbert_model=sbert_model,
+                    ),
+                    timeout_seconds=timeout_seconds,
                 )
             else:
-                raw = await anyio.to_thread.run_sync(
-                    lambda: chunk_text_service(
-                        text=text, language=language, strategy=strategy
+                with anyio.fail_after(timeout_seconds):
+                    raw = await anyio.to_thread.run_sync(
+                        lambda: chunk_text_service(
+                            text=text, language=language, strategy=strategy
+                        ),
+                        abandon_on_cancel=True,
                     )
-                )
             shaped = apply_response_mode(raw, mode)
-            shaped, trunc = enforce_budget(shaped, mode, list_field="chunks")
+            shaped, trunc = enforce_budget(
+                shaped,
+                mode,
+                list_field="chunks",
+                budget_override=_FULL_CEILING_BYTES if mode == "full" else None,
+            )
             meta: dict[str, Any] = {
                 "next_commands": after_chunk(shaped.get("chunks", []))
             }
@@ -375,5 +422,4 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             "chunk_text",
             call,
             response_mode=mode,
-            context=McpErrorContext("chunk_text", {"text": text}),
         )

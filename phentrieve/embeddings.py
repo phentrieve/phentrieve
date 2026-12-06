@@ -71,27 +71,6 @@ _MODEL_KEY_NAMES: dict[str, str] = {}
 _REGISTRY_LOCK = threading.Lock()
 
 
-def _devices_match(device1: str, device2: str) -> bool:
-    """
-    Compare two device strings for equality using torch.device normalization.
-
-    This handles cases like 'cuda' vs 'cuda:0' properly by normalizing
-    both to torch.device objects before comparison.
-
-    Args:
-        device1: First device string (e.g., 'cuda', 'cpu', 'cuda:0')
-        device2: Second device string (e.g., 'cuda', 'cpu', 'cuda:0')
-
-    Returns:
-        True if devices are equivalent, False otherwise
-    """
-    try:
-        return bool(torch.device(device1) == torch.device(device2))
-    except RuntimeError:
-        # Fallback to string comparison if torch.device() fails
-        return str(device1) == str(device2)
-
-
 def load_embedding_model(
     model_name: str | None = None,
     trust_remote_code: bool = False,
@@ -154,28 +133,32 @@ def load_embedding_model(
             device = "cpu"
 
     normalized_device = str(device).strip().lower()
+    if normalized_device == "cuda":
+        try:
+            canonical_device = (
+                f"cuda:{torch.cuda.current_device()}"
+                if torch.cuda.is_available()
+                else "cuda:0"
+            )
+        except (RuntimeError, AssertionError):
+            canonical_device = "cuda:0"
+    else:
+        canonical_device = normalized_device
     registry_key = "@".join(
         value
-        for value in (model_name, revision, code_revision, normalized_device)
+        for value in (model_name, revision, code_revision, canonical_device)
         if value
     )
 
-    # Fast path: Check cache without lock (double-check locking pattern)
-    if not force_reload and registry_key in _MODEL_REGISTRY:
-        cached_model = _MODEL_REGISTRY[registry_key]
-        logging.debug(
-            f"Returning cached embedding model: {model_name} "
-            f"(current device: {cached_model.device})"
-        )
-        return cached_model
-
-    # Slow path: Acquire lock and load model
     with _REGISTRY_LOCK:
-        # Re-check cache after acquiring lock (another thread might have loaded it)
-        if not force_reload and registry_key in _MODEL_REGISTRY:
-            cached_model = _MODEL_REGISTRY[registry_key]
-            logging.debug(f"Returning cached embedding model (post-lock): {model_name}")
-            return cached_model
+        if not force_reload:
+            cached_model = _MODEL_REGISTRY.get(registry_key)
+            if cached_model is not None:
+                logging.debug(
+                    f"Returning cached embedding model: {model_name} "
+                    f"(current device: {cached_model.device})"
+                )
+                return cached_model
 
         # No cached version available - load fresh
         logging.info(f"Loading embedding model: {model_name} on {device}")

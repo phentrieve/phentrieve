@@ -25,6 +25,7 @@ vi.mock('../../composables/useFileDownload', () => ({
 
 import { usePhenotypeCollection } from '../../composables/usePhenotypeCollection';
 import { useConversationStore } from '../../stores/conversation';
+import { logService } from '../../services/logService';
 
 describe('usePhenotypeCollection', () => {
   beforeEach(() => {
@@ -265,6 +266,36 @@ describe('usePhenotypeCollection', () => {
           segments: [{ start: 0, end: 6, text: 'Severe' }],
         },
       ]);
+    });
+
+    it('logs only hpo_id, assertion_status, and modifierCount without modifier segments on add and remove', () => {
+      const { addPhenotype, removePhenotype } = usePhenotypeCollection();
+
+      addPhenotype({
+        hpo_id: 'HP:0001250',
+        label: 'Seizure',
+        assertion_status: 'affirmed',
+        modifiers: [
+          {
+            term_id: 'HP:0012828',
+            label: 'Severe',
+            segments: [{ start: 0, end: 18, text: 'severe Jane Secret' }],
+          },
+        ],
+      });
+      removePhenotype(0);
+
+      expect(logService.info).toHaveBeenCalledWith('Adding phenotype to collection', {
+        hpo_id: 'HP:0001250',
+        assertion_status: 'affirmed',
+        modifierCount: 1,
+      });
+      expect(logService.info).toHaveBeenCalledWith('Removing phenotype from collection', {
+        hpo_id: 'HP:0001250',
+        assertion_status: 'affirmed',
+        modifierCount: 1,
+      });
+      expect(JSON.stringify(logService.info.mock.calls)).not.toContain('Jane Secret');
     });
   });
 });

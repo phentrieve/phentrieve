@@ -455,8 +455,23 @@ class TestExecuteHpoRetrievalForApi:
 
         # Assert
         assert len(result["results"]) == 1
-        # Logger setLevel should be called
-        mock_logger.setLevel.assert_called_once()
+        # Must NOT mutate global logger level
+        mock_logger.setLevel.assert_not_called()
         # Debug message should be logged
         mock_logger.debug.assert_called()
         assert "Processing API query" in mock_logger.debug.call_args_list[0][0][0]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "Patient verneinte Krampfanfälle",
+            "Keinerlei Anfälle",
+        ],
+    )
+    def test_auto_multilingual_assertion_catches_inflected_german_negations(
+        self, query: str
+    ) -> None:
+        from phentrieve.retrieval.api_helpers import detect_query_assertion_multilingual
+
+        status, _details = detect_query_assertion_multilingual(query, language="auto")
+        assert status.value == "negated"

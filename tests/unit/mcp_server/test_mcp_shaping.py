@@ -154,3 +154,79 @@ def test_enforce_budget_full_never_truncates():
     out, trunc = enforce_budget(payload, "full", list_field="results")
     assert trunc is None
     assert len(out["results"]) == 300
+
+
+def test_minimal_preserves_core_outputs_and_safety_flags():
+    """M1: minimal keeps text, safety flags, confidence_band, and shapes nested hpo_matches."""
+    payload = {
+        "chunks": [{"chunk_id": 1, "text": "Seizures noted.", "start_char": 0}],
+        "results": [
+            {
+                "hpo_id": "HP:0001250",
+                "label": "Seizure",
+                "similarity": 0.9,
+                "confidence_band": "high",
+                "definition": "dropped",
+            }
+        ],
+        "aggregated_hpo_terms": [
+            {
+                "hpo_id": "HP:0001250",
+                "label": "Seizure",
+                "score": 0.9,
+                "assertion": "negated",
+                "excluded": True,
+                "experiencer": "proband",
+                "temporality": "historical",
+                "text_attributions": [{"chunk_id": 1}],
+            }
+        ],
+        "processed_chunks": [
+            {
+                "chunk_id": 1,
+                "text": "Seizures noted.",
+                "status": "present",
+                "hpo_matches": [
+                    {
+                        "hpo_id": "HP:0001250",
+                        "label": "Seizure",
+                        "score": 0.9,
+                        "extra_noise": "drop-me",
+                    }
+                ],
+            },
+            {
+                "chunk_id": 2,
+                "text": "No matches.",
+                "status": "present",
+                "hpo_matches": [],
+            },
+        ],
+    }
+    out = apply_response_mode(payload, "minimal")
+    assert out["chunks"] == [{"chunk_id": 1, "text": "Seizures noted."}]
+    assert out["results"][0]["confidence_band"] == "high"
+    assert "definition" not in out["results"][0]
+    term = out["aggregated_hpo_terms"][0]
+    assert term["excluded"] is True
+    assert term["experiencer"] == "proband"
+    assert term["temporality"] == "historical"
+    assert "text_attributions" not in term
+    assert out["processed_chunks"][0]["hpo_matches"] == [
+        {"hpo_id": "HP:0001250", "label": "Seizure", "score": 0.9}
+    ]
+    assert out["processed_chunks"][1]["hpo_matches"] == []
+
+
+def test_enforce_budget_override_applies_to_full_mode():
+    """M7: explicit budget_override allows full-mode ceiling trimming."""
+    payload = {
+        "results": [{"hpo_id": f"HP:{i:07d}", "label": "x" * 300} for i in range(50)]
+    }
+    out, trunc = enforce_budget(
+        payload, "full", list_field="results", budget_override=2000
+    )
+    assert trunc is not None
+    assert trunc["total"] == 50
+    assert 0 <= trunc["returned"] < 50
+    assert len(out["results"]) == trunc["returned"]

@@ -88,11 +88,23 @@ def test_arg_validation_middleware_unknown_arg():
 
 
 def test_arg_alias_normalization_disclosed():
+    import json
+
     # 'sections' is an alias for 'details' on get_capabilities
-    data = _call("get_capabilities", {"sections": ["sample_calls"]})
+    mcp = create_phentrieve_mcp()
+    result = asyncio.run(
+        mcp.call_tool("get_capabilities", {"sections": ["sample_calls"]})
+    )
+    sc = result.structured_content
+    data = {**sc.get("result", {}), **sc}
     assert data["success"] is True
     assert "sample_calls" in data
     assert data["_meta"]["argument_aliases_applied"] == [["sections", "details"]]
+    # M5: text content mirrors structured_content with argument_aliases_applied.
+    text_payload = json.loads(result.content[0].text)
+    assert text_payload["_meta"]["argument_aliases_applied"] == [
+        ["sections", "details"]
+    ]
 
 
 @requires_compare_ontology
@@ -192,3 +204,236 @@ def test_bad_hpo_id_pattern_rejected():
     )
     assert data["success"] is False
     assert data["error_code"] == "invalid_input"
+
+
+def test_minimal_mode_smoke_chunk_export_extract_search(monkeypatch):
+    """M1: minimal mode preserves core outputs & safety flags across tools."""
+    # 1. chunk_text keeps chunk text at minimal.
+    chunk_data = _call(
+        "chunk_text",
+        {
+            "text": "Seizures noted.",
+            "strategy": "simple",
+            "response_mode": "minimal",
+        },
+    )
+    assert chunk_data["success"] is True
+    assert chunk_data["chunks"][0]["text"] == "Seizures noted."
+
+    # 2. export_phenopacket keeps annotation_sidecar whole at minimal.
+    export_data = _call(
+        "export_phenopacket",
+        {
+            "case_id": "CASE-MIN",
+            "phenotypes": [
+                {"hpo_id": "HP:0001250", "label": "Seizure", "assertion": "affirmed"}
+            ],
+            "include_annotation_sidecar": True,
+            "response_mode": "minimal",
+        },
+    )
+    assert export_data["success"] is True
+    assert export_data["annotation_sidecar"]["annotations"]
+
+    # 3. extract_hpo_terms keeps meta, safety flags, and shaped hpo_matches.
+    async def fake_retriever(**_kwargs):
+        return object()
+
+    monkeypatch.setattr(
+        "api.dependencies.get_dense_retriever_dependency", fake_retriever
+    )
+    monkeypatch.setattr(
+        "api.mcp.tools.retrieval.extract_hpo_terms_service",
+        lambda **_kwargs: {
+            "meta": {"extraction_backend": "standard"},
+            "processed_chunks": [
+                {
+                    "chunk_id": 1,
+                    "text": "No seizures.",
+                    "status": "negated",
+                    "hpo_matches": [
+                        {"id": "HP:0001250", "name": "Seizure", "score": 0.9}
+                    ],
+                }
+            ],
+            "aggregated_hpo_terms": [
+                {
+                    "id": "HP:0001250",
+                    "name": "Seizure",
+                    "score": 0.9,
+                    "status": "negated",
+                    "experiencer": "proband",
+                    "temporality": "current",
+                    "excluded": True,
+                    "evidence_count": 1,
+                    "source_chunk_ids": [1],
+                }
+            ],
+        },
+    )
+    extract_data = _call(
+        "extract_hpo_terms",
+        {"text": "No seizures.", "response_mode": "minimal"},
+    )
+    assert extract_data["success"] is True
+    assert extract_data["meta"] == {"extraction_backend": "standard"}
+    term = extract_data["aggregated_hpo_terms"][0]
+    assert term["excluded"] is True
+    assert term["experiencer"] == "proband"
+    assert term["temporality"] == "current"
+    assert extract_data["processed_chunks"][0]["hpo_matches"][0]["hpo_id"] == (
+        "HP:0001250"
+    )
+
+    # 4. search_hpo_terms keeps confidence_band at minimal.
+    async def fake_search(**_kwargs):
+        return {
+            "results": [
+                {
+                    "hpo_id": "HP:0001250",
+                    "label": "Seizure",
+                    "similarity": 0.92,
+                }
+            ]
+        }
+
+    monkeypatch.setattr("api.mcp.tools.retrieval.search_hpo_terms_service", fake_search)
+    search_data = _call(
+        "search_hpo_terms",
+        {"text": "seizures", "response_mode": "minimal"},
+    )
+    assert search_data["success"] is True
+    assert search_data["results"][0]["confidence_band"] == "high"
+
+
+@pytest.mark.parametrize("tool_name", ["extract_hpo_terms", "extract_hpo_terms_llm"])
+def test_extract_full_mode_gracefully_truncates_over_256kib(monkeypatch, tool_name):
+    """M7: full-mode extract payloads >256 KiB are trimmed instead of failing."""
+    huge_chunks = [
+        {
+            "chunk_id": i + 1,
+            "text": "x" * 2000,
+            "status": "present",
+            "hpo_matches": [{"id": "HP:0001250", "name": "Seizure", "score": 0.9}],
+        }
+        for i in range(160)
+    ]
+    payload = {
+        "meta": {"extraction_backend": "standard"},
+        "processed_chunks": huge_chunks,
+        "aggregated_hpo_terms": [
+            {
+                "id": "HP:0001250",
+                "name": "Seizure",
+                "score": 0.9,
+                "status": "present",
+                "evidence_count": 1,
+                "source_chunk_ids": [1],
+            }
+        ],
+    }
+
+    async def fake_retriever(**_kwargs):
+        return object()
+
+    monkeypatch.setattr(
+        "api.dependencies.get_dense_retriever_dependency", fake_retriever
+    )
+    target = (
+        "api.mcp.tools.retrieval.extract_hpo_terms_llm_service"
+        if tool_name == "extract_hpo_terms_llm"
+        else "api.mcp.tools.retrieval.extract_hpo_terms_service"
+    )
+    monkeypatch.setattr(target, lambda **_kwargs: payload)
+
+    data = _call(
+        tool_name,
+        {"text": "Seizures.", "response_mode": "full"},
+    )
+    assert data["success"] is True
+    assert data["aggregated_hpo_terms"][0]["hpo_id"] == "HP:0001250"
+    assert len(data["processed_chunks"]) < 160
+    assert data["_meta"]["processed_chunks_truncated"]["total"] == 160
+
+
+def test_get_capabilities_rejects_invalid_detail_section():
+    """M11: _Details Literal rejects bogus section names at schema validation."""
+    data = _call("get_capabilities", {"details": ["models"]})
+    assert data["success"] is False
+    assert data["error_code"] == "invalid_input"
+
+
+def test_cli_mcp_info_renders_tools_from_build_capabilities(capsys):
+    """M12: phentrieve mcp info builds its table from build_capabilities()."""
+    from phentrieve.cli.mcp_commands import mcp_info
+
+    mcp_info()
+    out = capsys.readouterr().out
+    assert "search_hpo_terms" in out
+    assert "get_diagnostics" in out
+    assert "/mcp" in out
+
+
+def test_chunk_text_model_strategy_loads_sbert_dependency_and_passes_timeout(
+    monkeypatch,
+):
+    """M3 & M7: model-dependent chunk_text resolves SBERT dependency & sets timeout."""
+    from api import dependencies
+    from api.services import text_processing_execution
+
+    fake_model = object()
+    captured: dict[str, object] = {}
+
+    async def fake_sbert(**kwargs):
+        captured["sbert_kwargs"] = kwargs
+        return fake_model
+
+    async def fake_run(fn, **kwargs):
+        captured["timeout_seconds"] = kwargs.get("timeout_seconds")
+        return fn()
+
+    def fake_chunk_service(**kwargs):
+        captured["service_kwargs"] = kwargs
+        return {
+            "chunks": [{"chunk_id": 1, "text": "hi", "start_char": 0, "end_char": 2}],
+            "chunk_count": 1,
+        }
+
+    monkeypatch.setattr(dependencies, "get_sbert_model_dependency", fake_sbert)
+    monkeypatch.setattr(text_processing_execution, "run_inference_in_thread", fake_run)
+    monkeypatch.setattr(
+        "api.mcp.tools.retrieval.chunk_text_service", fake_chunk_service
+    )
+
+    data = _call("chunk_text", {"text": "x" * 600, "strategy": "sliding_window"})
+    assert data["success"] is True
+    assert captured["timeout_seconds"] == 60.0
+    assert captured["service_kwargs"]["sbert_model"] is fake_model
+
+
+def test_chunk_text_full_mode_gracefully_truncates_over_256kib(monkeypatch):
+    """chunk_text in full mode enforces the 256 KiB ceiling via enforce_budget."""
+    huge_chunks = [
+        {"chunk_id": i + 1, "text": "x" * 2000, "start_char": 0, "end_char": 2000}
+        for i in range(160)
+    ]
+    monkeypatch.setattr(
+        "api.mcp.tools.retrieval.chunk_text_service",
+        lambda **_kwargs: {
+            "chunks": huge_chunks,
+            "chunk_count": len(huge_chunks),
+            "strategy": "simple",
+        },
+    )
+
+    data = _call(
+        "chunk_text",
+        {"text": "Seizures.", "strategy": "simple", "response_mode": "full"},
+    )
+    assert data["success"] is True
+    assert 0 < len(data["chunks"]) < 160
+    assert data["_meta"]["truncated"] == {
+        "field": "chunks",
+        "returned": len(data["chunks"]),
+        "total": 160,
+    }

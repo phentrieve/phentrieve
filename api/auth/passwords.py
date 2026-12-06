@@ -28,12 +28,3 @@ def verify_password(password: str, password_hash: str) -> bool:
         return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
     except (ValueError, TypeError):
         return False
-
-
-def needs_rehash(password_hash: str) -> bool:
-    """Return True if ``password_hash`` was produced with a weaker work factor."""
-    try:
-        cost = int(password_hash.split("$")[2])
-    except (IndexError, ValueError):
-        return True
-    return cost < _ROUNDS

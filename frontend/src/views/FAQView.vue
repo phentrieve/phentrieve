@@ -90,7 +90,6 @@
 
 <script>
 import { useI18n } from 'vue-i18n';
-import faqData from '@/config/faqConfig.json';
 
 export default {
   name: 'FAQView',
@@ -100,7 +99,6 @@ export default {
   },
   data() {
     return {
-      faqData,
       searchQuery: '',
       categoriesMap: {
         general: {

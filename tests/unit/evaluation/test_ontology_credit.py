@@ -269,3 +269,119 @@ def test_real_hpo_intellectual_disability_child_credit():
 
     assert credit.match_kind == MatchKind.DESCENDANT
     assert credit.credit >= 0.90
+
+
+def test_ancestor_distances_memoized_and_shared_across_pair_credit_and_corpus(
+    monkeypatch,
+) -> None:
+    from phentrieve.evaluation import metrics as metrics_module
+    from phentrieve.evaluation import ontology_credit as oc_module
+    from phentrieve.evaluation.extraction_metrics import (
+        CorpusExtractionMetrics,
+        ExtractionResult,
+    )
+
+    ancestors = {
+        "HP:root": {"HP:root"},
+        "HP:parent": {"HP:root", "HP:parent"},
+        "HP:child_a": {"HP:root", "HP:parent", "HP:child_a"},
+        "HP:child_b": {"HP:root", "HP:parent", "HP:child_b"},
+    }
+    depths = {"HP:root": 0, "HP:parent": 1, "HP:child_a": 2, "HP:child_b": 2}
+    monkeypatch.setattr(oc_module, "load_hpo_graph_data", lambda: (ancestors, depths))
+    monkeypatch.setattr(
+        metrics_module, "load_hpo_graph_data", lambda: (ancestors, depths)
+    )
+
+    # First call populates shared distance cache; second call + resnik should reuse it
+    parents_calls = 0
+    orig_parents_of = oc_module._parents_of
+
+    def _counting_parents(term_id, anc, cache=None):
+        nonlocal parents_calls
+        parents_calls += 1
+        return orig_parents_of(term_id, anc, cache)
+
+    monkeypatch.setattr(oc_module, "_parents_of", _counting_parents)
+
+    first = oc_module.calculate_pair_credit("HP:child_a", "HP:child_b")
+    calls_after_first = parents_calls
+    second = oc_module.calculate_pair_credit("HP:child_a", "HP:child_b")
+    # _sibling_or_cousin calls _parents_of for the two terms (2 calls),
+    # while _ancestor_distances (used by _ontology_distance AND _find_lca_with_distances)
+    # must hit memoized cache without running BFS again.
+    assert second == first
+    assert parents_calls - calls_after_first <= 2
+
+    # In-place mutation must still invalidate distance cache
+    ancestors["HP:mid"] = {"HP:root", "HP:parent", "HP:mid"}
+    depths["HP:mid"] = 2
+    ancestors["HP:child_a"].add("HP:mid")
+    mutated = oc_module.calculate_pair_credit("HP:child_a", "HP:parent")
+    assert mutated.distance == 2
+
+    # Corpus evaluation shares credit_cache across documents
+    pair_credit_calls = 0
+    orig_pair_credit = oc_module.calculate_pair_credit
+
+    def _counting_pair_credit(pred, gold, config=None):
+        nonlocal pair_credit_calls
+        pair_credit_calls += 1
+        return orig_pair_credit(pred, gold, config)
+
+    monkeypatch.setattr(
+        "phentrieve.evaluation.ontology_matching.calculate_pair_credit",
+        _counting_pair_credit,
+    )
+    evaluator = CorpusExtractionMetrics()
+    results = [
+        ExtractionResult(
+            "doc1", [("HP:child_a", "PRESENT")], [("HP:child_b", "PRESENT")]
+        ),
+        ExtractionResult(
+            "doc2", [("HP:child_a", "PRESENT")], [("HP:child_b", "PRESENT")]
+        ),
+    ]
+    evaluator.calculate_ontology_aware_metrics(results)
+    assert pair_credit_calls == 1
+
+
+def test_get_max_depth_reflects_in_place_custom_dict_value_edits() -> None:
+    from phentrieve.evaluation.metrics import _get_max_depth
+
+    custom_depths = {"HP:root": 0, "HP:parent": 1, "HP:child": 2}
+    assert _get_max_depth(custom_depths) == 2
+
+    # Same dict identity and same len, but mutated value in place
+    custom_depths["HP:child"] = 12
+    assert _get_max_depth(custom_depths) == 12
+
+
+def test_ancestor_distances_cache_hits_when_root_key_is_absent(monkeypatch) -> None:
+    from phentrieve.evaluation import ontology_credit as oc_module
+
+    # HP:root appears inside ancestor sets but is absent as a top-level key
+    ancestors = {
+        "HP:parent": {"HP:root", "HP:parent"},
+        "HP:child": {"HP:root", "HP:parent", "HP:child"},
+    }
+    depths = {"HP:root": 0, "HP:parent": 1, "HP:child": 2}
+    parents_cache = oc_module.get_shared_parents_cache(ancestors)
+
+    parents_calls = 0
+    orig_parents_of = oc_module._parents_of
+
+    def _counting_parents(term_id, anc, cache=None):
+        nonlocal parents_calls
+        parents_calls += 1
+        return orig_parents_of(term_id, anc, cache)
+
+    monkeypatch.setattr(oc_module, "_parents_of", _counting_parents)
+
+    first = oc_module._ancestor_distances("HP:child", ancestors, depths, parents_cache)
+    calls_after_first = parents_calls
+    second = oc_module._ancestor_distances("HP:child", ancestors, depths, parents_cache)
+
+    assert first == {"HP:child": 0, "HP:parent": 1, "HP:root": 2}
+    assert second == first
+    assert parents_calls == calls_after_first

@@ -31,8 +31,8 @@ apiClient.interceptors.response.use(
   async (error) => {
     const original = error.config;
     const status = error.response?.status;
-    const isRefreshCall = original?.url?.includes('/auth/refresh');
-    if (status === 401 && original && !original._retried && !isRefreshCall) {
+    const isNonRefreshableAuthCall = /\/auth\/(?!me(?:$|\?))/.test(original?.url || '');
+    if (status === 401 && original && !original._retried && !isNonRefreshableAuthCall) {
       original._retried = true;
       try {
         await refreshAccessToken();

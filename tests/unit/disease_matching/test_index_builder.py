@@ -258,3 +258,31 @@ def test_csr_order_is_independent_of_hpoa_row_order(tmp_path: Path) -> None:
     np.testing.assert_array_equal(fwd.ann_term, rev.ann_term)
     np.testing.assert_array_equal(fwd.ann_f, rev.ann_f)
     np.testing.assert_array_equal(fwd.ann_source, rev.ann_source)
+
+
+def test_phenotype_closure_detects_cycles() -> None:
+    from phentrieve.disease_matching.index_builder import phenotype_closure
+
+    labels = {"HP:0000118": "Root", "HP:0000001": "A", "HP:0000002": "B"}
+    with pytest.raises(ValueError, match="Cycle"):
+        phenotype_closure(
+            labels,
+            {"HP:0000001": ["HP:0000002"], "HP:0000002": ["HP:0000001"]},
+            {},
+        )
+    with pytest.raises(ValueError, match="Cycle"):
+        phenotype_closure(labels, {"HP:0000001": ["HP:0000001"]}, {})
+
+
+def test_phenotype_closure_handles_deep_chain_without_recursion_error() -> None:
+    from phentrieve.disease_matching.index_builder import ROOT, phenotype_closure
+
+    depth = 1500
+    nodes = [ROOT] + [f"HP:{i:07d}" for i in range(1000, 1000 + depth)]
+    labels = {n: n for n in nodes}
+    parents = {nodes[i]: [nodes[i - 1]] for i in range(1, len(nodes))}
+
+    closure = phenotype_closure(labels, parents, {})
+    assert len(closure) == len(nodes)
+    assert ROOT in closure[nodes[-1]]
+    assert len(closure[nodes[-1]]) == len(nodes)

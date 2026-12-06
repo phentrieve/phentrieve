@@ -85,6 +85,16 @@ def _resolve_hpo_db_path(db_path: str | None = None) -> str:
     return os.path.abspath(db_path)
 
 
+class _CachedDepthsDict(dict[str, int]):
+    """Depth mapping cached by ``load_hpo_graph_data`` with precomputed max depth."""
+
+    __slots__ = ("_max_depth",)
+
+    def __init__(self, data: dict[str, int], max_depth: int) -> None:
+        super().__init__(data)
+        self._max_depth = max_depth
+
+
 @lru_cache(maxsize=1)
 def _load_hpo_graph_data_impl(
     db_path: str,
@@ -143,7 +153,8 @@ def _load_hpo_graph_data_impl(
                     len(term_ancestors),
                 )
 
-        # Log sample depth data
+        # Log sample depth data and precompute max depth for cached lookups
+        max_depth = 20
         if depths:
             sample_terms = list(depths.keys())[:5]
             logging.debug(
@@ -164,7 +175,7 @@ def _load_hpo_graph_data_impl(
                     avg_depth,
                 )
 
-        return ancestors, depths
+        return ancestors, _CachedDepthsDict(depths, max_depth)
 
     except HPODataUnavailableError:
         raise
@@ -308,6 +319,14 @@ def find_lowest_common_ancestor(
     return lca, lca_depth
 
 
+def _get_max_depth(depths_dict: dict[str, int]) -> int:
+    if not depths_dict:
+        return 20
+    if isinstance(depths_dict, _CachedDepthsDict):
+        return depths_dict._max_depth
+    return max(depths_dict.values())
+
+
 def calculate_resnik_similarity(term1: str, term2: str) -> float:
     """
     Calculate Resnik similarity between two HPO terms.
@@ -333,22 +352,24 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
         term1, term2, ancestors_dict, depths_dict
     )
     if lca is None or total_path_length is None:
-        logging.debug(
-            "No LCA found between %s and %s", _sanitize(term1), _sanitize(term2)
-        )
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            logging.debug(
+                "No LCA found between %s and %s", _sanitize(term1), _sanitize(term2)
+            )
         return 0.0
 
     depth1 = depths_dict.get(term1, float("inf"))
     depth2 = depths_dict.get(term2, float("inf"))
 
     if depth1 == float("inf") or depth2 == float("inf"):
-        logging.debug(
-            "Missing depth for %s=%s or %s=%s",
-            _sanitize(term1),
-            depth1,
-            _sanitize(term2),
-            depth2,
-        )
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            logging.debug(
+                "Missing depth for %s=%s or %s=%s",
+                _sanitize(term1),
+                depth1,
+                _sanitize(term2),
+                depth2,
+            )
         return 0.0
 
     if total_path_length == 0:  # unreachable for distinct terms; kept as a guard
@@ -359,9 +380,7 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
         # 2. How far the terms are from their LCA (farther = lower similarity)
 
         # Scale LCA depth by maximum possible depth in the ontology
-        max_possible_depth = (
-            max(depths_dict.values()) if depths_dict else 20
-        )  # Default if no data
+        max_possible_depth = _get_max_depth(depths_dict)
 
         # LCA depth factor (higher depth = more similarity)
         depth_factor = lca_depth / max_possible_depth
@@ -374,16 +393,17 @@ def calculate_resnik_similarity(term1: str, term2: str) -> float:
         # Combine factors with more weight on depth
         similarity = (0.7 * depth_factor) + (0.3 * distance_factor)
 
-    logging.debug(
-        "Similarity between %s and %s: %.4f (LCA=%s, LCA depth=%s, depths=%s,%s)",
-        _sanitize(term1),
-        _sanitize(term2),
-        similarity,
-        _sanitize(lca),
-        lca_depth,
-        depth1,
-        depth2,
-    )
+    if logging.getLogger().isEnabledFor(logging.DEBUG):
+        logging.debug(
+            "Similarity between %s and %s: %.4f (LCA=%s, LCA depth=%s, depths=%s,%s)",
+            _sanitize(term1),
+            _sanitize(term2),
+            similarity,
+            _sanitize(lca),
+            lca_depth,
+            depth1,
+            depth2,
+        )
 
     return max(0.0, min(1.0, similarity))  # Ensure result is 0-1
 
@@ -404,27 +424,29 @@ def calculate_simple_resnik_similarity(term1: str, term2: str) -> float:
     lca, lca_depth = find_lowest_common_ancestor(term1, term2)
 
     if lca is None:
-        logging.debug(
-            "No LCA found between %s and %s", _sanitize(term1), _sanitize(term2)
-        )
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            logging.debug(
+                "No LCA found between %s and %s", _sanitize(term1), _sanitize(term2)
+            )
         return 0.0
 
     # Get depth of the ontology (maximum possible depth)
     _, depths_dict = load_hpo_graph_data()
-    max_possible_depth = max(depths_dict.values()) if depths_dict else 20
+    max_possible_depth = _get_max_depth(depths_dict)
 
     # Calculate similarity solely based on LCA depth
     # Deeper LCA = higher similarity
     similarity = lca_depth / max_possible_depth
 
-    logging.debug(
-        "Simple similarity between %s and %s: %.4f (LCA=%s, LCA depth=%s)",
-        _sanitize(term1),
-        _sanitize(term2),
-        similarity,
-        _sanitize(lca),
-        lca_depth,
-    )
+    if logging.getLogger().isEnabledFor(logging.DEBUG):
+        logging.debug(
+            "Simple similarity between %s and %s: %.4f (LCA=%s, LCA depth=%s)",
+            _sanitize(term1),
+            _sanitize(term2),
+            similarity,
+            _sanitize(lca),
+            lca_depth,
+        )
 
     return max(0.0, min(1.0, similarity))  # Ensure result is 0-1
 

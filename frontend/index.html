@@ -46,7 +46,7 @@
     <!-- Paint the app background before JS mounts (avoids a white flash) -->
     <style>html, body { background: #f5f5f5; } @media (prefers-color-scheme: dark) { html:not(.theme-light), html:not(.theme-light) body { background: #121212; } } html.theme-dark, html.theme-dark body { background: #121212; }</style>
     <!-- Apply an explicit saved theme before first paint (key matches ThemeToggle) -->
-    <script>try { var t = localStorage.getItem('phentrieve-theme'); if (t === 'light' || t === 'dark') document.documentElement.classList.add('theme-' + t); } catch (e) {}</script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="app"></div>

@@ -16,9 +16,10 @@ import { ref, computed } from 'vue';
 import AuthService from '../services/AuthService';
 import apiClient, { readCookie } from '../services/apiClient';
 import { setAccessToken, clearAccessToken } from '../services/authToken';
-import { onRefreshUnauthorized } from '../services/tokenRefresh';
+import { onRefreshUnauthorized, invalidateRefresh } from '../services/tokenRefresh';
 import { logService } from '../services/logService';
 import { useConversationStore } from './conversation';
+import { useLogStore } from './log';
 
 export const useAuthStore = defineStore(
   'auth',
@@ -40,12 +41,17 @@ export const useAuthStore = defineStore(
     // ===========================
     // Internal helpers
     // ===========================
+    let sessionGeneration = 0;
+
     function setSession(accessToken, userPayload) {
+      sessionGeneration += 1;
       setAccessToken(accessToken);
       user.value = userPayload || null;
     }
 
     function clearSession() {
+      sessionGeneration += 1;
+      invalidateRefresh();
       clearAccessToken();
       user.value = null;
       quota.value = null;
@@ -70,11 +76,16 @@ export const useAuthStore = defineStore(
 
     async function login(emailValue, password) {
       const data = await AuthService.login(emailValue, password);
+      invalidateRefresh({ clearCsrf: false });
       setSession(data.access_token, data.user);
       return data.user;
     }
 
     async function logout() {
+      // Bump refresh generation immediately so any in-flight refresh cannot
+      // restore the token while /auth/logout is in progress; keep csrf_token
+      // until AuthService.logout() sends it, then clearSession() expires it.
+      invalidateRefresh({ clearCsrf: false });
       try {
         await AuthService.logout();
       } catch (error) {
@@ -89,6 +100,11 @@ export const useAuthStore = defineStore(
         useConversationStore().resetAll();
       } catch {
         // Ignore if conversation store is not registered in an isolated unit test
+      }
+      try {
+        useLogStore().clearLogs();
+      } catch {
+        // Ignore if log store is not registered in an isolated unit test
       }
     }
 
@@ -116,11 +132,16 @@ export const useAuthStore = defineStore(
         initialized.value = true;
         return;
       }
+      const gen = sessionGeneration;
       try {
         const data = await AuthService.refresh();
-        setSession(data.access_token, data.user);
+        if (gen === sessionGeneration) {
+          setSession(data.access_token, data.user);
+        }
       } catch {
-        clearSession();
+        if (gen === sessionGeneration) {
+          clearSession();
+        }
       } finally {
         initialized.value = true;
       }

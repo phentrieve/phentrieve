@@ -9,12 +9,17 @@ from fastmcp.tools import ToolResult
 from pydantic import Field
 
 from api.mcp.annotations import READ_ONLY_OPEN_WORLD
-from api.mcp.envelope import McpErrorContext, run_mcp_tool
+from api.mcp.envelope import run_mcp_tool
 from api.mcp.resources import recommended_citation
 from api.mcp.schemas import PHENOPACKET_SCHEMA
 from api.mcp.service_adapters import export_phenopacket_service
 from api.mcp.shaping import apply_response_mode, resolve_mode
-from api.mcp.tools._common import MAX_TEXT_CHARS, ResponseMode
+from api.mcp.tools._common import (
+    MAX_TEXT_CHARS,
+    ResearchAck,
+    ResponseMode,
+    require_research_ack,
+)
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -85,11 +90,13 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
             bool,
             Field(description="Include the Phentrieve annotation sidecar object."),
         ] = True,
+        research_use_acknowledged: ResearchAck = False,
         response_mode: ResponseMode = "compact",
     ) -> dict[str, Any] | ToolResult:
         mode = resolve_mode(response_mode)
 
         async def call() -> dict[str, Any]:
+            require_research_ack(research_use_acknowledged)
             raw = await anyio.to_thread.run_sync(
                 lambda: export_phenopacket_service(
                     case_id=case_id,
@@ -100,10 +107,12 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
                     include_annotation_sidecar=include_annotation_sidecar,
                 )
             )
-            # The phenopacket object is the canonical product: pass it through
-            # whole at every mode (never field-projected to {}); only the
-            # redundant phenopacket_json blob is gated by verbosity (R1).
-            shaped = apply_response_mode(raw, mode, opaque_keys=("phenopacket",))
+            # The phenopacket and sidecar objects are canonical products: pass
+            # them through whole at every mode; only the redundant
+            # phenopacket_json blob is gated by verbosity (R1).
+            shaped = apply_response_mode(
+                raw, mode, opaque_keys=("phenopacket", "annotation_sidecar")
+            )
             shaped["_meta"] = {
                 "next_commands": [],
                 "recommended_citation": recommended_citation(),
@@ -114,5 +123,4 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
             "export_phenopacket",
             call,
             response_mode=mode,
-            context=McpErrorContext("export_phenopacket", {"case_id": case_id}),
         )

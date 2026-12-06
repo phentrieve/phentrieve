@@ -290,6 +290,14 @@ def build_chromadb_index(
             logging.error(
                 f"Error processing batch {i // batch_size + 1}/{total_batches}: {e}"
             )
+            try:
+                client.delete_collection(name=vector_store_config.collection_name)
+            except Exception as cleanup_err:
+                logging.warning(
+                    "Failed to delete partial collection '%s': %s",
+                    vector_store_config.collection_name,
+                    cleanup_err,
+                )
             return finish(False)
 
     persisted_count = collection.count()
@@ -299,6 +307,14 @@ def build_chromadb_index(
             persisted_count,
             len(documents),
         )
+        try:
+            client.delete_collection(name=vector_store_config.collection_name)
+        except Exception as cleanup_err:
+            logging.warning(
+                "Failed to delete incomplete collection '%s': %s",
+                vector_store_config.collection_name,
+                cleanup_err,
+            )
         return finish(False)
 
     end_time = time.time()

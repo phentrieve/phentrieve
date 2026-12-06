@@ -123,6 +123,22 @@ def normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def same_length_lower(text: str) -> str:
+    """Lowercase ``text`` while preserving 1:1 character offsets.
+
+    Characters such as Turkish dotted capital 'İ' (U+0130) expand to two code
+    points under ``str.lower()``, shifting every subsequent character index.
+    """
+    lowered = text.lower()
+    if len(lowered) == len(text):
+        return lowered
+    return "".join(
+        low if len(low) == 1 else (low[0] if low else ch)
+        for ch in text
+        for low in (ch.lower(),)
+    )
+
+
 def clean_internal_newlines_and_extra_spaces(text_chunk: str) -> str:
     """
     Replace internal newlines with spaces and normalize whitespace.

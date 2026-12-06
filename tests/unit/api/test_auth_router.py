@@ -347,3 +347,131 @@ def test_password_over_72_bytes_rejected_without_burning_reset_token(
         json={"token": reset_token, "new_password": "Br4ndNewPass"},
     )
     assert r.status_code == 200
+
+
+def test_locked_user_password_reset_allows_immediate_login(auth_client, caplog):
+    token = _register(auth_client, caplog)
+    auth_client.post("/api/v1/auth/verify", json={"token": token})
+
+    for _ in range(3):
+        assert _login(auth_client, password="wrongpass1").status_code == 401
+    assert _login(auth_client, password=_PASSWORD).status_code == 401
+
+    auth_client.post("/api/v1/auth/password-reset/request", json={"email": "a@ex.com"})
+    reset_token = _link_token(caplog, "reset-password")
+    new_password = "Br4ndNewPass"
+    r = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": reset_token, "new_password": new_password},
+    )
+    assert r.status_code == 200
+
+    assert _login(auth_client, password=new_password).status_code == 200
+
+
+def test_reclaimed_unverified_locked_user_allows_immediate_login(auth_client, caplog):
+    _register(auth_client, caplog)
+    for _ in range(3):
+        assert _login(auth_client, password="wrongpass1").status_code == 401
+    assert _login(auth_client, password=_PASSWORD).status_code == 401
+
+    reclaimed_password = "Recl4imedPass"
+    r = auth_client.post(
+        "/api/v1/auth/register",
+        json={"email": "a@ex.com", "password": reclaimed_password},
+    )
+    assert r.status_code == 201
+    assert _login(auth_client, password=reclaimed_password).status_code == 200
+
+
+def test_concurrent_login_cannot_bypass_lockout(auth_client, caplog, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import api.auth.router as auth_router
+
+    _register(auth_client, caplog)
+    checked_hashes: list[str] = []
+    real_verify = auth_router.verify_password
+
+    def _tracking_verify(password: str, password_hash: str) -> bool:
+        checked_hashes.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(auth_router, "verify_password", _tracking_verify)
+
+    def _attempt(_: int) -> int:
+        return auth_client.post(
+            "/api/v1/auth/login",
+            json={"email": "a@ex.com", "password": "wrongpass1"},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        statuses = list(pool.map(_attempt, range(6)))
+
+    assert all(code == 401 for code in statuses)
+    real_hash_checks = [
+        h for h in checked_hashes if h != auth_router._DUMMY_PASSWORD_HASH
+    ]
+    assert len(real_hash_checks) == 3
+
+
+def test_public_base_url_trailing_slash_stripped_in_email_links(
+    auth_client, caplog, monkeypatch
+):
+    monkeypatch.setattr(
+        api_config, "PHENTRIEVE_PUBLIC_BASE_URL", "https://phentrieve.org///"
+    )
+    caplog.clear()
+    _register(auth_client, caplog, email="slash@ex.com")
+    assert "https://phentrieve.org/verify?token=" in caplog.text
+    assert "//verify" not in caplog.text
+
+    caplog.clear()
+    auth_client.post(
+        "/api/v1/auth/password-reset/request", json={"email": "slash@ex.com"}
+    )
+    assert "https://phentrieve.org/reset-password?token=" in caplog.text
+    assert "//reset-password" not in caplog.text
+
+
+def test_logout_delete_cookie_preserves_security_attributes(
+    auth_client, caplog, monkeypatch
+):
+    _register(auth_client, caplog)
+    assert _login(auth_client).status_code == 200
+    csrf = auth_client.cookies.get("csrf_token")
+
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_COOKIE_SECURE", True)
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_COOKIE_SAMESITE", "strict")
+
+    r = auth_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    set_cookies = r.headers.get_list("set-cookie")
+    refresh_hdr = next(h for h in set_cookies if h.startswith("refresh_token="))
+    csrf_hdr = next(h for h in set_cookies if h.startswith("csrf_token="))
+
+    assert "httponly" in refresh_hdr.lower()
+    assert "secure" in refresh_hdr.lower()
+    assert "samesite=strict" in refresh_hdr.lower()
+    assert "httponly" not in csrf_hdr.lower()
+    assert "secure" in csrf_hdr.lower()
+    assert "samesite=strict" in csrf_hdr.lower()
+
+
+def test_login_succeeds_on_final_attempt_and_leaves_account_unlocked(
+    auth_client, caplog
+):
+    _register(auth_client, caplog)
+    max_attempts = api_config.PHENTRIEVE_AUTH_MAX_FAILED_ATTEMPTS
+    for _ in range(max_attempts - 1):
+        assert _login(auth_client, password="wrongpass1").status_code == 401
+
+    # Final allowed attempt with the right password succeeds and resets lockout state.
+    r = _login(auth_client, password=_PASSWORD)
+    assert r.status_code == 200
+    assert r.json()["access_token"]
+    assert auth_client.cookies.get("refresh_token")
+
+    # Account remains unlocked with a fresh attempt budget.
+    assert _login(auth_client, password="wrongpass1").status_code == 401
+    assert _login(auth_client, password=_PASSWORD).status_code == 200

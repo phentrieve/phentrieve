@@ -28,7 +28,9 @@ _SUBJECT_SEX_ALIASES = {
 
 
 class ExportSubjectRequest(BaseModel):
-    id: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = Field(default=None, max_length=256)
     sex: _NORMALIZED_SUBJECT_SEX | None = None
     date_of_birth: str | None = Field(
         default=None,
@@ -96,10 +98,12 @@ class ExportSubjectRequest(BaseModel):
 
 
 class ExportTextAttributionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     chunk_id: int = Field(ge=0)
     start_char: int | None = Field(default=None, ge=0)
     end_char: int | None = Field(default=None, ge=0)
-    matched_text_in_chunk: str | None = None
+    matched_text_in_chunk: str | None = Field(default=None, max_length=2000)
 
     @field_validator("matched_text_in_chunk", mode="before")
     @classmethod

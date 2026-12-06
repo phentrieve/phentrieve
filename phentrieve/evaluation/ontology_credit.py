@@ -99,6 +99,8 @@ _PARENTS_CACHE_LOCK = threading.Lock()
 _PARENTS_CACHE_SOURCE: dict[str, set[str]] | None = None
 _SHARED_PARENTS_CACHE: dict[str, set[str]] = {}
 _SHARED_PARENTS_SNAPSHOT: dict[str, frozenset[str]] = {}
+_SHARED_DISTANCES_CACHE: dict[str, dict[str, int]] = {}
+_SHARED_DISTANCES_SNAPSHOT: dict[str, tuple[tuple[str, frozenset[str]], ...]] = {}
 
 
 def get_shared_parents_cache(
@@ -106,11 +108,14 @@ def get_shared_parents_cache(
 ) -> dict[str, set[str]]:
     """Return a shared direct-parents cache bound to the given ancestors dict."""
     global _PARENTS_CACHE_SOURCE, _SHARED_PARENTS_CACHE, _SHARED_PARENTS_SNAPSHOT
+    global _SHARED_DISTANCES_CACHE, _SHARED_DISTANCES_SNAPSHOT
     with _PARENTS_CACHE_LOCK:
         if _PARENTS_CACHE_SOURCE is not ancestors:
             _PARENTS_CACHE_SOURCE = ancestors
             _SHARED_PARENTS_CACHE = {}
             _SHARED_PARENTS_SNAPSHOT = {}
+            _SHARED_DISTANCES_CACHE = {}
+            _SHARED_DISTANCES_SNAPSHOT = {}
         return _SHARED_PARENTS_CACHE
 
 
@@ -222,6 +227,22 @@ def _ancestor_distances(
     if term_id not in ancestors:
         return {}
 
+    use_shared = False
+    with _PARENTS_CACHE_LOCK:
+        if (
+            parents_cache is _SHARED_PARENTS_CACHE
+            and _PARENTS_CACHE_SOURCE is ancestors
+        ):
+            use_shared = True
+            cached = _SHARED_DISTANCES_CACHE.get(term_id)
+            if cached is not None:
+                snapshot = _SHARED_DISTANCES_SNAPSHOT.get(term_id)
+                if snapshot is not None and all(
+                    (ancestors.get(node) or set()) == expected
+                    for node, expected in snapshot
+                ):
+                    return cached
+
     distances = {term_id: 0}
     queue = deque([term_id])
     while queue:
@@ -231,6 +252,18 @@ def _ancestor_distances(
                 continue
             distances[parent] = distances[current] + 1
             queue.append(parent)
+
+    if use_shared:
+        snapshot = tuple(
+            (node, frozenset(ancestors.get(node, set()))) for node in distances
+        )
+        with _PARENTS_CACHE_LOCK:
+            if (
+                parents_cache is _SHARED_PARENTS_CACHE
+                and _PARENTS_CACHE_SOURCE is ancestors
+            ):
+                _SHARED_DISTANCES_CACHE[term_id] = distances
+                _SHARED_DISTANCES_SNAPSHOT[term_id] = snapshot
 
     return distances
 

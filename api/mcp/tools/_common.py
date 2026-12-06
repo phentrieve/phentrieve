@@ -140,7 +140,7 @@ ResearchAck = Annotated[
     bool,
     Field(
         description="Set true to acknowledge research-use-only terms. Required by "
-        "public-hosted instances before extraction tools will run.",
+        "public-hosted instances before this tool will run.",
     ),
 ]
 
@@ -154,7 +154,7 @@ def require_research_ack(acknowledged: bool) -> None:
         raise McpToolError(
             "invalid_input",
             "This public hosted instance is research-use-only and requires "
-            "research_use_acknowledged=true for extraction tools. Present the "
+            "research_use_acknowledged=true for this tool. Present the "
             "research-use limitation to the user, then retry with the flag set.",
             details={"field": "research_use_acknowledged"},
         )

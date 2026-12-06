@@ -2,7 +2,8 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -30,6 +31,7 @@ _sanitize = sanitize_log_value
 _cache_lock = threading.Lock()
 LOADED_SBERT_MODELS: dict[str, SentenceTransformer] = {}
 LOADED_RETRIEVERS: dict[str, DenseRetriever] = {}
+_CONNECTED_COLLECTIONS: dict[str, tuple[Any, Path]] = {}
 
 # Model loading status tracking
 ModelLoadStatus = Literal["not_loaded", "loading", "loaded", "failed"]
@@ -303,30 +305,33 @@ async def get_dense_retriever_dependency(
             )
             return cached_retriever
 
-        logger.info(
-            "API: Initializing DenseRetriever for model: %s (multi_vector=%s)",
-            _sanitize(sbert_model_name_for_retriever),
-            multi_vector,
-        )
-        # Verify the Chroma collection exists before paying the cost of loading SBERT weights.
-        connected = await run_in_threadpool(
-            DenseRetriever.connect_collection,
-            model_name=sbert_model_name_for_retriever,
-            multi_vector=multi_vector,
-        )
+        connected = _CONNECTED_COLLECTIONS.get(retriever_cache_key)
         if connected is None:
-            logger.error(
-                "API: Failed to init DenseRetriever for %s. "
-                "Ensure index is built and env vars are set correctly.",
+            logger.info(
+                "API: Initializing DenseRetriever for model: %s (multi_vector=%s)",
                 _sanitize(sbert_model_name_for_retriever),
+                multi_vector,
             )
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    f"Retriever for model '{sbert_model_name_for_retriever}' "
-                    "is unavailable. Check environment variables and indexes."
-                ),
+            # Verify the Chroma collection exists before paying the cost of loading SBERT weights.
+            connected = await run_in_threadpool(
+                DenseRetriever.connect_collection,
+                model_name=sbert_model_name_for_retriever,
+                multi_vector=multi_vector,
             )
+            if connected is None:
+                logger.error(
+                    "API: Failed to init DenseRetriever for %s. "
+                    "Ensure index is built and env vars are set correctly.",
+                    _sanitize(sbert_model_name_for_retriever),
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"Retriever for model '{sbert_model_name_for_retriever}' "
+                        "is unavailable. Check environment variables and indexes."
+                    ),
+                )
+            _CONNECTED_COLLECTIONS[retriever_cache_key] = connected
         collection, final_index_dir = connected
 
     # Await SBERT load outside retriever_lock so concurrent cold callers share
@@ -347,6 +352,7 @@ async def get_dense_retriever_dependency(
         _sanitize(index_path),
     )
     with _cache_lock:
+        _CONNECTED_COLLECTIONS.pop(retriever_cache_key, None)
         return LOADED_RETRIEVERS.setdefault(retriever_cache_key, retriever)
 
 
@@ -380,6 +386,7 @@ async def cleanup_model_caches() -> None:
     RETRIEVER_LOAD_LOCKS.clear()
     LOADED_SBERT_MODELS.clear()
     LOADED_RETRIEVERS.clear()
+    _CONNECTED_COLLECTIONS.clear()
     # load_embedding_model keeps its own registry; without this the models
     # stay referenced and are never freed.
     clear_model_registry()

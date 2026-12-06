@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, Self
 
 from phentrieve.assertion_vocab import UNCERTAIN, canonicalize_assertion, is_excluded
@@ -240,6 +242,7 @@ class NormalizedPhenotypeExportRecord:
     source_mode: str | None = None
     match_method: str | None = None
     temporality: str | None = None
+    experiencer: str | None = None
     modifiers: list[NormalizedModifier] = field(default_factory=list)
 
     def __init__(
@@ -257,6 +260,7 @@ class NormalizedPhenotypeExportRecord:
         source_mode: str | None = None,
         match_method: str | None = None,
         temporality: str | None = None,
+        experiencer: str | None = None,
         modifiers: Iterable[NormalizedModifier | Modifier | Mapping[str, Any]]
         | None = None,
     ) -> None:
@@ -290,19 +294,30 @@ class NormalizedPhenotypeExportRecord:
         if resolved_evidence_text is None and normalized_spans:
             resolved_evidence_text = normalized_spans[0].evidence_text
 
+        normalized_confidence: float | None = None
+        if confidence is not None:
+            raw_confidence = float(confidence)
+            if math.isfinite(raw_confidence):
+                normalized_confidence = min(1.0, max(0.0, raw_confidence))
+
+        normalized_experiencer = (
+            str(experiencer).strip().lower() if experiencer is not None else None
+        )
+        if normalized_experiencer == "":
+            normalized_experiencer = None
+
         object.__setattr__(self, "hpo_id", str(hpo_id))
         object.__setattr__(self, "label", str(label))
         object.__setattr__(self, "assertion", _normalize_assertion(str(assertion)))
         object.__setattr__(self, "certainty", certainty)
-        object.__setattr__(
-            self, "confidence", float(confidence) if confidence is not None else None
-        )
+        object.__setattr__(self, "confidence", normalized_confidence)
         object.__setattr__(self, "evidence_text", resolved_evidence_text)
         object.__setattr__(self, "spans", normalized_spans)
         object.__setattr__(self, "chunk_refs", resolved_chunk_refs)
         object.__setattr__(self, "source_mode", source_mode)
         object.__setattr__(self, "match_method", match_method)
         object.__setattr__(self, "temporality", temporality)
+        object.__setattr__(self, "experiencer", normalized_experiencer)
         object.__setattr__(self, "modifiers", normalized_modifiers)
 
     @property
@@ -361,6 +376,7 @@ class NormalizedPhenotypeExportRecord:
 
         match_method = legacy.get("match_method") or "legacy_dict"
         temporality = legacy.get("temporality")
+        experiencer = legacy.get("experiencer")
         raw_modifiers = legacy.get("modifiers") or ()
 
         return cls(
@@ -375,8 +391,69 @@ class NormalizedPhenotypeExportRecord:
             source_mode=str(source_mode) if source_mode is not None else None,
             match_method=str(match_method) if match_method is not None else None,
             temporality=str(temporality) if temporality else None,
+            experiencer=str(experiencer) if experiencer is not None else None,
             modifiers=raw_modifiers,
         )
+
+
+_HPO_VERSION_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _resolve_hpo_db_file(db_path: Path | str | None = None) -> Path | None:
+    from phentrieve.config import DEFAULT_HPO_DB_FILENAME
+    from phentrieve.utils import get_default_data_dir
+
+    candidates: list[Path] = []
+    if db_path is not None:
+        candidates.append(Path(db_path))
+    candidates.append(get_default_data_dir() / DEFAULT_HPO_DB_FILENAME)
+    candidates.append(Path.cwd() / "data" / DEFAULT_HPO_DB_FILENAME)
+    package_root = Path(__file__).resolve().parents[2]
+    candidates.append(package_root / "data" / DEFAULT_HPO_DB_FILENAME)
+
+    for candidate in candidates:
+        try:
+            if candidate and candidate.exists():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def get_cached_hpo_version_from_db(db_path: Path | str | None = None) -> str:
+    """Read and cache HPO version from local SQLite DB without protobuf deps.
+
+    Cache entries are keyed by ``(resolved_path, st_mtime_ns, st_size)`` and
+    only non-``"unknown"`` versions are cached so transient errors or missing
+    metadata never poison subsequent lookups.
+    """
+    try:
+        db_file = _resolve_hpo_db_file(db_path)
+        if db_file is None:
+            return "unknown"
+
+        stat_result = db_file.stat()
+        cache_key = (
+            str(db_file.resolve()),
+            stat_result.st_mtime_ns,
+            stat_result.st_size,
+        )
+        cached = _HPO_VERSION_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+        from phentrieve.data_processing.hpo_database import HPODatabase
+
+        with HPODatabase(db_file) as db:
+            version = db.get_metadata("hpo_version")
+
+        if version and version != "unknown":
+            version_str = str(version)
+            _HPO_VERSION_CACHE[cache_key] = version_str
+            return version_str
+        return "unknown"
+    except Exception:
+        return "unknown"
 
 
 __all__ = [
@@ -384,4 +461,5 @@ __all__ = [
     "NormalizedModifier",
     "NormalizedPhenotypeExportRecord",
     "NormalizedSpan",
+    "get_cached_hpo_version_from_db",
 ]

@@ -52,7 +52,11 @@ export const GLOBAL_RULES = Object.freeze([
     locales: ['*'],
     redactionToken: '[REDACTED_EMAIL]',
     enabled: true,
-    patterns: [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu],
+    patterns: [
+      // Bounded RFC label lengths with literal dot delimiter prevent catastrophic backtracking.
+      // eslint-disable-next-line security/detect-unsafe-regex
+      /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@(?:[A-Z0-9-]{1,63}\.)+[A-Z]{2,63}\b/giu,
+    ],
   },
   {
     id: 'global.url',

@@ -150,3 +150,43 @@ class TestQueryRequestValidation:
 
         error = str(exc_info.value)
         assert "Reduce num_results or disable include_details" in error
+
+
+def test_query_router_passes_timeout_and_maps_timeout_to_504(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi.testclient import TestClient
+
+    from api.main import create_app
+
+    captured_timeout: dict[str, float | None] = {}
+    fake_retriever = MagicMock()
+    fake_retriever.model_name = "FremyCompany/BioLORD-2023-M"
+
+    async def fake_run_inference(fn, *, timeout_seconds=None, **_kwargs):
+        captured_timeout["value"] = timeout_seconds
+        raise TimeoutError("inference timed out")
+
+    monkeypatch.setattr(
+        "api.routers.query_router.get_retriever_for_request",
+        AsyncMock(return_value=fake_retriever),
+    )
+    monkeypatch.setattr(
+        "api.routers.query_router.run_inference_in_thread",
+        fake_run_inference,
+    )
+
+    with TestClient(create_app(), raise_server_exceptions=False) as client:
+        short_resp = client.post(
+            "/api/v1/query/",
+            json={"text": "patient has seizures", "language": "en"},
+        )
+        assert short_resp.status_code == 504
+        assert captured_timeout["value"] == 30.0
+
+        long_resp = client.post(
+            "/api/v1/query/",
+            json={"text": "a" * 600, "language": "en"},
+        )
+        assert long_resp.status_code == 504
+        assert captured_timeout["value"] == 60.0

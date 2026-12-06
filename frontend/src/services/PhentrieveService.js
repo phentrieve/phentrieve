@@ -1,17 +1,8 @@
 import axios from 'axios';
 import { logService } from './logService';
 import { clearAccessToken, getAccessToken, isAccessTokenExpiringSoon } from './authToken';
-import { readCookie, refreshAccessToken } from './tokenRefresh';
+import { API_URL, readCookie, refreshAccessToken } from './tokenRefresh';
 
-/**
- * Determine the API URL based on environment variables and deployment context
- *
- * Priority order:
- * 1. VITE_API_URL (from .env) - for external URLs like https://phentrieve-api.kidney-genetics.org/api/v1
- * 2. Relative path '/api/v1' - when frontend Nginx proxies to API (Docker/NPM setup)
- * 3. Development fallback - localhost with port for local development
- */
-const API_URL = import.meta.env.VITE_API_URL || '/api/v1'; // Default to relative path for Nginx proxy
 const RESEARCH_USE_ACK_CONFIG = Object.freeze({
   headers: { 'X-Phentrieve-Research-Use-Acknowledged': 'true' },
 });

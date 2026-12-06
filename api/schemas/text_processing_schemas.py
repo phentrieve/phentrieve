@@ -31,6 +31,7 @@ class TextProcessingRequest(BaseModel):
 
     text: str = Field(
         ...,
+        min_length=1,
         max_length=MAX_TEXT_CHARS,
         validation_alias=AliasChoices("text", "text_content"),
         description="The raw research phenotype text to process.",
@@ -168,6 +169,14 @@ class TextProcessingRequest(BaseModel):
             "summary block when the feature triggers."
         ),
     )
+
+    @field_validator("text")
+    @classmethod
+    def validate_text_not_blank(cls, value: str) -> str:
+        # Reject whitespace-only input without stripping so character offsets stay exact.
+        if not value.strip():
+            raise ValueError("Text must contain non-whitespace characters.")
+        return value
 
     @field_validator("chunking_strategy")
     @classmethod

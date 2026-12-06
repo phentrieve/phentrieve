@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from api.mcp.arg_help import ARG_ALIASES
@@ -236,9 +237,16 @@ def _cached_descriptor(details_key: tuple[str, ...]) -> dict[str, Any]:
     return body
 
 
-def build_capabilities(details: list[str] | None = None) -> dict[str, Any]:
+_VALID_DETAIL_SECTIONS = frozenset({"sample_calls", "argument_aliases"})
+
+
+def build_capabilities(details: Sequence[str] | None = None) -> dict[str, Any]:
     """Return the discovery surface, optionally expanding extra ``details`` sections."""
-    key = tuple(sorted(details)) if details else ()
+    key = (
+        tuple(sorted({s for s in details if s in _VALID_DETAIL_SECTIONS}))
+        if details
+        else ()
+    )
     return dict(_cached_descriptor(key))
 
 

@@ -263,3 +263,40 @@ def test_build_grounded_chunks_uses_left_context_for_negated_chunk_status(
 
     assert chunks[0].text == "big head"
     assert chunks[0].status == "negated"
+
+
+def test_build_extraction_groups_probes_full_window_in_single_call() -> None:
+    from phentrieve.llm.preprocessing import GroundedChunk, build_extraction_groups
+
+    class _CountingProvider:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def count_tokens(
+            self, *, system_prompt: str, user_prompt: str
+        ) -> dict[str, int]:
+            self.calls.append(user_prompt)
+            return {"prompt_tokens": 50, "completion_tokens": 0, "total_tokens": 50}
+
+    provider = _CountingProvider()
+    chunks = [
+        GroundedChunk(
+            chunk_id=i,
+            text=f"finding {i}",
+            start_char=0,
+            end_char=len(f"finding {i}"),
+            status="affirmed",
+        )
+        for i in range(1, 11)
+    ]
+
+    groups = build_extraction_groups(
+        grounded_chunks=chunks,
+        provider=provider,
+        system_prompt="sys",
+        max_prompt_tokens=100,
+    )
+
+    assert len(groups) == 1
+    assert groups[0].chunk_ids == list(range(1, 11))
+    assert len(provider.calls) == 1

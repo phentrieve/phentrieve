@@ -180,11 +180,15 @@ const userTouchedAssertion = ref(false);
 
 let debounceTimer = null;
 
-onBeforeUnmount(() => {
+function clearDebounce() {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
   }
+}
+
+onBeforeUnmount(() => {
+  clearDebounce();
 });
 
 watch(
@@ -195,6 +199,8 @@ watch(
       selectedId.value = null;
       userTouchedAssertion.value = false;
       assertionValue.value = props.assertion || 'affirmed';
+    } else {
+      clearDebounce();
     }
   }
 );
@@ -228,12 +234,13 @@ const selectedCandidate = computed(
 );
 
 function emitRequery() {
+  clearDebounce();
   const value = (searchText.value || '').trim();
   if (value) emit('requery', value);
 }
 
 function onSearchInput() {
-  if (debounceTimer) clearTimeout(debounceTimer);
+  clearDebounce();
   debounceTimer = setTimeout(emitRequery, 220);
 }
 

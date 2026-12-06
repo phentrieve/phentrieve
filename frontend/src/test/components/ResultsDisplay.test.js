@@ -69,6 +69,45 @@ describe('ResultsDisplay', () => {
 
     expect(wrapper.text()).toContain(i18n.global.t('resultsDisplay.defaultError'));
   });
+
+  it('logs only hpo_id, assertion_status, and modifierCount when adding a phenotype', async () => {
+    const logModule = await import('../../services/logService');
+    const infoSpy = vi.spyOn(logModule.logService, 'info').mockImplementation(() => {});
+    const component = (await import('../../components/ResultsDisplay.vue')).default;
+
+    const wrapper = mount(component, {
+      props: {
+        resultType: 'query',
+        responseData: {
+          query_assertion_status: 'affirmed',
+          results: [{ hpo_id: 'HP:0001250', label: 'Seizure', similarity: 0.9 }],
+        },
+      },
+      global: { plugins: [vuetify, i18n], stubs: { ResultItem: true } },
+    });
+
+    wrapper.vm.addToCollection(
+      {
+        hpo_id: 'HP:0001250',
+        label: 'Seizure',
+        modifiers: [
+          {
+            term_id: 'HP:0012828',
+            label: 'Severe',
+            segments: [{ start: 0, end: 18, text: 'severe Jane Secret' }],
+          },
+        ],
+      },
+      'affirmed'
+    );
+
+    expect(infoSpy).toHaveBeenCalledWith('Adding phenotype to collection from results', {
+      hpo_id: 'HP:0001250',
+      assertion_status: 'affirmed',
+      modifierCount: 1,
+    });
+    expect(JSON.stringify(infoSpy.mock.calls)).not.toContain('Jane Secret');
+  });
 });
 
 describe('AdvancedOptionsPanel', () => {

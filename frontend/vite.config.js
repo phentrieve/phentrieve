@@ -93,18 +93,6 @@ export default defineConfig(({ mode }) => ({
     fs: {
       strict: false
     },
-    // Properly configure headers for modules
-    headers: {
-      '*.js': {
-        'Content-Type': 'application/javascript'
-      },
-      '*.mjs': {
-        'Content-Type': 'application/javascript'
-      },
-      '*.vue': {
-        'Content-Type': 'application/javascript'
-      }
-    },
     // Watch options: enable polling only when requested (e.g. WSL2 /mnt/c/)
     watch: {
       usePolling: Boolean(process.env.CHOKIDAR_USEPOLLING),

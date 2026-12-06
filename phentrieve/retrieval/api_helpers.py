@@ -73,6 +73,18 @@ def _is_ambiguous_foreign_normal(
     return False
 
 
+# Extra stem/prefix patterns for dependency-only negations not listed verbatim
+# in context_rules_{lang}.json (e.g. German inflected kein*/vernein* forms).
+_EXTRA_LANGUAGE_CUE_PATTERNS: dict[str, tuple[str, ...]] = {
+    "de": (
+        r"\bkein\w*",
+        r"\bvernein\w*",
+        r"\bnegier\w*",
+        r"\bausgeschloss\w*",
+    ),
+}
+
+
 @lru_cache(maxsize=16)
 def _language_cue_pattern(lang: str) -> re.Pattern[str]:
     """Compiled pattern matching any negation or normality cue for ``lang``."""
@@ -85,14 +97,15 @@ def _language_cue_pattern(lang: str) -> re.Pattern[str]:
         )
         if cue and cue.strip()
     ]
-    if not cues:
-        return re.compile(r"(?!)")
     parts = [
         (r"(?<![\w-])" if cue[0].isalnum() else "")
         + re.escape(cue)
         + (r"(?![\w-])" if cue[-1].isalnum() else "")
         for cue in sorted(set(cues), key=len, reverse=True)
     ]
+    parts.extend(_EXTRA_LANGUAGE_CUE_PATTERNS.get(lang, ()))
+    if not parts:
+        return re.compile(r"(?!)")
     return re.compile("|".join(parts), re.IGNORECASE)
 
 
@@ -287,7 +300,6 @@ def execute_hpo_retrieval_for_api(
         Dictionary with query results matching QueryResponse structure
     """
     if debug:
-        logger.setLevel(logging.DEBUG)
         logger.debug("Processing API query text_chars=%s", _sanitize(len(text)))
     # Validate input
     if not text or not text.strip():

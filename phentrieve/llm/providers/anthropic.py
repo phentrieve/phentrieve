@@ -3,9 +3,11 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import threading
 import time
 from typing import Any
 
+import httpx
 from pydantic import BaseModel
 
 from phentrieve.llm.config import (
@@ -87,6 +89,23 @@ class AnthropicStructuredOutputProvider(LLMProvider):
                 "Anthropic API key not configured. Set PHENTRIEVE_ANTHROPIC_API_KEY, "
                 "ANTHROPIC_API_KEY, or CLAUDE_API_KEY."
             )
+        self._client_lock = threading.Lock()
+        self._client: Any | None = None
+
+    def _get_client(self, *, anthropic_module: Any) -> Any:
+        with self._client_lock:
+            if self._client is None:
+                self._client = self._create_client(anthropic_module=anthropic_module)
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                close_client()
 
     def complete(self, messages: list[dict[str, Any]]) -> LLMResponse:
         self.last_usage = {}
@@ -147,19 +166,25 @@ class AnthropicStructuredOutputProvider(LLMProvider):
 
     def count_tokens(self, *, system_prompt: str, user_prompt: str) -> dict[str, int]:
         anthropic = _load_anthropic_module()
-        client = self._create_client(anthropic_module=anthropic)
-        try:
-            count_kwargs: dict[str, Any] = {
-                "model": self.model_name,
-                "messages": [{"role": "user", "content": user_prompt}],
-            }
-            if system_prompt:
-                count_kwargs["system"] = system_prompt
-            response = client.messages.count_tokens(**count_kwargs)
-        finally:
-            close_client = getattr(client, "close", None)
-            if callable(close_client):
-                close_client()
+        count_kwargs: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        if system_prompt:
+            count_kwargs["system"] = system_prompt
+
+        def _call() -> Any:
+            client = self._get_client(anthropic_module=anthropic)
+            return client.messages.count_tokens(**count_kwargs)
+
+        response, _request_count = self._run_with_transient_retry(
+            call=_call,
+            is_retryable=self._is_retryable_provider_error,
+            provider_label="Anthropic",
+            delay_fn=self._next_retry_delay,
+            sleep_fn=time.sleep,
+            extra_context="count_tokens=True",
+        )
         prompt_tokens = int(getattr(response, "input_tokens", 0) or 0)
         return {
             "prompt_tokens": prompt_tokens,
@@ -182,37 +207,32 @@ class AnthropicStructuredOutputProvider(LLMProvider):
         anthropic = _load_anthropic_module()
 
         def _call() -> Any:
-            client = self._create_client(anthropic_module=anthropic)
-            try:
-                create_kwargs: dict[str, Any] = {
-                    "model": self.model_name,
-                    "max_tokens": self._resolve_max_output_tokens(
-                        requested_max_tokens=max_output_tokens or self.max_tokens
-                    ),
-                    "messages": [{"role": "user", "content": user_prompt}],
-                }
-                if system_prompt:
-                    create_kwargs["system"] = [
-                        {
-                            "type": "text",
-                            "text": system_prompt,
-                            "cache_control": {"type": "ephemeral"},
-                        }
-                    ]
-                if self._supports_sampling_parameters():
-                    create_kwargs["temperature"] = self.temperature
-                if output_schema is not None:
-                    create_kwargs["output_config"] = {
-                        "format": {
-                            "type": "json_schema",
-                            "schema": output_schema,
-                        }
+            client = self._get_client(anthropic_module=anthropic)
+            create_kwargs: dict[str, Any] = {
+                "model": self.model_name,
+                "max_tokens": self._resolve_max_output_tokens(
+                    requested_max_tokens=max_output_tokens or self.max_tokens
+                ),
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            if system_prompt:
+                create_kwargs["system"] = [
+                    {
+                        "type": "text",
+                        "text": system_prompt,
+                        "cache_control": {"type": "ephemeral"},
                     }
-                return client.messages.create(**create_kwargs)
-            finally:
-                close_client = getattr(client, "close", None)
-                if callable(close_client):
-                    close_client()
+                ]
+            if self._supports_sampling_parameters():
+                create_kwargs["temperature"] = self.temperature
+            if output_schema is not None:
+                create_kwargs["output_config"] = {
+                    "format": {
+                        "type": "json_schema",
+                        "schema": output_schema,
+                    }
+                }
+            return client.messages.create(**create_kwargs)
 
         return self._run_with_transient_retry(
             call=_call,
@@ -274,6 +294,8 @@ class AnthropicStructuredOutputProvider(LLMProvider):
 
     @staticmethod
     def _is_retryable_provider_error(exc: Exception) -> bool:
+        if isinstance(exc, httpx.TransportError):
+            return True
         message = str(exc).lower()
         status_code = getattr(exc, "status_code", None)
         if isinstance(status_code, int):
@@ -284,7 +306,12 @@ class AnthropicStructuredOutputProvider(LLMProvider):
             ):
                 return False
             return status_code in DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES
-        return "timeout" in message or "connection" in message
+        return (
+            type(exc).__name__ in {"APITimeoutError", "APIConnectionError"}
+            or "timeout" in message
+            or "timed out" in message
+            or "connection" in message
+        )
 
     def _resolve_max_output_tokens(self, *, requested_max_tokens: int) -> int:
         model_name = self.model_name.lower()

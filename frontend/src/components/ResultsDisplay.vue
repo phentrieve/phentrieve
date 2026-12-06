@@ -136,7 +136,6 @@
 <script>
 import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
-import { HPO_TERM_URL } from '../constants/urls';
 import { useAuthStore } from '../stores/auth';
 import { normalizeAssertionStatus } from '../composables/usePhenotypeCollection';
 
@@ -169,12 +168,10 @@ export default {
       default: '',
     },
   },
-  emits: ['add-to-collection', 'add-all-to-collection'],
+  emits: ['add-to-collection'],
   data() {
     return {
       modelNameCache: new Map(), // Cache for formatted model names (performance optimization)
-      expandedQueryResults: new Set(), // Track which query results have details expanded
-      expandedAggregatedTerms: new Set(), // Track which aggregated terms have details expanded
     };
   },
   computed: {
@@ -188,17 +185,6 @@ export default {
     },
     extractionBackend() {
       return this.responseData?.meta?.extraction_backend ?? 'standard';
-    },
-    quotaRemaining() {
-      return this.responseData?.meta?.quota_remaining;
-    },
-    quotaLimit() {
-      return this.responseData?.meta?.quota_limit;
-    },
-    showQuotaNotice() {
-      return (
-        this.extractionBackend === 'llm' && this.quotaRemaining != null && this.quotaLimit != null
-      );
     },
     hasValidTurnId() {
       return typeof this.turnId === 'string' && this.turnId.length > 0;
@@ -236,34 +222,6 @@ export default {
     openAuthDialog() {
       window.dispatchEvent(new CustomEvent('phentrieve:open-auth', { detail: { mode: 'login' } }));
     },
-    toggleQueryResultDetails(index) {
-      if (this.expandedQueryResults.has(index)) {
-        this.expandedQueryResults.delete(index);
-      } else {
-        this.expandedQueryResults.add(index);
-      }
-      // Force reactivity update
-      this.expandedQueryResults = new Set(this.expandedQueryResults);
-    },
-    toggleAggregatedTermDetails(hpoId) {
-      if (this.expandedAggregatedTerms.has(hpoId)) {
-        this.expandedAggregatedTerms.delete(hpoId);
-      } else {
-        this.expandedAggregatedTerms.add(hpoId);
-      }
-      // Force reactivity update
-      this.expandedAggregatedTerms = new Set(this.expandedAggregatedTerms);
-    },
-    hasDetails(result) {
-      return (
-        (result.definition && result.definition.trim()) ||
-        (result.synonyms && result.synonyms.length > 0)
-      );
-    },
-    isAlreadyCollected(hpoId) {
-      // Use the computed Set for O(1) lookup performance
-      return this.collectedPhenotypeIds.has(hpoId);
-    },
     addToCollection(phenotype, assertionStatus = 'affirmed') {
       const normalizedStatus = normalizeAssertionStatus(assertionStatus);
       // Convert text processing format to the expected format for collection
@@ -284,14 +242,14 @@ export default {
       });
 
       logService.info('Adding phenotype to collection from results', {
-        originalPhenotype: phenotype,
-        normalizedPhenotype: normalizedPhenotype,
+        hpo_id: normalizedPhenotype.hpo_id,
+        assertion_status: normalizedPhenotype.assertion_status,
+        modifierCount: Array.isArray(normalizedPhenotype.modifiers)
+          ? normalizedPhenotype.modifiers.length
+          : 0,
       });
 
       this.$emit('add-to-collection', normalizedPhenotype);
-    },
-    hpoTermUrl(hpoId) {
-      return HPO_TERM_URL(hpoId);
     },
     displayModelName(name) {
       // Check cache first (performance optimization - prevents excessive re-computation)
@@ -332,28 +290,6 @@ export default {
   margin-bottom: 16px;
 }
 
-.hpo-id {
-  font-weight: bold;
-  white-space: nowrap;
-}
-
-.hpo-link {
-  text-decoration: none;
-  color: inherit;
-  display: inline-flex;
-  align-items: center;
-  transition: color 0.2s;
-}
-
-.hpo-link:hover {
-  color: var(--v-theme-primary);
-}
-
-.hpo-label {
-  max-width: 100%;
-  display: inline-block;
-}
-
 .info-card .model-name {
   word-break: break-word;
 }
@@ -363,77 +299,14 @@ export default {
   align-items: flex-start;
 }
 
-.score-chip {
-  margin-right: 4px;
-  height: 24px !important;
-}
-
-.add-btn {
-  transform: scale(1.2);
-  margin-left: 8px;
-}
-
-.score-chips-container {
-  margin-top: 4px;
-}
-
-.highlighted-text-span {
-  background-color: rgba(255, 235, 59, 0.5);
-  border-radius: 2px;
-  padding: 0 2px;
-}
-
-.highlighted-text-span {
-  background-color: rgba(255, 236, 179, 0.8); /* Vuetify yellow lighten-3 with opacity */
-  border-radius: 3px;
-  padding: 0.5px 2px;
-  box-shadow: 0 0 3px rgba(255, 210, 50, 0.5);
-  color: rgba(0, 0, 0, 0.87); /* fixed light highlight: keep dark text in dark mode */
-}
-
-.details-section {
-  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.12);
-  background-color: rgba(var(--v-theme-on-surface), 0.02);
-  padding: 8px 12px;
-  border-radius: 4px;
-}
-
-.definition-text {
-  line-height: 1.6;
-  color: rgba(var(--v-theme-on-surface), 0.87);
-}
-
-.synonym-chip {
-  font-size: 0.75rem;
-}
-
-.custom-hpo-card {
-  transition:
-    box-shadow 0.2s,
-    transform 0.2s;
-}
-
-.custom-hpo-card:hover {
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1) !important;
-  transform: translateY(-1px);
-}
-
 /* On small screens */
 @media (max-width: 600px) {
-  .hpo-id {
-    font-size: 1rem;
-  }
-
   /* Make card titles wrap better on mobile */
   :deep(.v-card-title) {
     display: block;
     font-size: 0.875rem;
     line-height: 1.4;
     padding: 8px 12px;
-  }
-
-  .v-list-item {
-    padding: 8px 12px !important;
   }
 
   /* Improve layout for model info on mobile */
@@ -443,16 +316,6 @@ export default {
 
   .info-item:last-child {
     margin-bottom: 0;
-  }
-
-  .score-chips-container {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-
-  .score-chip {
-    font-size: 0.75rem;
-    height: 22px !important;
   }
 }
 </style>

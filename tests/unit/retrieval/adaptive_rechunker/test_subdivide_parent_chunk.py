@@ -59,9 +59,36 @@ class TestSubdivideParentChunk:
         children = subdivide_parent_chunk(
             parent_chunk=parent, language="en", config=config, depth=2
         )
+        assert len(children) >= 2
+        for sentence in (
+            "First sentence here.",
+            "Second sentence here.",
+            "Third sentence.",
+        ):
+            assert any(sentence in child["text"] for child in children)
         for child in children:
             stages = child.get("source_indices", {}).get("processing_stages", [])
             assert any("adaptive_rechunker_depth_2" in s for s in stages)
+
+    def test_three_sentence_parent_covers_all_sentences_without_suffix_window(
+        self, config
+    ):
+        text = (
+            "First clinical finding here. "
+            "Second clinical finding here. "
+            "Third clinical finding here."
+        )
+        parent = make_parent(text)
+        children = subdivide_parent_chunk(
+            parent_chunk=parent, language="en", config=config, depth=1
+        )
+        assert len(children) == 2
+        assert children[0]["text"] == (
+            "First clinical finding here. Second clinical finding here."
+        )
+        assert children[1]["text"] == (
+            "Second clinical finding here. Third clinical finding here."
+        )
 
     def test_subchunks_offset_by_parent_start_char(self, config):
         text = (

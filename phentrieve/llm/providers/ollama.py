@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -79,6 +80,23 @@ class OllamaStructuredOutputProvider(LLMProvider):
         self.transient_retries = transient_retries
         self.num_ctx = num_ctx if num_ctx is not None else _parse_env_num_ctx()
         self._counting_mode = "estimated"
+        self._client_lock = threading.Lock()
+        self._client: httpx.Client | None = None
+
+    def _get_client(self) -> httpx.Client:
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(timeout=self.timeout_seconds)
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                close_client()
 
     @property
     def token_count_source(self) -> str:
@@ -211,10 +229,10 @@ class OllamaStructuredOutputProvider(LLMProvider):
         payload: dict[str, Any],
     ) -> tuple[httpx.Response, int]:
         def _call() -> httpx.Response:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.post(f"{self.base_url}/api/chat", json=payload)
-                response.raise_for_status()
-                return response
+            client = self._get_client()
+            response = client.post(f"{self.base_url}/api/chat", json=payload)
+            response.raise_for_status()
+            return response
 
         return self._run_with_transient_retry(
             call=_call,

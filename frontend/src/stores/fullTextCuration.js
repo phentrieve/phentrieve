@@ -68,6 +68,14 @@ export const useFullTextCurationStore = defineStore(
       return (getTurn(turnId)?.undoStack?.length ?? 0) > 0;
     }
 
+    function canRevert(turnId, id) {
+      const turn = getTurn(turnId);
+      if (!turn || !id) return false;
+      const ann = turn.annotations.find((a) => a.id === id);
+      if (!ann || !ann.replacedFrom) return false;
+      return turn.seed.some((a) => a.id === id);
+    }
+
     function removeAnnotation(turnId, id) {
       const turn = ensure(turnId);
       pushUndo(turn);
@@ -160,6 +168,7 @@ export const useFullTextCurationStore = defineStore(
       annotationsForTurn,
       getColouredLayout,
       canUndo,
+      canRevert,
       removeAnnotation,
       replaceTerm,
       addManual,
@@ -189,6 +198,7 @@ export const useFullTextCurationStore = defineStore(
                     if ('spanText' in cleaned) cleaned.spanText = '';
                     delete cleaned.evidence_text;
                     delete cleaned.qualifier_surface_text;
+                    delete cleaned.negated_qualifier;
                     if (Array.isArray(cleaned.spans)) {
                       cleaned.spans = cleaned.spans.map((span) =>
                         span && typeof span === 'object' ? { ...span, text: '' } : span
@@ -200,6 +210,7 @@ export const useFullTextCurationStore = defineStore(
                         const cleanedMod = { ...mod };
                         delete cleanedMod.evidence_text;
                         delete cleanedMod.qualifier_surface_text;
+                        delete cleanedMod.negated_qualifier;
                         delete cleanedMod.segments;
                         return cleanedMod;
                       });

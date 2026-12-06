@@ -210,7 +210,9 @@ def subdivide_parent_chunk(
         return []  # Single sentence - no useful subdivision.
 
     # Sliding window: window=max_sentences_per_subchunk, step=window-overlap.
-    window = max(1, config.max_sentences_per_subchunk)
+    # Clamp window strictly below len(sentences) so 2-3 sentence parents subdivide
+    # instead of dropping the first window (identical to parent) and losing sentences.
+    window = min(max(1, config.max_sentences_per_subchunk), len(sentences) - 1)
     overlap = max(0, min(config.overlap_sentences, window - 1))
     step = window - overlap
     if step <= 0:
@@ -247,39 +249,40 @@ def subdivide_parent_chunk(
     seen_texts: set[str] = set()
     for i in range(0, len(sentences), step):
         group = sentences[i : i + window]
-        if not group:
-            continue
-        sub_text = " ".join(group).strip()
-        if not sub_text:
-            continue
-        if sub_text == parent_text_stripped:
-            continue  # Identical to parent - no useful subdivision.
-        if sub_text in seen_texts:
-            continue
-        seen_texts.add(sub_text)
-        if len(sub_text) < config.min_chunk_chars:
-            continue
+        if group:
+            sub_text = " ".join(group).strip()
+            if (
+                sub_text
+                and sub_text != parent_text_stripped
+                and sub_text not in seen_texts
+            ):
+                seen_texts.add(sub_text)
+                if len(sub_text) >= config.min_chunk_chars:
+                    if parent_start is None or parent_start < 0:
+                        start_char = parent_start
+                        end_char = parent_end
+                    else:
+                        start_char = parent_start + sent_spans[i][0]
+                        end_char = (
+                            parent_start
+                            + sent_spans[min(i + window, len(sentences)) - 1][1]
+                        )
 
-        if parent_start is None or parent_start < 0:
-            start_char = parent_start
-            end_char = parent_end
-        else:
-            start_char = parent_start + sent_spans[i][0]
-            end_char = parent_start + sent_spans[min(i + window, len(sentences)) - 1][1]
-
-        children.append(
-            {
-                "text": sub_text,
-                "status": parent_status,
-                "assertion_details": parent_details,
-                "source_indices": {
-                    "processing_stages": parent_stages
-                    + [f"adaptive_rechunker_depth_{depth}"],
-                },
-                "start_char": start_char,
-                "end_char": end_char,
-            }
-        )
+                    children.append(
+                        {
+                            "text": sub_text,
+                            "status": parent_status,
+                            "assertion_details": parent_details,
+                            "source_indices": {
+                                "processing_stages": parent_stages
+                                + [f"adaptive_rechunker_depth_{depth}"],
+                            },
+                            "start_char": start_char,
+                            "end_char": end_char,
+                        }
+                    )
+        if i + window >= len(sentences):
+            break
 
     return children
 
@@ -677,22 +680,3 @@ def run_adaptive_rechunking(
         chunk_results=final.chunk_results,
         meta=meta,
     )
-
-
-def dump_quality_report(
-    raw_query_results: list[dict[str, Any]],
-    chunk_retrieval_threshold: float,
-    config: AdaptiveRechunkingConfig,
-) -> str:
-    """Library-only helper for users tuning thresholds.
-
-    Returns a per-chunk quality report as a human-readable string.
-    """
-    lines = ["chunk_idx  is_poor  reason       top_1  top_2  margin"]
-    for idx, raw in enumerate(raw_query_results):
-        s = assess_chunk_quality(raw, idx, chunk_retrieval_threshold, config)
-        t1 = f"{s.top_1:.3f}" if s.top_1 is not None else "  -  "
-        t2 = f"{s.top_2:.3f}" if s.top_2 is not None else "  -  "
-        m = f"{s.margin:.3f}" if s.margin is not None else "  -  "
-        lines.append(f"{idx:>9}  {s.is_poor!s:<6}  {s.reason:<11}  {t1}  {t2}  {m}")
-    return "\n".join(lines)

@@ -70,6 +70,9 @@ def _test_fingerprints(
     }
 
 
+_ORIG_BUILD_GROUNDED_CHUNKS = llm_benchmark._build_grounded_chunks
+
+
 @pytest.fixture(autouse=True)
 def stub_grounded_chunks(monkeypatch):
     monkeypatch.setattr(
@@ -3703,3 +3706,515 @@ def test_run_llm_benchmark_marks_unrecovered_phase1_groups_incomplete(monkeypatc
     assert result["case_records"][0]["status"] == "incomplete"
     assert result["incomplete_cases"] == 1
     assert llm_benchmark._checkpoint_record_is_reusable(record) is False
+
+
+def test_run_llm_benchmark_reuses_pinned_embedding_model_for_grounded_chunks(
+    monkeypatch,
+) -> None:
+    from phentrieve.llm.tools import ToolExecutor
+    from phentrieve.llm.types import LLMExtractionResult, LLMMeta
+
+    sentinel_model = object()
+    load_calls: list[dict[str, object]] = []
+    passed_models: list[object] = []
+
+    def fake_load_embedding_model(model_name, **kwargs):
+        load_calls.append({"model_name": model_name, **kwargs})
+        return sentinel_model
+
+    def fake_build_grounded_chunks_from_text_pipeline(**kwargs):
+        from phentrieve.llm.preprocessing import GroundedChunk
+
+        passed_models.append(kwargs.get("sbert_model_for_semantic_chunking"))
+        return [
+            GroundedChunk(
+                chunk_id=1,
+                text=kwargs["text"],
+                start_char=0,
+                end_char=len(kwargs["text"]),
+                status="affirmed",
+            )
+        ]
+
+    class _FakeRetriever:
+        pass
+
+    class _FakePipeline:
+        def __init__(self, *, provider, tool_executor=None):
+            self.provider = provider
+            self.tool_executor = tool_executor
+
+        def warmup(self, *, language: str) -> None:
+            if self.tool_executor is not None:
+                self.tool_executor.warmup(language=language)
+
+        def run(self, *, text, grounded_chunks, config):
+            return LLMExtractionResult(
+                terms=[],
+                meta=LLMMeta(llm_model=config.model, llm_mode=config.mode),
+            )
+
+    monkeypatch.setattr(
+        llm_benchmark, "_build_grounded_chunks", _ORIG_BUILD_GROUNDED_CHUNKS
+    )
+    monkeypatch.setattr(
+        llm_benchmark,
+        "build_grounded_chunks_from_text_pipeline",
+        fake_build_grounded_chunks_from_text_pipeline,
+    )
+    monkeypatch.setattr(
+        "phentrieve.embeddings.load_embedding_model", fake_load_embedding_model
+    )
+    monkeypatch.setattr(
+        "phentrieve.retrieval.dense_retriever.DenseRetriever.from_model_name",
+        classmethod(lambda cls, **kwargs: _FakeRetriever()),
+    )
+    monkeypatch.setattr(
+        "phentrieve.text_processing.pipeline.TextProcessingPipeline",
+        lambda **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        llm_benchmark,
+        "load_benchmark_data",
+        lambda _p, dataset="GeneReviews": {
+            "metadata": {"dataset_name": "phenobert_GeneReviews"},
+            "documents": [
+                {
+                    "id": "doc-1",
+                    "text": "Seizures.",
+                    "gold_hpo_terms": [],
+                    "source_dataset": "GeneReviews",
+                },
+                {
+                    "id": "doc-2",
+                    "text": "Ataxia.",
+                    "gold_hpo_terms": [],
+                    "source_dataset": "GeneReviews",
+                },
+            ],
+        },
+    )
+    monkeypatch.setattr(llm_benchmark, "get_llm_provider", lambda llm_model: object())
+    monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", _FakePipeline)
+    monkeypatch.setattr(llm_benchmark, "ToolExecutor", ToolExecutor)
+
+    asset = RetrievalAssetIdentity(
+        asset_type="single_vector",
+        embedding_model="custom/pinned-model",
+        hpo_version="v2026-06-23",
+        manifest_sha256="a" * 64,
+        model_revision="rev123",
+        trust_remote_code=True,
+        code_revision="code456",
+    )
+    llm_benchmark.run_llm_benchmark(
+        test_file="tests/data/en/phenobert",
+        llm_model="gemini-2.5-flash",
+        _retrieval_asset_identity=asset,
+    )
+
+    assert len(load_calls) == 1
+    assert load_calls[0]["model_name"] == "custom/pinned-model"
+    assert load_calls[0]["revision"] == "rev123"
+    assert load_calls[0]["trust_remote_code"] is True
+    assert load_calls[0]["code_revision"] == "code456"
+    assert passed_models == [sentinel_model, sentinel_model]
+
+
+def test_estimate_cost_defaults_cached_rate_to_input_rate_unless_zero() -> None:
+    pricing_none = llm_benchmark.TokenPricingConfig(
+        input_cost_per_1m_tokens=2.0,
+        output_cost_per_1m_tokens=8.0,
+        cached_input_cost_per_1m_tokens=None,
+    )
+    cost_none = llm_benchmark._estimate_cost(
+        token_usage={
+            "prompt_tokens": 1_000_000,
+            "cached_content_tokens": 500_000,
+            "completion_tokens": 0,
+        },
+        pricing=pricing_none,
+    )
+    assert cost_none is not None
+    assert cost_none["input_cost"] == pytest.approx(1.0)
+    assert cost_none["cached_input_cost"] == pytest.approx(1.0)
+    assert cost_none["total_cost"] == pytest.approx(2.0)
+
+    pricing_zero = llm_benchmark.TokenPricingConfig(
+        input_cost_per_1m_tokens=2.0,
+        output_cost_per_1m_tokens=8.0,
+        cached_input_cost_per_1m_tokens=0.0,
+    )
+    cost_zero = llm_benchmark._estimate_cost(
+        token_usage={
+            "prompt_tokens": 1_000_000,
+            "cached_content_tokens": 500_000,
+            "completion_tokens": 0,
+        },
+        pricing=pricing_zero,
+    )
+    assert cost_zero is not None
+    assert cost_zero["cached_input_cost"] == pytest.approx(0.0)
+    assert cost_zero["total_cost"] == pytest.approx(1.0)
+
+
+def test_run_llm_benchmark_folds_failed_doc_usage_and_cost(monkeypatch) -> None:
+    from phentrieve.llm.pipeline_retry import LLMPipelinePhaseError
+
+    class _FailingPipeline:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def run(self, *, text, grounded_chunks, config):
+            raise LLMPipelinePhaseError(
+                "phase2b",
+                "Phase 2 mapping failed",
+                usage={
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 200,
+                    "total_tokens": 1200,
+                },
+                request_count=3,
+            )
+
+    monkeypatch.setattr(
+        llm_benchmark,
+        "load_benchmark_data",
+        lambda _p, dataset="GeneReviews": {
+            "metadata": {"dataset_name": "phenobert_GeneReviews"},
+            "documents": [
+                {
+                    "id": "doc-fail",
+                    "text": "Seizures.",
+                    "gold_hpo_terms": [],
+                    "source_dataset": "GeneReviews",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(llm_benchmark, "get_llm_provider", lambda llm_model: object())
+    monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", _FailingPipeline)
+
+    result = llm_benchmark.run_llm_benchmark(
+        test_file="tests/data/en/phenobert",
+        llm_model="gemini-2.5-flash",
+        input_cost_per_1m_tokens=1.0,
+        output_cost_per_1m_tokens=2.0,
+    )
+
+    assert result["token_usage"]["prompt_tokens"] == 1000
+    assert result["token_usage"]["completion_tokens"] == 200
+    assert result["token_usage"]["api_calls"] == 3
+    assert result["estimated_cost"] is not None
+    assert result["estimated_cost"]["total_cost"] == pytest.approx(0.0014)
+    failed_record = result["results"][0]
+    assert failed_record["status"] == "failed"
+    assert failed_record["token_usage"]["prompt_tokens"] == 1000
+    assert failed_record["token_usage"]["api_calls"] == 3
+    assert failed_record["estimated_cost"]["total_cost"] == pytest.approx(0.0014)
+    assert isinstance(failed_record["timing_seconds"], float)
+
+
+def test_run_llm_benchmark_cli_resolves_provider_before_accounting(
+    tmp_path, monkeypatch
+) -> None:
+    test_file = tmp_path / "cases.json"
+    test_file.write_text("[]", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    captured_accounting: dict[str, object] = {}
+
+    orig_load = llm_cli._load_accounting_config
+
+    def spy_load_accounting(**kwargs):
+        captured_accounting.update(kwargs)
+        return orig_load(**kwargs)
+
+    monkeypatch.setattr(llm_cli, "_load_accounting_config", spy_load_accounting)
+    monkeypatch.setattr(
+        llm_cli.llm_benchmark,
+        "run_llm_benchmark",
+        lambda **kwargs: {
+            "status": "completed",
+            "cases": 0,
+            "llm_provider": kwargs["llm_provider"],
+            "llm_model": kwargs["llm_model"],
+            "llm_mode": kwargs["llm_mode"],
+            "dataset": kwargs["dataset"],
+            "dataset_metadata": {},
+            "token_usage": {},
+            "timing_breakdown": {"wall_clock_seconds": 0.1},
+            "prediction_records": [],
+            "results": [],
+            "metrics": {"assertion_aware": {}, "id_only": {}},
+            "estimated_cost": None,
+            "term_records": [],
+            "case_records": [],
+        },
+    )
+
+    llm_cli.run_llm_benchmark_cli(
+        test_file=str(test_file),
+        llm_model="openrouter/openai/gpt-5.4-mini",
+        output_dir=str(output_dir),
+    )
+
+    assert captured_accounting["llm_provider"] == "openrouter"
+    assert captured_accounting["llm_model"] == "openai/gpt-5.4-mini"
+
+
+def test_derive_run_status_and_manifest_metadata_handle_incomplete(tmp_path) -> None:
+    assert llm_cli._derive_run_status([{"status": "incomplete"}]) == "partial"
+    assert (
+        llm_cli._derive_run_status([{"status": "complete"}, {"status": "incomplete"}])
+        == "partial"
+    )
+    assert (
+        llm_cli._derive_run_status([{"status": "failed"}, {"status": "incomplete"}])
+        == "partial"
+    )
+    assert llm_cli._derive_run_status([{"status": "failed"}]) == "failed"
+
+    metadata = llm_cli._manifest_metadata(
+        payload={
+            "cases": 3,
+            "case_records": [
+                {"doc_id": "1", "status": "complete"},
+                {"doc_id": "2", "status": "incomplete"},
+                {"doc_id": "3", "status": "failed"},
+            ],
+        },
+        dataset_sha256="abc",
+        test_file_path=tmp_path / "cases.json",
+        status="partial",
+    )
+    assert metadata["counts"]["cases"] == 3
+    assert metadata["counts"]["complete"] == 1
+    assert metadata["counts"]["incomplete"] == 1
+    assert metadata["counts"]["failed"] == 1
+
+
+def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
+    tmp_path, monkeypatch
+) -> None:
+    test_file = tmp_path / "cases.json"
+    test_file.write_text("[]", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    publish_calls: list[str] = []
+    orig_publish = llm_cli.publish_manifest_v2
+
+    def spy_publish(layout, metadata, inventory):
+        publish_calls.append(str(metadata.get("status")))
+        return orig_publish(layout, metadata, inventory)
+
+    monkeypatch.setattr(llm_cli, "publish_manifest_v2", spy_publish)
+    checkpoint_texts: list[str] = []
+
+    def fake_run_llm_benchmark(**kwargs):
+        cb = kwargs["progress_callback"]
+        for idx in range(1, 6):
+            cb(
+                {
+                    "status": "running",
+                    "cases": 5,
+                    "llm_model": kwargs["llm_model"],
+                    "llm_mode": kwargs["llm_mode"],
+                    "dataset": kwargs["dataset"],
+                    "dataset_metadata": {},
+                    "token_usage": {},
+                    "timing_breakdown": {"wall_clock_seconds": float(idx)},
+                    "prediction_records": [],
+                    "results": [{"doc_id": f"doc-{i}"} for i in range(1, idx + 1)],
+                }
+            )
+            cp = next(output_dir.rglob("checkpoint.json"))
+            checkpoint_texts.append(cp.read_text(encoding="utf-8"))
+        return {
+            "status": "completed",
+            "cases": 5,
+            "llm_model": kwargs["llm_model"],
+            "llm_mode": kwargs["llm_mode"],
+            "dataset": kwargs["dataset"],
+            "dataset_metadata": {},
+            "token_usage": {},
+            "timing_breakdown": {"wall_clock_seconds": 5.0},
+            "prediction_records": [],
+            "results": [],
+            "metrics": {"assertion_aware": {}, "id_only": {}},
+            "estimated_cost": None,
+            "term_records": [],
+            "case_records": [{"doc_id": "doc-1", "status": "complete"}],
+        }
+
+    monkeypatch.setattr(
+        llm_cli.llm_benchmark, "run_llm_benchmark", fake_run_llm_benchmark
+    )
+
+    llm_cli.run_llm_benchmark_cli(
+        test_file=str(test_file),
+        llm_model="gemini-2.5-flash",
+        output_dir=str(output_dir),
+    )
+
+    # Progress checkpoints are compact (no newline indentation)
+    assert all("\n" not in text for text in checkpoint_texts)
+    # 5 progress ticks -> flushed on tick 1 only + 1 final publish = 2 total
+    assert publish_calls == ["partial", "complete"]
+
+
+def test_run_llm_benchmark_stops_energy_trackers_on_uncaught_exception(
+    monkeypatch,
+) -> None:
+    stopped: list[str] = []
+    created_count = 0
+
+    class _FakeTracker:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def start_run(self) -> None:
+            return None
+
+        def stop_run(self):
+            stopped.append(self.label)
+            return None
+
+    def _create_tracker(_cfg):
+        nonlocal created_count
+        created_count += 1
+        return _FakeTracker("run" if created_count == 1 else "doc")
+
+    class _CrashingPipeline:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def run(self, *, text, grounded_chunks, config):
+            raise RuntimeError("unexpected crash")
+
+    monkeypatch.setattr(llm_benchmark.energy, "create_energy_tracker", _create_tracker)
+    monkeypatch.setattr(
+        llm_benchmark,
+        "load_benchmark_data",
+        lambda _p, dataset="GeneReviews": {
+            "metadata": {"dataset_name": "phenobert_GeneReviews"},
+            "documents": [
+                {
+                    "id": "doc-1",
+                    "text": "Seizures.",
+                    "gold_hpo_terms": [],
+                    "source_dataset": "GeneReviews",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(llm_benchmark, "get_llm_provider", lambda llm_model: object())
+    monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", _CrashingPipeline)
+
+    accounting = llm_benchmark.BenchmarkAccountingConfig(
+        energy_accounting=llm_benchmark.EnergyAccountingConfig(
+            enabled=True, per_document_energy=True
+        )
+    )
+    with pytest.raises(RuntimeError, match="unexpected crash"):
+        llm_benchmark.run_llm_benchmark(
+            test_file="tests/data/en/phenobert",
+            llm_model="gemini-2.5-flash",
+            accounting_config=accounting,
+        )
+
+    assert stopped == ["doc", "run"]
+
+
+def test_build_terms_and_cases_scores_assertion_mismatch_as_fp_and_fn() -> None:
+    documents = [
+        {
+            "id": "doc-1",
+            "gold_hpo_terms": [
+                {"id": "HP:0001250", "label": "Seizure", "assertion": "PRESENT"},
+            ],
+        }
+    ]
+    results = [
+        {
+            "case_index": 1,
+            "doc_id": "doc-1",
+            "expected_hpo_ids": ["HP:0001250"],
+            "predicted_hpo_ids": ["HP:0001250"],
+            "predicted_terms": [
+                {
+                    "term_id": "HP:0001250",
+                    "label": "Seizure",
+                    "assertion": "NEGATED",
+                    "evidence": "no seizures",
+                    "category": "normal",
+                }
+            ],
+        }
+    ]
+
+    terms, cases = llm_benchmark._build_terms_and_cases(documents, results)
+
+    assert cases[0]["metrics"] == {"tp": 0, "fp": 1, "fn": 1}
+    outcomes = {(t["hpo_id"], t["outcome"]) for t in terms}
+    assert outcomes == {("HP:0001250", "fp"), ("HP:0001250", "fn")}
+
+
+@pytest.mark.parametrize("should_fail", [False, True])
+def test_run_llm_benchmark_closes_provider_on_success_and_failure(
+    monkeypatch, should_fail: bool
+) -> None:
+    close_calls: list[int] = []
+
+    class _ClosingProvider:
+        provider_name = "gemini"
+        model_name = "gemini-2.5-flash"
+
+        def close(self) -> None:
+            close_calls.append(1)
+
+    class _Pipeline:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def run(self, *, text, grounded_chunks, config):
+            if should_fail:
+                raise RuntimeError("benchmark crash")
+            from phentrieve.llm.types import LLMExtractionResult, LLMMeta
+
+            return LLMExtractionResult(
+                terms=[],
+                meta=LLMMeta(llm_model=config.model, llm_mode=config.mode),
+            )
+
+    monkeypatch.setattr(
+        llm_benchmark,
+        "load_benchmark_data",
+        lambda _p, dataset="GeneReviews": {
+            "metadata": {"dataset_name": "phenobert_GeneReviews"},
+            "documents": [
+                {
+                    "id": "doc-1",
+                    "text": "Seizures.",
+                    "gold_hpo_terms": [],
+                    "source_dataset": "GeneReviews",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        llm_benchmark, "get_llm_provider", lambda llm_model: _ClosingProvider()
+    )
+    monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", _Pipeline)
+
+    if should_fail:
+        with pytest.raises(RuntimeError, match="benchmark crash"):
+            llm_benchmark.run_llm_benchmark(
+                test_file="tests/data/en/phenobert",
+                llm_model="gemini-2.5-flash",
+            )
+    else:
+        llm_benchmark.run_llm_benchmark(
+            test_file="tests/data/en/phenobert",
+            llm_model="gemini-2.5-flash",
+        )
+
+    assert len(close_calls) == 1

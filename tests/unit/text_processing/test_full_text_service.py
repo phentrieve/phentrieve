@@ -1894,3 +1894,42 @@ def test_run_llm_backend_leaves_ambient_base_url_to_the_resolver(
     )
 
     assert factory.call_args.kwargs["llm_base_url"] is None
+
+
+@pytest.mark.parametrize("should_fail", [False, True])
+def test_run_llm_backend_closes_provider_on_success_and_failure(
+    mocker, should_fail: bool
+) -> None:
+    provider = mocker.Mock()
+    pipeline = mocker.Mock()
+    if should_fail:
+        pipeline.run.side_effect = RuntimeError("pipeline boom")
+    else:
+        pipeline.run.return_value = LLMExtractionResult(
+            terms=[],
+            meta=LLMMeta(
+                llm_provider="gemini",
+                llm_model="gemini-2.5-flash",
+                llm_mode="two_phase",
+            ),
+        )
+
+    if should_fail:
+        with pytest.raises(RuntimeError, match="pipeline boom"):
+            run_llm_backend(
+                text="Patient has seizures.",
+                llm_model="gemini-2.5-flash",
+                llm_internal_mode="whole_document_legacy",
+                provider_factory=mocker.Mock(return_value=provider),
+                pipeline_factory=mocker.Mock(return_value=pipeline),
+            )
+    else:
+        run_llm_backend(
+            text="Patient has seizures.",
+            llm_model="gemini-2.5-flash",
+            llm_internal_mode="whole_document_legacy",
+            provider_factory=mocker.Mock(return_value=provider),
+            pipeline_factory=mocker.Mock(return_value=pipeline),
+        )
+
+    provider.close.assert_called_once_with()

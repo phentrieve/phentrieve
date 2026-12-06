@@ -15,6 +15,7 @@ from phentrieve.text_processing.assertion_detection import (
     AssertionStatus,
     CombinedAssertionDetector,
     _is_cue_match,
+    _same_length_lower,
     get_spacy_model,
     load_context_cues,
     pseudo_cue_spans,
@@ -32,6 +33,7 @@ from phentrieve.text_processing.cleaners import (
     rejoin_line_break_hyphens,
 )
 from phentrieve.text_processing.spans import find_span_in_text
+from phentrieve.utils import normalize_language_code
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,14 @@ def _is_infinitive(token: Any) -> bool:
     )
 
 
+def _is_relative_pronoun(token: Any) -> bool:
+    """True if ``token`` is a relative pronoun introducing a relative clause."""
+    return "Rel" in token.morph.get("PronType") or (
+        token.tag_ in ("WP", "WDT", "PRELS")
+        and token.head.dep_ in ("relcl", "rc", "acl:relcl")
+    )
+
+
 def _cue_spans(text_lower: str, cues: tuple[str, ...]) -> list[tuple[int, int]]:
     """All word-bounded matches of the cues, sorted by position."""
     spans = []
@@ -103,7 +113,7 @@ class _SentenceContext:
     def __init__(self, text: str, language: str, pseudo_spans: list[tuple[int, int]]):
         self.text = text
         self._break_text = _mask_non_sentence_periods(text)
-        self.lower = text.lower()
+        self.lower = _same_length_lower(text)
         # "not only" / "cannot be ruled out" hold no usable cue
         for start, end in pseudo_spans:
             self.lower = self.lower[:start] + " " * (end - start) + self.lower[end:]
@@ -118,6 +128,69 @@ class _SentenceContext:
     def sentence_start(self, pos: int) -> int:
         return max(self._break_text.rfind(t, 0, pos) for t in _SENTENCE_BREAKS) + 1
 
+    def _sentence_end(self, pos: int) -> int:
+        return min(
+            (i for t in _SENTENCE_BREAKS if (i := self._break_text.find(t, pos)) >= 0),
+            default=len(self.text),
+        )
+
+    def prefetch_sentences(
+        self, chunks: list[dict[str, Any]], spans: list[tuple[int, int]]
+    ) -> None:
+        """Batch-parse only the unique candidate sentences needed by post-passes."""
+        if self.nlp is None:
+            return
+
+        candidate_starts: set[int] = set()
+
+        # Candidate sentences for _propagate_list_negation
+        active_neg_sent_start: int | None = None
+        for idx, (chunk, (start, end)) in enumerate(zip(chunks, spans, strict=True)):
+            if start < 0:
+                active_neg_sent_start = None
+                continue
+            sent_start = self.sentence_start(start)
+            status = chunk["status"]
+            if status is AssertionStatus.NEGATED:
+                if self.cues(self.forward_negation, sent_start, end):
+                    active_neg_sent_start = sent_start
+                else:
+                    active_neg_sent_start = None
+            elif (
+                status is AssertionStatus.AFFIRMED
+                and active_neg_sent_start == sent_start
+                and idx > 0
+                and spans[idx - 1][1] <= start
+                and not any(
+                    t in self._break_text[spans[idx - 1][1] : start]
+                    for t in _SENTENCE_BREAKS
+                )
+            ):
+                candidate_starts.add(sent_start)
+                candidate_starts.add(self.sentence_start(spans[idx - 1][1]))
+            else:
+                active_neg_sent_start = None
+
+        # Candidate sentences for _mark_family_experiencer
+        if self.family:
+            for start, end in spans:
+                if start < 0:
+                    continue
+                sent_start = self.sentence_start(start)
+                cue_spans = self.cues(self.family, sent_start, end)
+                if cue_spans:
+                    cue_start, cue_end = cue_spans[-1]
+                    candidate_starts.add(self.sentence_start(cue_start))
+                    candidate_starts.add(self.sentence_start(cue_end))
+
+        to_parse = sorted(s for s in candidate_starts if s not in self._docs)
+        if len(to_parse) >= 2:
+            texts = [self.text[s : self._sentence_end(s)] for s in to_parse]
+            for s, doc in zip(
+                to_parse, self.nlp.pipe(texts, batch_size=64), strict=True
+            ):
+                self._docs[s] = doc
+
     def cues(
         self, cues: tuple[str, ...], start: int, end: int
     ) -> list[tuple[int, int]]:
@@ -131,14 +204,7 @@ class _SentenceContext:
             return []
         sent_start = self.sentence_start(start)
         if sent_start not in self._docs:
-            sent_end = min(
-                (
-                    i
-                    for t in _SENTENCE_BREAKS
-                    if (i := self._break_text.find(t, start)) >= 0
-                ),
-                default=len(self.text),
-            )
+            sent_end = self._sentence_end(start)
             self._docs[sent_start] = self.nlp(self.text[sent_start:sent_end])
         return [
             t
@@ -270,7 +336,8 @@ def _mark_family_experiencer(
         if context.is_informant(cue_start, cue_end):
             continue
         if context.cues(context.terminate, cue_end, end) or any(
-            t.dep_ in _SUBJECT_DEPS for t in context.tokens(cue_end, end)
+            t.dep_ in _SUBJECT_DEPS and not _is_relative_pronoun(t)
+            for t in context.tokens(cue_end, end)
         ):
             continue
         chunk["assertion_details"] = {
@@ -336,7 +403,7 @@ class TextProcessingPipeline:
                 break ("Entwick-\nlung") before chunking. Reported positions
                 still index the text passed to ``process``.
         """
-        self.language = language
+        self.language = normalize_language_code(language)
         self.chunking_pipeline_config = chunking_pipeline_config
         self.assertion_config = assertion_config
         self.sbert_model = sbert_model_for_semantic_chunking
@@ -614,6 +681,9 @@ class TextProcessingPipeline:
 
         if not self.assertion_config.get("disable", False):
             context = _SentenceContext(document_text, self.language, pseudo_spans)
+            context.prefetch_sentences(
+                processed_chunks_with_assertion, chunk_document_spans
+            )
             _propagate_list_negation(
                 context, processed_chunks_with_assertion, chunk_document_spans
             )

@@ -22,7 +22,7 @@ from phentrieve.data_processing.multi_vector_document_creator import (
     create_multi_vector_documents,
     get_component_stats,
 )
-from phentrieve.embeddings import load_embedding_model
+from phentrieve.embeddings import clear_model_registry, load_embedding_model
 from phentrieve.indexing.chromadb_indexer import build_chromadb_index
 from phentrieve.utils import (
     get_default_data_dir,
@@ -228,6 +228,9 @@ def orchestrate_index_building(
                 f"✗ Error building index for {model_name}: {e}", exc_info=debug
             )
             failure_count += 1
+        finally:
+            if len(models_to_process) > 1:
+                clear_model_registry()
 
     elapsed_time = time.time() - start_time
     logging.info("--- Index Building Summary ---")

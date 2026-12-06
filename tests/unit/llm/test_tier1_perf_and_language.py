@@ -647,3 +647,54 @@ def test_profile_llm_benchmark_script_handles_predictions_dir_and_cases_jsonl(
     cases_report = module.build_markdown_report(cases_path)
     assert "| Documents | 1 |" in cases_report
     assert "| c1 |" in cases_report
+
+
+def test_phase2_mapping_retries_once_at_provider_ceiling_on_truncation() -> None:
+    """Thinking models hitting the initial 512/1024 cap recover via a single ceiling retry."""
+    from phentrieve.llm.config import DEFAULT_PROVIDER_MAX_TOKENS
+    from phentrieve.llm.pipeline_phase2 import strip_assertion_cue
+
+    class _TruncatingOnceProvider:
+        def __init__(self) -> None:
+            self.budgets: list[int | None] = []
+            self.last_usage: dict[str, int] = {}
+            self.last_finish_reason: str | None = None
+            self.last_request_count: int = 0
+
+        def run_structured_prompt(
+            self, *, system_prompt, user_prompt, response_model, max_output_tokens=None
+        ):
+            self.budgets.append(max_output_tokens)
+            if len(self.budgets) == 1:
+                self.last_finish_reason = "MAX_TOKENS"
+                self.last_usage = {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 512,
+                    "total_tokens": 612,
+                }
+                self.last_request_count = 1
+                raise ValueError("truncated json")
+            self.last_finish_reason = "STOP"
+            self.last_usage = {
+                "prompt_tokens": 100,
+                "completion_tokens": 60,
+                "total_tokens": 160,
+            }
+            self.last_request_count = 1
+            return response_model.model_validate(
+                {"phrase": "p0", "hpo_id": "HP:0000001"}
+            )
+
+    provider = _TruncatingOnceProvider()
+    response, usage = run_mapping_batch(
+        provider=provider,
+        batch=[_sample_mapping_item("p0", "HP:0000001", [])],
+        mapping_prompt=get_mapping_prompt("en"),
+    )
+    assert response.hpo_id == "HP:0000001"
+    assert provider.budgets == [512, DEFAULT_PROVIDER_MAX_TOKENS]
+    assert usage["prompt_tokens"] == 200
+    assert usage["completion_tokens"] == 572
+    assert provider.last_request_count == 2
+    # Unsupported language falls back to English cue stripping instead of no-op.
+    assert strip_assertion_cue("no seizures", "lt") == "seizures"

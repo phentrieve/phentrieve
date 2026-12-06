@@ -8,7 +8,7 @@ uncertainty in clinical text chunks.
 import logging
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from functools import lru_cache
@@ -18,13 +18,23 @@ import spacy
 from spacy.language import Language
 
 # Local imports
+from phentrieve.text_processing.cleaners import (
+    same_length_lower as _same_length_lower,
+)
 from phentrieve.text_processing.resource_loader import load_language_resource
-from phentrieve.utils import load_user_config
+from phentrieve.utils import load_user_config, normalize_language_code
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
 
-# Cache for loaded spaCy models
+# Cache for loaded spaCy models (bounded to configured languages)
+_SPACY_MODELS: dict[str, str] = {
+    "en": "en_core_web_sm",
+    "de": "de_core_news_sm",
+    "fr": "fr_core_news_sm",
+    "es": "es_core_news_sm",
+    "nl": "nl_core_news_sm",
+}
 NLP_MODELS: dict[str, Language | None] = {}
 _NLP_MODELS_LOCK = threading.Lock()
 
@@ -142,53 +152,41 @@ def get_spacy_model(lang_code: str) -> spacy.language.Language | None:
     Returns:
         Loaded spaCy model or None if unavailable
     """
-    if lang_code in NLP_MODELS:
-        return NLP_MODELS.get(lang_code)
+    norm = normalize_language_code(lang_code, default="")
+    model_name_spacy = _SPACY_MODELS.get(norm)
+    if not model_name_spacy:
+        logger.warning(
+            "No spaCy model configured for lang '%s'. "
+            "Dependency parsing will be skipped.",
+            _sanitize(lang_code),
+        )
+        return None
+
+    if norm in NLP_MODELS:
+        return NLP_MODELS.get(norm)
 
     with _NLP_MODELS_LOCK:
-        if lang_code not in NLP_MODELS:
-            model_name_spacy = ""
-            if lang_code == "en":
-                model_name_spacy = "en_core_web_sm"
-            elif lang_code == "de":
-                model_name_spacy = "de_core_news_sm"
-            elif lang_code == "fr":
-                model_name_spacy = "fr_core_news_sm"
-            elif lang_code == "es":
-                model_name_spacy = "es_core_news_sm"
-            elif lang_code == "nl":
-                model_name_spacy = "nl_core_news_sm"
-
-            if model_name_spacy:
-                try:
-                    NLP_MODELS[lang_code] = spacy.load(
-                        model_name_spacy, exclude=["ner"]
-                    )
-                    logger.info(
-                        "Loaded spaCy model '%s' for language '%s'.",
-                        _sanitize(model_name_spacy),
-                        _sanitize(lang_code),
-                    )
-                except OSError:
-                    logger.warning(
-                        "spaCy model '%s' for lang '%s' not found. "
-                        "Download with: python -m spacy download %s. "
-                        "Dependency parsing will be skipped for '%s'.",
-                        _sanitize(model_name_spacy),
-                        _sanitize(lang_code),
-                        _sanitize(model_name_spacy),
-                        _sanitize(lang_code),
-                    )
-                    NLP_MODELS[lang_code] = None
-            else:
-                logger.warning(
-                    "No spaCy model configured for lang '%s'. "
-                    "Dependency parsing will be skipped.",
-                    _sanitize(lang_code),
+        if norm not in NLP_MODELS:
+            try:
+                NLP_MODELS[norm] = spacy.load(model_name_spacy, exclude=["ner"])
+                logger.info(
+                    "Loaded spaCy model '%s' for language '%s'.",
+                    _sanitize(model_name_spacy),
+                    _sanitize(norm),
                 )
-                NLP_MODELS[lang_code] = None
+            except OSError:
+                logger.warning(
+                    "spaCy model '%s' for lang '%s' not found. "
+                    "Download with: python -m spacy download %s. "
+                    "Dependency parsing will be skipped for '%s'.",
+                    _sanitize(model_name_spacy),
+                    _sanitize(norm),
+                    _sanitize(model_name_spacy),
+                    _sanitize(norm),
+                )
+                NLP_MODELS[norm] = None
 
-        return NLP_MODELS.get(lang_code)
+        return NLP_MODELS.get(norm)
 
 
 def retrieval_text_for_assertion(
@@ -224,7 +222,7 @@ def _find_cue_span(text_lower: str, cue_lower: str) -> tuple[int, int] | None:
 
 def pseudo_cue_spans(text: str, language: str) -> list[tuple[int, int]]:
     """Spans of phrases like "cannot be ruled out", which leave a finding open."""
-    text_lower = text.lower()
+    text_lower = _same_length_lower(text)
     spans: list[tuple[int, int]] = []
     for cue in load_context_cues(language, "PSEUDO"):
         index = text_lower.find(cue)
@@ -350,18 +348,164 @@ def parse_context_rules(context_data: dict[str, Any]) -> list[ConTextRule]:
     return rules
 
 
+@dataclass(frozen=True)
+class _CompiledContextRules:
+    """Pre-partitioned, pre-sorted, pre-lowercased ConText rules."""
+
+    rules: tuple[ConTextRule, ...]
+    pseudo_cues: tuple[tuple[ConTextRule, str], ...]
+    terminate_cues: tuple[tuple[ConTextRule, str], ...]
+    active_cues: tuple[tuple[ConTextRule, str], ...]
+    multi_word_negation_cues: tuple[tuple[ConTextRule, str], ...]
+
+
+def _compile_context_rules(rules: Sequence[ConTextRule]) -> _CompiledContextRules:
+    rules_tuple = tuple(rules)
+    pseudo_cues = tuple(
+        (rule, rule.literal.lower())
+        for rule in rules_tuple
+        if rule.direction == Direction.PSEUDO
+    )
+    terminate_cues = tuple(
+        (rule, rule.literal.lower())
+        for rule in rules_tuple
+        if rule.direction == Direction.TERMINATE
+    )
+    active_cues = tuple(
+        (rule, rule.literal.lower())
+        for rule in sorted(
+            (
+                rule
+                for rule in rules_tuple
+                if rule.direction not in (Direction.PSEUDO, Direction.TERMINATE)
+            ),
+            key=lambda rule: len(rule.literal),
+            reverse=True,
+        )
+    )
+    multi_word_negation_cues = tuple(
+        (rule, cue_lower)
+        for rule, cue_lower in active_cues
+        if rule.category == TriggerCategory.NEGATED_EXISTENCE and " " in cue_lower
+    )
+    return _CompiledContextRules(
+        rules=rules_tuple,
+        pseudo_cues=pseudo_cues,
+        terminate_cues=terminate_cues,
+        active_cues=active_cues,
+        multi_word_negation_cues=multi_word_negation_cues,
+    )
+
+
+@lru_cache(maxsize=16)
+def _load_compiled_context_rules(norm_lang: str) -> _CompiledContextRules | None:
+    """Load, parse, and precompile ConText rules for a normalized language."""
+    import importlib.resources
+    import json
+
+    resources_package = "phentrieve.text_processing.default_lang_resources"
+    for rule_lang in dict.fromkeys((norm_lang, "en")):
+        context_filename = f"context_rules_{rule_lang}.json"
+        try:
+            resource_path = importlib.resources.files(resources_package).joinpath(
+                context_filename
+            )
+            with resource_path.open("r", encoding="utf-8") as f:
+                context_data = json.load(f)
+            if context_data and "context_rules" in context_data:
+                rules = parse_context_rules(context_data)
+                logger.info(
+                    "Loaded %s ConText rules (%s) for language '%s'",
+                    len(rules),
+                    rule_lang,
+                    _sanitize(norm_lang),
+                )
+                return _compile_context_rules(rules)
+        except (FileNotFoundError, AttributeError):
+            logger.debug(
+                "ConText rules file '%s' not found for '%s'",
+                _sanitize(context_filename),
+                _sanitize(norm_lang),
+            )
+
+    logger.debug("No ConText rules available for language '%s'", _sanitize(norm_lang))
+    return None
+
+
+def _extract_context_scope(
+    text_lower: str,
+    cue_index: int,
+    cue_lower: str,
+    direction: Direction,
+    terminate_positions: list[tuple[int, int]] | None = None,
+) -> str:
+    """Extract directional ConText scope bounded by TERMINATE triggers.
+
+    Returns an empty string when the extracted scope contains no alphanumeric
+    characters (e.g., trailing punctuation like ``"Negative for."``).
+    """
+    cue_end = cue_index + len(cue_lower)
+    terminate_positions = terminate_positions or []
+    scope = ""
+
+    if direction == Direction.FORWARD:
+        scope_end = len(text_lower)
+        for term_start, _term_end in terminate_positions:
+            if cue_end < term_start < scope_end:
+                scope_end = term_start
+        words_after = text_lower[cue_end:scope_end].split()
+        scope = " ".join(words_after[:KEYWORD_WINDOW])
+
+    elif direction == Direction.BACKWARD:
+        scope_start = 0
+        for _term_start, term_end in terminate_positions:
+            if scope_start < term_end < cue_index:
+                scope_start = term_end
+        words_before = text_lower[scope_start:cue_index].split()
+        relevant_words = words_before[-KEYWORD_WINDOW:] if words_before else []
+        scope = " ".join(relevant_words)
+
+    elif direction == Direction.BIDIRECTIONAL:
+        scope_start = 0
+        for _term_start, term_end in terminate_positions:
+            if scope_start < term_end < cue_index:
+                scope_start = term_end
+
+        scope_end = len(text_lower)
+        for term_start, _term_end in terminate_positions:
+            if cue_end < term_start < scope_end:
+                scope_end = term_start
+
+        words_before = text_lower[scope_start:cue_index].split()
+        words_after = text_lower[cue_end:scope_end].split()
+        before_scope = " ".join(words_before[-KEYWORD_WINDOW:]) if words_before else ""
+        after_scope = " ".join(words_after[:KEYWORD_WINDOW])
+
+        if before_scope and not any(ch.isalnum() for ch in before_scope):
+            before_scope = ""
+        if after_scope and not any(ch.isalnum() for ch in after_scope):
+            after_scope = ""
+
+        if before_scope and after_scope:
+            scope = f"{before_scope} [{cue_lower}] {after_scope}"
+        elif before_scope:
+            scope = before_scope
+        else:
+            scope = after_scope
+
+    return scope if any(ch.isalnum() for ch in scope) else ""
+
+
 @lru_cache(maxsize=32)
-def load_context_cues(
-    lang: str, category: str, direction: str | None = None
+def _load_context_cues_cached(
+    norm_lang: str, category: str, direction: str | None = None
 ) -> tuple[str, ...]:
-    """Lowercased literals of one ConText category (and optionally direction),
-    falling back to English."""
     import importlib.resources
     import json
 
     resources_package = "phentrieve.text_processing.default_lang_resources"
 
-    for rule_lang in dict.fromkeys((lang, "en")):
+    for rule_lang in dict.fromkeys((norm_lang, "en")):
         try:
             resource_path = importlib.resources.files(resources_package).joinpath(
                 f"context_rules_{rule_lang}.json"
@@ -382,14 +526,23 @@ def load_context_cues(
             len(cues),
             category,
             rule_lang,
-            _sanitize(lang),
+            _sanitize(norm_lang),
         )
         return cues
 
     logger.warning(
-        "No ConText rules found for lang '%s', returning empty cues", _sanitize(lang)
+        "No ConText rules found for lang '%s', returning empty cues",
+        _sanitize(norm_lang),
     )
     return ()
+
+
+def load_context_cues(
+    lang: str, category: str, direction: str | None = None
+) -> tuple[str, ...]:
+    """Lowercased literals of one ConText category (and optionally direction),
+    falling back to English."""
+    return _load_context_cues_cached(normalize_language_code(lang), category, direction)
 
 
 class AssertionDetector(ABC):
@@ -408,7 +561,7 @@ class AssertionDetector(ABC):
             language: ISO language code ('en', 'de', etc.)
             **kwargs: Additional configuration parameters
         """
-        self.language = language
+        self.language = normalize_language_code(language)
 
     @abstractmethod
     def detect(self, text_chunk: str) -> tuple[AssertionStatus, dict[str, Any]]:
@@ -452,10 +605,19 @@ class KeywordAssertionDetector(AssertionDetector):
             **kwargs: Additional configuration parameters
         """
         super().__init__(language, **kwargs)
-        # Cache ConText rules per language (dict of lang -> rules)
+        # Cache ConText rules and normality cues per normalized language
         self._context_rules_cache: dict[str, list[ConTextRule] | None] = {}
-        # Pre-load rules for the default language
-        self._context_rules_cache[language] = self._load_context_rules(language)
+        self._compiled_rules_cache: dict[str, _CompiledContextRules | None] = {}
+        self._normality_cues_cache: dict[str, tuple[tuple[str, str], ...]] = {}
+        # Pre-load rules and normality cues for the configured language
+        compiled = _load_compiled_context_rules(self.language)
+        self._compiled_rules_cache[self.language] = compiled
+        self._context_rules_cache[self.language] = (
+            list(compiled.rules) if compiled is not None else None
+        )
+        self._normality_cues_cache[self.language] = self._load_normality_cues(
+            self.language
+        )
 
     def detect(self, text_chunk: str) -> tuple[AssertionStatus, dict[str, Any]]:
         """
@@ -500,62 +662,29 @@ class KeywordAssertionDetector(AssertionDetector):
         Returns:
             List of ConTextRule objects or None if no ConText rules available
         """
-        import importlib.resources
-        import json
+        norm_lang = normalize_language_code(lang)
+        compiled = _load_compiled_context_rules(norm_lang)
+        self._compiled_rules_cache[norm_lang] = compiled
+        return list(compiled.rules) if compiled is not None else None
 
-        # Package path for default language resources
-        resources_package = "phentrieve.text_processing.default_lang_resources"
-
-        # Try to load ConText rules for the requested language
-        context_filename = f"context_rules_{lang}.json"
-        try:
-            # Get a path to the bundled default JSON file
-            resource_path = importlib.resources.files(resources_package).joinpath(
-                context_filename
-            )
-
-            # Read the ConText rules file
-            with resource_path.open("r", encoding="utf-8") as f:
-                context_data = json.load(f)
-
-            if context_data and "context_rules" in context_data:
-                rules = parse_context_rules(context_data)
-                logger.info(
-                    "Loaded %s ConText rules for language '%s'",
-                    len(rules),
-                    _sanitize(lang),
-                )
-                return rules
-        except (FileNotFoundError, AttributeError):
-            logger.debug(
-                "ConText rules file '%s' not found for '%s'",
-                _sanitize(context_filename),
-                _sanitize(lang),
-            )
-
-        # Fall back to English ConText rules if available
-        if lang != "en":
-            try:
-                resource_path = importlib.resources.files(resources_package).joinpath(
-                    "context_rules_en.json"
-                )
-
-                with resource_path.open("r", encoding="utf-8") as f:
-                    context_data = json.load(f)
-
-                if context_data and "context_rules" in context_data:
-                    rules = parse_context_rules(context_data)
-                    logger.info(
-                        "Loaded %s English ConText rules as fallback for '%s'",
-                        len(rules),
-                        _sanitize(lang),
-                    )
-                    return rules
-            except (FileNotFoundError, AttributeError):
-                logger.debug("English ConText rules not found either")
-
-        logger.debug("No ConText rules available for language '%s'", _sanitize(lang))
-        return None
+    def _load_normality_cues(self, lang: str) -> tuple[tuple[str, str], ...]:
+        """Load and pre-normalize normality cues for ``lang``."""
+        norm_lang = normalize_language_code(lang)
+        user_config_main = load_user_config()
+        language_resources_section = user_config_main.get("language_resources", {})
+        normality_cues_resources = load_language_resource(
+            default_resource_filename="normality_cues.json",
+            config_key_for_custom_file="normality_cues_file",
+            language_resources_config_section=language_resources_section,
+        )
+        lang_normality_cues = normality_cues_resources.get(
+            norm_lang, normality_cues_resources.get("en", [])
+        )
+        return tuple(
+            (stripped, stripped.lower())
+            for cue in lang_normality_cues
+            if (stripped := cue.strip())
+        )
 
     def _detect_negation_normality_keyword(
         self, chunk: str, lang: str = "en"
@@ -578,24 +707,31 @@ class KeywordAssertionDetector(AssertionDetector):
         if not chunk:
             return False, False, [], [], []
 
-        text_lower = chunk.lower()
+        norm_lang = normalize_language_code(lang)
+        text_lower = _same_length_lower(chunk)
 
         # Get ConText rules for the requested language (with caching)
-        if lang not in self._context_rules_cache:
-            # Load and cache rules for this language
-            self._context_rules_cache[lang] = self._load_context_rules(lang)
+        if norm_lang not in self._context_rules_cache:
+            self._context_rules_cache[norm_lang] = self._load_context_rules(norm_lang)
 
-        context_rules = self._context_rules_cache[lang]
+        context_rules = self._context_rules_cache[norm_lang]
+        compiled_rules = self._compiled_rules_cache.get(norm_lang)
 
         if not context_rules:
             logger.warning(
                 "No ConText rules found for language '%s', keyword detection disabled",
-                _sanitize(lang),
+                _sanitize(norm_lang),
             )
             return False, False, [], [], []
 
         # Use ConText rules with direction awareness
-        return self._detect_with_context_rules(text_lower, context_rules, chunk, lang)
+        return self._detect_with_context_rules(
+            text_lower,
+            context_rules,
+            chunk,
+            norm_lang,
+            compiled_rules=compiled_rules,
+        )
 
     def _detect_with_context_rules(
         self,
@@ -603,6 +739,7 @@ class KeywordAssertionDetector(AssertionDetector):
         rules: list[ConTextRule],
         original_text: str,
         lang: str = "en",
+        compiled_rules: _CompiledContextRules | None = None,
     ) -> tuple[bool, bool, list[str], list[str], list[str]]:
         """
         Detect negation/normality using ConText rules with direction awareness.
@@ -615,6 +752,7 @@ class KeywordAssertionDetector(AssertionDetector):
             rules: List of ConTextRule objects
             original_text: Original text (for scope attribution)
             lang: Language code for normality detection fallback
+            compiled_rules: Optional precompiled ConText rules matching ``rules``
 
         Returns:
             Tuple of (is_negated, is_normal, negated_scopes, normal_scopes,
@@ -626,52 +764,43 @@ class KeywordAssertionDetector(AssertionDetector):
         is_negated = False
         is_normal = False
 
+        compiled = (
+            compiled_rules
+            if compiled_rules is not None
+            else _compile_context_rules(rules)
+        )
+
         # First pass: Check for PSEUDO rules (false positives)
         # Track text spans matched by PSEUDO rules to prevent shorter overlapping matches
         pseudo_spans: list[tuple[int, int]] = []
-        for rule in rules:
-            if rule.direction == Direction.PSEUDO:
-                cue_lower = rule.literal.lower()
-                for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
-                    pseudo_spans.append((cue_index, cue_end))
-                    logger.debug(
-                        "PSEUDO rule matched at %s-%s: '%s' - skipping",
-                        cue_index,
-                        cue_end,
-                        _sanitize(rule.literal),
-                    )
+        for rule, cue_lower in compiled.pseudo_cues:
+            for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
+                pseudo_spans.append((cue_index, cue_end))
+                logger.debug(
+                    "PSEUDO rule matched at %s-%s: '%s' - skipping",
+                    cue_index,
+                    cue_end,
+                    _sanitize(rule.literal),
+                )
 
         # Second pass: Find all TERMINATE trigger positions (scope boundaries)
         terminate_positions: list[tuple[int, int]] = []
-        for rule in rules:
-            if rule.direction == Direction.TERMINATE:
-                cue_lower = rule.literal.lower()
-                for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
-                    terminate_positions.append((cue_index, cue_end))
-                    logger.debug(
-                        "TERMINATE rule matched at %s-%s: '%s'",
-                        cue_index,
-                        cue_end,
-                        _sanitize(rule.literal),
-                    )
+        for rule, cue_lower in compiled.terminate_cues:
+            for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
+                terminate_positions.append((cue_index, cue_end))
+                logger.debug(
+                    "TERMINATE rule matched at %s-%s: '%s'",
+                    cue_index,
+                    cue_end,
+                    _sanitize(rule.literal),
+                )
 
         # Third pass: Process NEGATED_EXISTENCE and other categories.
         # Match longer cues first and skip overlapping negation cue spans so
         # overlapping rules (e.g. "were ruled out" vs "ruled out", or "n'a pas"
         # vs "pas de") do not emit duplicate negated scope texts (#126).
         matched_negation_spans: list[tuple[int, int]] = []
-        active_rules = sorted(
-            (
-                rule
-                for rule in rules
-                if rule.direction not in (Direction.PSEUDO, Direction.TERMINATE)
-            ),
-            key=lambda rule: len(rule.literal),
-            reverse=True,
-        )
-        for rule in active_rules:
-            cue_lower = rule.literal.lower()
-
+        for rule, cue_lower in compiled.active_cues:
             for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
                 overlaps_pseudo = False
                 for pseudo_start, pseudo_end in pseudo_spans:
@@ -744,91 +873,14 @@ class KeywordAssertionDetector(AssertionDetector):
         direction: Direction,
         terminate_positions: list[tuple[int, int]] | None = None,
     ) -> str:
-        """
-        Extract scope text based on ConText rule direction with TERMINATE boundaries.
-
-        TERMINATE rules act as scope boundaries that limit the extent of negation
-        or other assertion modifiers. For example, in "no fever but has cough",
-        the "but" TERMINATE rule prevents negation from affecting "has cough".
-
-        Args:
-            text_lower: Lowercased text
-            cue_index: Position where cue was found
-            cue_lower: Lowercased cue text
-            direction: Direction to extract scope (FORWARD, BACKWARD, BIDIRECTIONAL)
-            terminate_positions: List of (start, end) positions of TERMINATE triggers
-
-        Returns:
-            Extracted scope text limited by TERMINATE boundaries
-        """
-        cue_end = cue_index + len(cue_lower)
-        terminate_positions = terminate_positions or []
-
-        if direction == Direction.FORWARD:
-            # Extract KEYWORD_WINDOW words AFTER the cue, stop at TERMINATE
-            scope_end = len(text_lower)
-
-            # Find first TERMINATE trigger after cue
-            for term_start, term_end in terminate_positions:
-                if term_start > cue_end and term_start < scope_end:
-                    scope_end = term_start
-
-            # Extract text up to scope boundary
-            scope_text = text_lower[cue_end:scope_end]
-            words_after = scope_text.split()
-            return " ".join(words_after[:KEYWORD_WINDOW])
-
-        elif direction == Direction.BACKWARD:
-            # Extract KEYWORD_WINDOW words BEFORE the cue, stop at TERMINATE
-            scope_start = 0
-
-            # Find last TERMINATE trigger before cue
-            for term_start, term_end in terminate_positions:
-                if term_end < cue_index and term_end > scope_start:
-                    scope_start = term_end
-
-            # Extract text from scope boundary
-            scope_text = text_lower[scope_start:cue_index]
-            words_before = scope_text.split()
-            # Take last KEYWORD_WINDOW words (closest to cue)
-            relevant_words = words_before[-KEYWORD_WINDOW:] if words_before else []
-            return " ".join(relevant_words)
-
-        elif direction == Direction.BIDIRECTIONAL:
-            # Extract words both before and after with TERMINATE boundaries
-            # Find boundaries for backward scope
-            scope_start = 0
-            for term_start, term_end in terminate_positions:
-                if term_end < cue_index and term_end > scope_start:
-                    scope_start = term_end
-
-            # Find boundaries for forward scope
-            scope_end = len(text_lower)
-            for term_start, term_end in terminate_positions:
-                if term_start > cue_end and term_start < scope_end:
-                    scope_end = term_start
-
-            # Extract both scopes
-            before_text = text_lower[scope_start:cue_index]
-            after_text = text_lower[cue_end:scope_end]
-
-            words_before = before_text.split()
-            words_after = after_text.split()
-
-            before_scope = (
-                " ".join(words_before[-KEYWORD_WINDOW:]) if words_before else ""
-            )
-            after_scope = " ".join(words_after[:KEYWORD_WINDOW])
-
-            # Combine with cue in the middle
-            if before_scope and after_scope:
-                return f"{before_scope} [{cue_lower}] {after_scope}"
-            elif before_scope:
-                return before_scope
-            else:
-                return after_scope
-
-        return ""
+        """Extract scope text based on ConText rule direction with TERMINATE boundaries."""
+        return _extract_context_scope(
+            text_lower,
+            cue_index,
+            cue_lower,
+            direction,
+            terminate_positions,
+        )
 
     def _detect_normality_legacy(
         self, text_lower: str, lang: str
@@ -846,30 +898,16 @@ class KeywordAssertionDetector(AssertionDetector):
         Returns:
             Tuple of (is_normal, normal_scopes)
         """
-        # Load user configuration
-        user_config_main = load_user_config()
-        language_resources_section = user_config_main.get("language_resources", {})
+        norm_lang = normalize_language_code(lang)
+        lang_normality_cues = self._normality_cues_cache.get(norm_lang)
+        if lang_normality_cues is None:
+            lang_normality_cues = self._load_normality_cues(norm_lang)
+            self._normality_cues_cache[norm_lang] = lang_normality_cues
 
-        # Load normality cues from resource files
-        normality_cues_resources = load_language_resource(
-            default_resource_filename="normality_cues.json",
-            config_key_for_custom_file="normality_cues_file",
-            language_resources_config_section=language_resources_section,
-        )
-
-        # Check for normality cues
         normal_scopes = []
         is_normal = False
 
-        # Get normality cues for the current language, defaulting to English
-        lang_normality_cues = normality_cues_resources.get(
-            lang, normality_cues_resources.get("en", [])
-        )
-
-        for cue in lang_normality_cues:
-            cue_lower = cue.strip().lower()
-            if not cue_lower:
-                continue
+        for cue_stripped, cue_lower in lang_normality_cues:
             span = _find_cue_span(text_lower, cue_lower)
 
             if span is not None:
@@ -879,7 +917,7 @@ class KeywordAssertionDetector(AssertionDetector):
                 end_idx = min(len(text_lower), cue_end + 30)
                 context = text_lower[start_idx:end_idx]
 
-                normal_scopes.append(f"{cue.strip()}: {context}")
+                normal_scopes.append(f"{cue_stripped}: {context}")
                 is_normal = True
 
         return is_normal, normal_scopes
@@ -903,18 +941,42 @@ class DependencyAssertionDetector(AssertionDetector):
         """
         super().__init__(language, **kwargs)
         # Check if spaCy model is available
-        nlp = get_spacy_model(language)
+        nlp = get_spacy_model(self.language)
         if nlp is None:
             raise RuntimeError(
-                f"spaCy model for language '{language}' is not available. "
+                f"spaCy model for language '{self.language}' is not available. "
                 "Please install the required spaCy model (e.g., 'python -m spacy download en_core_web_sm' for English)."
             )
-        # Cache negation and normality cues per language
+        # Cache negation and normality cues (and precomputed lookup structures) per language
         self._negation_cues_cache: dict[str, list[str]] = {}
         self._normality_cues_cache: dict[str, list[str]] = {}
-        # Pre-load cues for the default language
-        self._negation_cues_cache[language] = self._load_negation_cues(language)
-        self._normality_cues_cache[language] = self._load_normality_cues(language)
+        self._single_token_neg_cues_cache: dict[str, frozenset[str]] = {}
+        self._has_german_kein_cache: dict[str, bool] = {}
+        self._single_token_norm_cues_cache: dict[str, frozenset[str]] = {}
+        self._multi_token_norm_cues_cache: dict[str, tuple[str, ...]] = {}
+        # Pre-load cues for the configured language
+        self._ensure_language_cues(self.language)
+
+    def _ensure_language_cues(self, norm_lang: str) -> None:
+        if norm_lang not in self._negation_cues_cache:
+            neg_cues = self._load_negation_cues(norm_lang)
+            self._negation_cues_cache[norm_lang] = neg_cues
+            single_neg = frozenset(cue for cue in neg_cues if " " not in cue)
+            self._single_token_neg_cues_cache[norm_lang] = single_neg
+            self._has_german_kein_cache[norm_lang] = any(
+                cue.startswith("kein") for cue in neg_cues
+            )
+        if norm_lang not in self._normality_cues_cache:
+            norm_cues = self._load_normality_cues(norm_lang)
+            self._normality_cues_cache[norm_lang] = norm_cues
+            self._single_token_norm_cues_cache[norm_lang] = frozenset(
+                cue.strip().lower()
+                for cue in norm_cues
+                if len(cue.strip().split()) == 1
+            )
+            self._multi_token_norm_cues_cache[norm_lang] = tuple(
+                cue.strip().lower() for cue in norm_cues if len(cue.strip().split()) > 1
+            )
 
     def _load_negation_cues(self, lang: str) -> list[str]:
         """
@@ -938,6 +1000,7 @@ class DependencyAssertionDetector(AssertionDetector):
         Returns:
             List of normality cue strings (lowercase)
         """
+        norm_lang = normalize_language_code(lang)
         user_config_main = load_user_config()
         language_resources_section = user_config_main.get("language_resources", {})
 
@@ -947,7 +1010,7 @@ class DependencyAssertionDetector(AssertionDetector):
             language_resources_config_section=language_resources_section,
         )
         return normality_cues_resources.get(
-            lang, normality_cues_resources.get("en", [])
+            norm_lang, normality_cues_resources.get("en", [])
         )
 
     def detect(self, text_chunk: str) -> tuple[AssertionStatus, dict[str, Any]]:
@@ -1045,27 +1108,25 @@ class DependencyAssertionDetector(AssertionDetector):
         if not chunk:
             return False, False, [], []
 
-        nlp = get_spacy_model(lang)
+        norm_lang = normalize_language_code(lang)
+        nlp = get_spacy_model(norm_lang)
         if not nlp:
             return False, False, [], []
 
         if doc is None:
             doc = nlp(chunk)
 
-        # Get negation and normality cues for the requested language (with thread-safe caching)
-        lang_negation_cues = self._negation_cues_cache.get(lang)
-        if lang_negation_cues is None:
-            lang_negation_cues = self._load_negation_cues(lang)
-            self._negation_cues_cache[lang] = lang_negation_cues
-        lang_normality_cues = self._normality_cues_cache.get(lang)
-        if lang_normality_cues is None:
-            lang_normality_cues = self._load_normality_cues(lang)
-            self._normality_cues_cache[lang] = lang_normality_cues
+        self._ensure_language_cues(norm_lang)
+        lang_negation_cues = self._negation_cues_cache[norm_lang]
+        single_token_neg_cues = self._single_token_neg_cues_cache[norm_lang]
+        has_german_kein = self._has_german_kein_cache[norm_lang]
+        single_token_norm_cues = self._single_token_norm_cues_cache[norm_lang]
+        multi_token_norm_cues = self._multi_token_norm_cues_cache[norm_lang]
 
         if not lang_negation_cues:
             logger.warning(
                 "No negation cues available for lang '%s', dependency detection disabled",
-                _sanitize(lang),
+                _sanitize(norm_lang),
             )
             return False, False, [], []
 
@@ -1074,9 +1135,9 @@ class DependencyAssertionDetector(AssertionDetector):
         is_negated = False
 
         # Handle German negation directly with a text check first (more reliable for short phrases)
-        chunk_lower = chunk.lower()
+        chunk_lower = _same_length_lower(chunk)
         # "not ruled out" keeps a finding open, so nothing inside it counts as a cue
-        pseudo_spans = pseudo_cue_spans(chunk, lang)
+        pseudo_spans = pseudo_cue_spans(chunk, norm_lang)
         searchable_text = chunk_lower
         for start, end in pseudo_spans:
             searchable_text = (
@@ -1084,7 +1145,7 @@ class DependencyAssertionDetector(AssertionDetector):
             )
         # Use most common negation cues (first 5) for quick check - data-driven from ConText rules
         quick_check_cues = lang_negation_cues[:5]
-        if lang == "de" and any(
+        if norm_lang == "de" and any(
             _find_cue_span(searchable_text, neg_term) is not None
             for neg_term in quick_check_cues
         ):
@@ -1095,8 +1156,6 @@ class DependencyAssertionDetector(AssertionDetector):
 
         # Also check with spaCy's dependency parsing
         for token in doc:
-            token_text = token.text.lower()
-
             if any(start <= token.idx < end for start, end in pseudo_spans):
                 continue
 
@@ -1109,22 +1168,16 @@ class DependencyAssertionDetector(AssertionDetector):
             ):
                 continue
 
-            # Check if token or its lemma is a negation cue
-            is_negation_term = False
-
-            for neg_cue in lang_negation_cues:
-                # More flexible matching for German
-                if (
-                    lang == "de"
-                    and neg_cue.startswith("kein")
+            token_text = token.text.lower()
+            is_negation_term = (
+                (
+                    norm_lang == "de"
+                    and has_german_kein
                     and token_text.startswith("kein")
-                ):
-                    is_negation_term = True
-                    break
-                # Regular exact matching
-                elif token_text == neg_cue or token.lemma_.lower() == neg_cue:
-                    is_negation_term = True
-                    break
+                )
+                or token_text in single_token_neg_cues
+                or token.lemma_.lower() in single_token_neg_cues
+            )
 
             if is_negation_term or token.dep_ == "neg":
                 # Found a negation term, follow the dependency chain
@@ -1133,25 +1186,34 @@ class DependencyAssertionDetector(AssertionDetector):
                     negated_concepts.append(scope)
                     is_negated = True
 
-        # The token loop cannot see phrases such as "ruled out" or "negative for"
-        for neg_cue in lang_negation_cues:
-            if " " in neg_cue and _find_cue_span(searchable_text, neg_cue):
-                negated_concepts.append(neg_cue)
-                is_negated = True
+        # The token loop cannot see phrases such as "ruled out" or "negative for".
+        # Require a non-empty directional ConText scope (respecting TERMINATE triggers).
+        compiled_rules = _load_compiled_context_rules(norm_lang)
+        if compiled_rules is not None and compiled_rules.multi_word_negation_cues:
+            terminate_positions: list[tuple[int, int]] | None = None
+            for rule, neg_cue in compiled_rules.multi_word_negation_cues:
+                for cue_index, _cue_end in _iter_cue_spans(searchable_text, neg_cue):
+                    if terminate_positions is None:
+                        terminate_positions = [
+                            span
+                            for _term_rule, term_cue in compiled_rules.terminate_cues
+                            for span in _iter_cue_spans(searchable_text, term_cue)
+                        ]
+                    scope_text = _extract_context_scope(
+                        searchable_text,
+                        cue_index,
+                        neg_cue,
+                        rule.direction,
+                        terminate_positions,
+                    )
+                    if scope_text:
+                        negated_concepts.append(f"{neg_cue}: {scope_text}")
+                        is_negated = True
+                        break
 
         # Check for normality
         normal_concepts = []
         is_normal = False
-        single_token_norm_cues = {
-            cue.strip().lower()
-            for cue in lang_normality_cues
-            if len(cue.strip().split()) == 1
-        }
-        multi_token_norm_cues = [
-            cue.strip().lower()
-            for cue in lang_normality_cues
-            if len(cue.strip().split()) > 1
-        ]
 
         # Resources already loaded at top of function (performance fix)
         for token in doc:
@@ -1292,18 +1354,18 @@ class CombinedAssertionDetector(AssertionDetector):
 
         # Initialize sub-detectors
         self.keyword_detector = (
-            KeywordAssertionDetector(language=language) if enable_keyword else None
+            KeywordAssertionDetector(language=self.language) if enable_keyword else None
         )
         self.dependency_detector = None
         if enable_dependency:
             try:
                 self.dependency_detector = DependencyAssertionDetector(
-                    language=language
+                    language=self.language
                 )
             except RuntimeError:
                 logger.warning(
                     "Dependency-based assertion detection disabled for language '%s' due to missing spaCy model.",
-                    _sanitize(language),
+                    _sanitize(self.language),
                 )
 
     def detect(self, text_chunk: str) -> tuple[AssertionStatus, dict[str, Any]]:
@@ -1419,13 +1481,13 @@ class CombinedAssertionDetector(AssertionDetector):
             return dependency_result or keyword_result or AssertionStatus.AFFIRMED
 
         if self.preference == "any_negative":
-            negative_or_uncertain = {
+            for priority in (
                 AssertionStatus.NEGATED,
                 AssertionStatus.UNCERTAIN,
-            }
-            for result in (dependency_result, keyword_result):
-                if result in negative_or_uncertain:
-                    return result
+                AssertionStatus.NORMAL,
+            ):
+                if priority in (dependency_result, keyword_result):
+                    return priority
             return dependency_result or keyword_result or AssertionStatus.AFFIRMED
 
         return dependency_result or keyword_result or AssertionStatus.AFFIRMED

@@ -238,7 +238,7 @@ def resolve_subject_ip(
 
     trusted_networks = _parse_trusted_networks(trusted_proxy_cidrs)
     if trusted_proxy_cidrs and not trusted_networks:
-        return client_ip.compressed
+        return None
 
     forwarded_for = [
         candidate.strip()
@@ -254,30 +254,21 @@ def resolve_subject_ip(
     if not _ip_is_trusted(client_ip, trusted_networks):
         return None
 
-    parsed_forwarded = []
-    for candidate in forwarded_for:
+    for candidate in reversed(forwarded_for):
         candidate_ip = _parse_ip(candidate)
         if candidate_ip is None:
             return None
-        parsed_forwarded.append(candidate_ip)
+        if not _ip_is_trusted(candidate_ip, trusted_networks):
+            return candidate_ip.compressed
 
-    if not parsed_forwarded:
-        return None
-
-    if any(
-        not _ip_is_trusted(candidate_ip, trusted_networks)
-        for candidate_ip in parsed_forwarded[1:]
-    ):
-        return None
-
-    subject_ip = parsed_forwarded[0]
-    if _ip_is_trusted(subject_ip, trusted_networks):
-        return None
-    return subject_ip.compressed
+    return None
 
 
 _INITIALIZED_QUOTA_DB_PATHS: set[Path] = set()
 _QUOTA_INIT_LOCK = threading.Lock()
+_LAST_PRUNED_UTC_DATE: dict[Path, str] = {}
+_QUOTA_PRUNE_LOCK = threading.Lock()
+_QUOTA_RETENTION_DAYS = 7
 
 
 class DailyQuotaStore:
@@ -303,6 +294,10 @@ class DailyQuotaStore:
             with closing(self._connect()) as connection:
                 connection.execute("PRAGMA journal_mode = WAL")
                 connection.execute(CREATE_LLM_DAILY_QUOTA_TABLE_SQL)
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_llm_daily_quota_usage_date "
+                    "ON llm_daily_quota(usage_date_utc)"
+                )
                 connection.commit()
             _INITIALIZED_QUOTA_DB_PATHS.add(resolved)
 
@@ -366,9 +361,21 @@ class DailyQuotaStore:
     ) -> QuotaStatus:
         updated_at = datetime.now(UTC).isoformat()
         quota_limit = max(self.daily_limit, 0)
+        resolved = self.db_path.resolve()
+        with _QUOTA_PRUNE_LOCK:
+            should_prune = _LAST_PRUNED_UTC_DATE.get(resolved) != usage_date_utc
         with closing(self._connect()) as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                if should_prune:
+                    cutoff_date = (
+                        date.fromisoformat(usage_date_utc)
+                        - timedelta(days=_QUOTA_RETENTION_DAYS)
+                    ).isoformat()
+                    connection.execute(
+                        "DELETE FROM llm_daily_quota WHERE usage_date_utc < ?",
+                        (cutoff_date,),
+                    )
                 row = connection.execute(
                     """
                     SELECT success_count
@@ -424,6 +431,10 @@ class DailyQuotaStore:
                 if connection.in_transaction:
                     connection.rollback()
                 raise
+
+        if should_prune:
+            with _QUOTA_PRUNE_LOCK:
+                _LAST_PRUNED_UTC_DATE[resolved] = usage_date_utc
 
         success_count = next_success_count
         return self._build_status(

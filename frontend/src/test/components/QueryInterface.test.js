@@ -1326,4 +1326,48 @@ describe('QueryInterface (characterization)', () => {
     expect(serializedLogs).not.toContain('Email jane');
     expect(serializedLogs).toContain('piiSummary');
   });
+
+  it('clears queryText, patient fields, PII review dialog, and in-flight query when conversationStore.resetAll runs', async () => {
+    let abortSignal = null;
+    PhentrieveService.queryHpo.mockImplementationOnce(
+      (_payload, { signal }) =>
+        new Promise((_resolve, reject) => {
+          abortSignal = signal;
+          signal.addEventListener('abort', () => reject({ type: 'CANCELED' }));
+        })
+    );
+    const wrapper = await mountQueryInterface();
+    await flushPromises();
+
+    await setVmState(wrapper, {
+      queryText: 'Patient Jane Doe seizures',
+      phenopacketSubjectId: 'SUBJ-42',
+      phenopacketSex: 1,
+      phenopacketDateOfBirth: '1990-05-01',
+      forceEndpointMode: 'query',
+    });
+
+    const pending = wrapper.vm.submitQuery();
+    await flushPromises();
+
+    // Put draft text back and open a pending PII review too
+    await setVmState(wrapper, { queryText: 'Draft PHI note' });
+    wrapper.vm.piiReviewFlow.pendingPiiSubmission.value = {
+      text: 'Email jane@example.org',
+      scanResult: { findings: [{ id: 'f1' }] },
+    };
+    wrapper.vm.piiReviewFlow.piiReviewDialogVisible.value = true;
+
+    wrapper.vm.conversationStore.resetAll();
+    await flushPromises();
+    await pending;
+
+    expect(abortSignal?.aborted).toBe(true);
+    expect(wrapper.vm.queryText).toBe('');
+    expect(wrapper.vm.phenopacketSubjectId).toBe('');
+    expect(wrapper.vm.phenopacketSex).toBeNull();
+    expect(wrapper.vm.phenopacketDateOfBirth).toBeNull();
+    expect(wrapper.vm.piiReviewDialogVisible).toBe(false);
+    expect(wrapper.vm.pendingPiiSubmission).toBeNull();
+  });
 });

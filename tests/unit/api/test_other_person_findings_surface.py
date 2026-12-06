@@ -163,6 +163,14 @@ def test_mcp_extract_tool_surfaces_other_person_findings(monkeypatch):
             }
         ],
     }
+
+    async def _fake_retriever(*_args, **_kwargs):
+        return SimpleNamespace(model=object())
+
+    monkeypatch.setattr(
+        "api.dependencies.get_dense_retriever_dependency",
+        _fake_retriever,
+    )
     monkeypatch.setattr(
         "api.mcp.tools.retrieval.extract_hpo_terms_service",
         lambda **_kwargs: payload,

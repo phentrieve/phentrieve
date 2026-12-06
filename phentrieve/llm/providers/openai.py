@@ -3,9 +3,11 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import threading
 import time
 from typing import Any
 
+import httpx
 from pydantic import BaseModel
 
 from phentrieve.llm.config import (
@@ -77,6 +79,23 @@ class OpenAIStructuredOutputProvider(LLMProvider):
                 "OPENAI_API_KEY, or CHATGPT_API_KEY."
             )
         self._ensure_supported_model()
+        self._client_lock = threading.Lock()
+        self._client: Any | None = None
+
+    def _get_client(self, *, openai_module: Any) -> Any:
+        with self._client_lock:
+            if self._client is None:
+                self._client = self._create_client(openai_module=openai_module)
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                close_client()
 
     def complete(self, messages: list[dict[str, Any]]) -> LLMResponse:
         self.last_usage = {}
@@ -157,23 +176,16 @@ class OpenAIStructuredOutputProvider(LLMProvider):
         openai = _load_openai_module()
 
         def _call() -> Any:
-            client = self._create_client(openai_module=openai)
-            try:
-                create_kwargs: dict[str, Any] = {
-                    "model": self.model_name,
-                    "input": messages,
-                    "max_output_tokens": max_output_tokens or self.max_tokens,
-                    "temperature": self.temperature,
-                }
-                if self.seed is not None:
-                    create_kwargs["seed"] = self.seed
-                if text_format is not None:
-                    create_kwargs["text"] = {"format": text_format}
-                return client.responses.create(**create_kwargs)
-            finally:
-                close_client = getattr(client, "close", None)
-                if callable(close_client):
-                    close_client()
+            client = self._get_client(openai_module=openai)
+            create_kwargs: dict[str, Any] = {
+                "model": self.model_name,
+                "input": messages,
+                "max_output_tokens": max_output_tokens or self.max_tokens,
+                "temperature": self.temperature,
+            }
+            if text_format is not None:
+                create_kwargs["text"] = {"format": text_format}
+            return client.responses.create(**create_kwargs)
 
         return self._run_with_transient_retry(
             call=_call,
@@ -339,6 +351,8 @@ class OpenAIStructuredOutputProvider(LLMProvider):
 
     @staticmethod
     def _is_retryable_provider_error(exc: Exception) -> bool:
+        if isinstance(exc, httpx.TransportError):
+            return True
         message = str(exc).lower()
         status_code = getattr(exc, "status_code", None)
         if isinstance(status_code, int):
@@ -349,7 +363,12 @@ class OpenAIStructuredOutputProvider(LLMProvider):
             ):
                 return False
             return status_code in DEFAULT_PROVIDER_RETRYABLE_STATUS_CODES
-        return "timeout" in message or "connection" in message
+        return (
+            type(exc).__name__ in {"APITimeoutError", "APIConnectionError"}
+            or "timeout" in message
+            or "timed out" in message
+            or "connection" in message
+        )
 
     def _parse_openai_structured_response(
         self,

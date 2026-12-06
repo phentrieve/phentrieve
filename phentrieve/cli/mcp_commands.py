@@ -77,8 +77,8 @@ def mcp_info() -> None:
     from rich.panel import Panel
     from rich.table import Table
 
+    from api.mcp.capabilities import build_capabilities
     from api.mcp.config import settings
-    from api.mcp.resources import get_capabilities_resource
 
     console = Console()
 
@@ -88,43 +88,10 @@ def mcp_info() -> None:
     table.add_column("Endpoint")
     table.add_column("Description")
 
-    tool_info = {
-        "search_hpo_terms": (
-            "/mcp",
-            "Map a short research phenotype phrase to HPO candidates",
-        ),
-        "extract_hpo_terms": (
-            "/mcp",
-            "Quick deterministic research screening without LLM calls",
-        ),
-        "extract_hpo_terms_llm": (
-            "/mcp",
-            "LLM-assisted full-text research annotation",
-        ),
-        "compare_hpo_terms": (
-            "/mcp",
-            "Compare two HPO IDs for research similarity analysis",
-        ),
-        "export_phenopacket": (
-            "/mcp",
-            "Serialize annotations to a GA4GH Phenopacket v2 bundle",
-        ),
-        "chunk_text": (
-            "/mcp",
-            "Chunk text without retrieval, for client-driven loops",
-        ),
-        "get_capabilities": (
-            "/mcp",
-            "Report tools, response modes, limits, and the citation contract",
-        ),
-        "get_diagnostics": (
-            "/mcp",
-            "Subsystem health and recent errors",
-        ),
-    }
-
-    for tool_name in get_capabilities_resource()["tools"]:
-        endpoint, desc = tool_info.get(tool_name, ("/mcp", ""))
+    caps = build_capabilities()
+    endpoint = str(caps.get("endpoint", "/mcp"))
+    for tool_name, info in caps["tools"].items():
+        desc = info.get("summary", "") if isinstance(info, dict) else ""
         table.add_row(tool_name, endpoint, desc)
 
     console.print(table)
