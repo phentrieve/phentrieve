@@ -1,6 +1,7 @@
 import asyncio
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 import anyio
@@ -63,11 +64,10 @@ async def _run_with_inference_slot(
         if threading.get_ident() == loop_thread_id:
             inference_slots.release()
             return
-        try:
+        # Loop may close concurrently between is_closed() and call_soon_threadsafe().
+        with suppress(RuntimeError):
             if not loop.is_closed():
                 loop.call_soon_threadsafe(inference_slots.release)
-        except RuntimeError:
-            pass
 
     def _worker(*w_args: Any, **w_kwargs: Any) -> Any:
         nonlocal state

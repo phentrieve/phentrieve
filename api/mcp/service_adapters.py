@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import suppress
 from typing import Any
 
 from fastmcp.server.dependencies import get_http_request
@@ -252,12 +253,11 @@ def _standard_fallback_result(
         )
     finally:
         if acquired_slot:
-            try:
+            # Best-effort release; the portal/event loop may already be closed on shutdown.
+            with suppress(RuntimeError):
                 anyio.from_thread.run_sync(
                     text_processing_execution.inference_slots.release
                 )
-            except RuntimeError:
-                pass
     result.setdefault("meta", {})
     result["meta"].update(fallback_meta)
     return result

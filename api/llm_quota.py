@@ -8,7 +8,7 @@ import os
 import secrets
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -138,16 +138,13 @@ def _load_or_create_persisted_pepper() -> bytes | None:
                         os.write(fd, secrets.token_bytes(32))
                     finally:
                         os.close(fd)
-                    try:
-                        # Publish atomically so concurrent workers never read a 0-byte file.
+                    # Publish atomically so concurrent workers never read a 0-byte file;
+                    # ignore FileExistsError when another worker wins the race.
+                    with suppress(FileExistsError):
                         os.link(tmp_path, pepper_path)
-                    except FileExistsError:
-                        pass
                 finally:
-                    try:
+                    with suppress(OSError):
                         tmp_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
             raw = pepper_path.read_bytes()
             if len(raw) >= 32:
                 _PERSISTED_PEPPER_CACHE[pepper_path] = raw

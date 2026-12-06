@@ -12,7 +12,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from phentrieve.modifier_models import CURIE_PATTERN
 
@@ -365,11 +365,6 @@ DEFAULT_DATA_RELEASE_REPOSITORY = "phentrieve/phentrieve-data"
 # =============================================================================
 
 
-class _YamlConfigLoader(Protocol):
-    def __call__(self) -> dict[Any, Any]: ...
-    def cache_clear(self) -> None: ...
-
-
 def _load_yaml_config_impl() -> dict[Any, Any]:
     """
     Load configuration from phentrieve.yaml.
@@ -401,8 +396,17 @@ def _clear_yaml_config_cache() -> None:
     load_user_config.cache_clear()
 
 
-_load_yaml_config_impl.cache_clear = _clear_yaml_config_cache  # type: ignore[attr-defined]
-_load_yaml_config: _YamlConfigLoader = cast(_YamlConfigLoader, _load_yaml_config_impl)
+class _YamlConfigLoader:
+    """Callable wrapper exposing cache_clear() on top of load_user_config()."""
+
+    def __call__(self) -> dict[Any, Any]:
+        return _load_yaml_config_impl()
+
+    def cache_clear(self) -> None:
+        _clear_yaml_config_cache()
+
+
+_load_yaml_config = _YamlConfigLoader()
 
 
 def get_config_value(key: str, default: Any, nested_key: str | None = None) -> Any:

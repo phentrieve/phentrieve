@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import threading
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -80,10 +80,8 @@ def _close_thread_connection(
     with lock:
         connections.discard(conn)
         finalizers.pop(conn, None)
-    try:
+    with suppress(sqlite3.Error):
         conn.close()
-    except sqlite3.Error:
-        pass
 
 
 class HPODatabase:
