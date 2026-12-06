@@ -18,6 +18,30 @@ together:
 
 ## [Unreleased]
 
+## [0.37.3] — 2026-12-06 (CLI 0.37.3 / API 0.27.3 / Frontend 0.27.3)
+
+### Changed
+
+- **Performance and memory optimization across retrieval, disease ranking, NLP, evaluation, and frontend (#604).**
+  - Reduced Resnik v2 disease ranking peak RAM by `48.8%` (`10.28 MB -> 5.26 MB` max on `data/disease_index/`, `55.7%` at `k=50`) and sped up scoring `1.16x` (`max_abs_diff = 2.22e-16`, `30/30` Top-50 rank parity, `32/32` conformance) while switching index builds to cycle-safe iterative DFS and streaming file reads.
+  - Removed the slow ChromaDB `where={"component": "label"}` pushdown on `LABEL_ONLY` (`13–32x` faster single queries, `2–5.8x` faster batches) and skipped unused `documents` SQLite reads on multi-vector queries while preserving HNSW `ef` beam width (`0/1,359` single-term diffs vs `v0.36.3`–`v0.37.2`).
+  - Compiled ConText rules, `FinalChunkCleaner` (`11x` faster), selective `nlp.pipe` sentence prefetching, single-pass cached Phenopacket/sidecar export (`20x` faster), and graph-cached `ontology_credit` / `max_depth` (`8.8x` faster).
+  - Eliminated quadratic ReDoS in the frontend email PII regex (`372 ms -> 0.27 ms` on 30 KB pathological input).
+  - Removed leftover external-project reference from `docs/user-guide/disease-ranking.md` so Phentrieve is documented directly as the primary Resnik v2 implementation.
+
+### Fixed
+
+- **Clinical accuracy, NLP assertion detection, and Phenopackets (#604).**
+  - Fixed 3-sentence adaptive rechunker sentence loss, normalized BCP-47/uppercase language codes while bounding `NLP_MODELS`, clamped unsupported `langdetect` outputs to `default_lang`, and added German inflected negation stems (`kein*`, `vernein*`, `negier*`, `ausgeschloss*`) to `auto` query assertion pre-filtering.
+  - Added word-boundary awareness to `find_span_in_text`, excluded relative pronouns from resetting family-history scope, fixed length-preserving Unicode lowercasing (e.g. Turkish `İ`), enforced ConText directional scope in `DependencyAssertionDetector`, preserved `NORMAL` in `any_negative`, filtered non-proband `experiencer` values from Phenopacket export, and clamped float32 confidence to `[0.0, 1.0]`.
+- **SQLite, ChromaDB, LLM providers, and benchmarks (#604).**
+  - Hardened `create_bundle` / `extract_bundle` for WAL-mode SQLite without mutating read-only source volumes, fixed ChromaDB `SharedSystemClient` cleanup (`client.close()`) and partial-index cleanup, and added safe active-reader retiring close on stat-keyed `HPODatabase` cache eviction.
+  - Fixed Gemini HTTP `429`/`504` retries (`.code` fallback), OpenAI/OpenRouter `seed` crash and `APITimeoutError` + `502`/`529` retries, persistent LLM HTTP client closure in `try/finally`, Phase 2B truncation ceiling retry and future cancellation with usage preservation, and benchmark cost/status/checkpoint/path bugs.
+- **API, auth, quota, MCP, and frontend privacy/security (#604).**
+  - Fixed multi-hop `X-Forwarded-For` right-to-left parsing with fail-closed CIDR validation and daily quota pruning, atomic single-transaction `verify` / `password-reset/confirm` / `login` completion, production seeding/CORS/SMTP guards, 500 CORS headers, >60s SBERT readiness recovery, and bounded `/query/` & LLM-fallback deadlines.
+  - Fixed MCP `minimal` mode stripping core fields and safety flags, enforced research-use acknowledgement across all MCP tools, unified MCP model loading on `api.dependencies`, mapped `HTTPException(503)` to retryable `upstream_unavailable`, synced `ArgValidationMiddleware` text content, preserved sidecar evidence, and added `full`-mode 256 KiB ceilings.
+  - Stripped `redactedQuery` and `negated_qualifier` from `localStorage`, cleared logs/drafts/patient refs on logout, guarded `login()` / `logout()` / `initialize()` refresh races and CSRF cookies, fixed non-BMP highlight offsets, removed `'unsafe-inline'` from Nginx CSP via `/theme-init.js`, normalized `API_URL`, and fixed unmount/dialog cleanup.
+
 ## [0.37.2] — 2026-12-06 (CLI 0.37.2 / API 0.27.2 / Frontend 0.27.2)
 
 ### Changed
