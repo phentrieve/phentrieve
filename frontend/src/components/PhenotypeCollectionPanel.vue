@@ -81,7 +81,7 @@
             <v-chip
               size="x-small"
               class="ml-2"
-              :color="phenotype.assertion_status === 'negated' ? 'warning' : 'success'"
+              :color="assertionChipColor(phenotype.assertion_status)"
               label
               variant="flat"
             >
@@ -107,13 +107,13 @@
                 <v-btn
                   v-bind="props"
                   :icon="
-                    phenotype.assertion_status === 'negated'
+                    isNegatedStatus(phenotype.assertion_status)
                       ? 'mdi-check-circle-outline'
                       : 'mdi-close-circle-outline'
                   "
                   variant="text"
                   density="compact"
-                  :color="phenotype.assertion_status === 'negated' ? 'success' : 'error'"
+                  :color="isNegatedStatus(phenotype.assertion_status) ? 'success' : 'error'"
                   class="mr-0"
                   :aria-label="
                     $t('queryInterface.phenotypeCollection.aria.toggleAssertion', {
@@ -335,7 +335,11 @@
 import { getActivePinia } from 'pinia';
 import DiseaseRankingPanel from './DiseaseRankingPanel.vue';
 import ModifierChips from './ModifierChips.vue';
-import { isExcluded } from '../composables/usePhenotypeCollection';
+import {
+  isAffirmed,
+  isExcluded,
+  normalizeAssertionStatus as normalizeStatus,
+} from '../composables/usePhenotypeCollection';
 import { useDiseaseRankingStore } from '../stores/diseaseRanking';
 
 export default {
@@ -376,9 +380,9 @@ export default {
     rankingAvailable() {
       return Boolean(this.rankingStore?.available);
     },
-    // Excluded terms are left out: a bare ID list is read as "present" by tools like Exomiser
+    // Only affirmed terms belong in a bare ID list (read as "present" by tools like Exomiser)
     presentIds() {
-      return this.phenotypes.filter((p) => !isExcluded(p.assertion_status)).map((p) => p.hpo_id);
+      return this.phenotypes.filter((p) => isAffirmed(p.assertion_status)).map((p) => p.hpo_id);
     },
   },
   watch: {
@@ -428,25 +432,22 @@ export default {
       clearTimeout(this.copyTimer);
       this.copyTimer = setTimeout(() => (this.copiedCount = 0), 2500);
     },
+    isNegatedStatus(status) {
+      return isExcluded(status);
+    },
+    assertionChipColor(status) {
+      const normalized = this.normalizeAssertionStatus(status);
+      if (normalized === 'negated') return 'warning';
+      if (normalized === 'affirmed') return 'success';
+      return 'blue-grey';
+    },
     assertionToggleText(status) {
       return this.normalizeAssertionStatus(status) === 'negated'
         ? this.$t('queryInterface.phenotypeCollection.markPresent')
         : this.$t('queryInterface.phenotypeCollection.markExcluded');
     },
     normalizeAssertionStatus(status) {
-      if (status === 'present') {
-        return 'affirmed';
-      }
-
-      if (status === 'absent') {
-        return 'negated';
-      }
-
-      if (status === 'affirmed' || status === 'negated' || status === 'unknown') {
-        return status;
-      }
-
-      return 'unknown';
+      return normalizeStatus(status);
     },
     assertionStatusLabel(status) {
       const normalizedStatus = this.normalizeAssertionStatus(status);
@@ -457,6 +458,10 @@ export default {
 
       if (normalizedStatus === 'negated') {
         return this.$t('queryInterface.phenotypeCollection.assertionStatus.negated');
+      }
+
+      if (normalizedStatus === 'uncertain') {
+        return this.$t('queryInterface.phenotypeCollection.assertionStatus.uncertain');
       }
 
       return this.$t('queryInterface.phenotypeCollection.assertionStatus.unknown');

@@ -307,9 +307,7 @@ PHENTRIEVE_MAX_CONCURRENT_INFERENCE: int = max(
     1, _env_int("PHENTRIEVE_MAX_CONCURRENT_INFERENCE", 2)
 )
 PHENTRIEVE_LLM_DAILY_LIMIT: int = int(os.getenv("PHENTRIEVE_LLM_DAILY_LIMIT", "5"))
-_DEFAULT_APP_DATA_DIR: str = os.path.join(
-    os.getenv("PHENTRIEVE_DATA_ROOT_DIR", "../data"), "app"
-)
+_DEFAULT_APP_DATA_DIR: str = os.path.join(DATA_ROOT_DIR, "app")
 PHENTRIEVE_LLM_QUOTA_DB_PATH: str = os.getenv(
     "PHENTRIEVE_LLM_QUOTA_DB_PATH",
     os.path.join(_DEFAULT_APP_DATA_DIR, "llm_quota.db"),

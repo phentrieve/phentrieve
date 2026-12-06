@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -43,10 +45,60 @@ from phentrieve.text_processing.full_text_service import (
 inference_slots = anyio.Semaphore(PHENTRIEVE_MAX_CONCURRENT_INFERENCE)
 
 
+async def _run_with_inference_slot(
+    runner: Callable[..., Any],
+    fn: Callable[..., Any],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """Acquire an inference slot and hold it until the worker thread exits."""
+    await inference_slots.acquire()
+    loop = asyncio.get_running_loop()
+    loop_thread_id = threading.get_ident()
+    state_lock = threading.Lock()
+    state = "pending"  # pending -> running -> released | cancelled
+
+    def _release_slot() -> None:
+        if threading.get_ident() == loop_thread_id:
+            inference_slots.release()
+            return
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(inference_slots.release)
+        except RuntimeError:
+            pass
+
+    def _worker(*w_args: Any, **w_kwargs: Any) -> Any:
+        nonlocal state
+        with state_lock:
+            if state != "pending":
+                return None
+            state = "running"
+        try:
+            return fn(*w_args, **w_kwargs)
+        finally:
+            with state_lock:
+                state = "released"
+            _release_slot()
+
+    try:
+        return await runner(_worker, *args, **kwargs)
+    finally:
+        release_here = False
+        with state_lock:
+            if state == "pending":
+                state = "cancelled"
+                release_here = True
+        if release_here:
+            inference_slots.release()
+
+
 async def _run_full_text_service_limited(**service_kwargs: Any) -> Any:
     """Run the CPU-bound service in a thread, capped at N concurrent runs."""
-    async with inference_slots:
-        return await run_in_threadpool(run_full_text_service, **service_kwargs)
+    return await _run_with_inference_slot(
+        run_in_threadpool, run_full_text_service, **service_kwargs
+    )
 
 
 async def run_inference_in_thread(
@@ -54,19 +106,30 @@ async def run_inference_in_thread(
     *,
     timeout_seconds: float | None = None,
     cancel_event: Any = None,
+    use_slot: bool = True,
 ) -> Any:
-    """Run a CPU-bound callable in a worker thread under the same cap (MCP path)."""
+    """Run a blocking callable in a worker thread, optionally under inference_slots."""
+
+    async def _dispatch(worker: Callable[[], Any]) -> Any:
+        return await anyio.to_thread.run_sync(
+            worker,
+            abandon_on_cancel=timeout_seconds is not None,
+        )
+
+    async def _execute() -> Any:
+        if use_slot:
+            return await _run_with_inference_slot(_dispatch, fn)
+        return await _dispatch(fn)
+
     if timeout_seconds is not None:
         try:
             with anyio.fail_after(timeout_seconds):
-                async with inference_slots:
-                    return await anyio.to_thread.run_sync(fn, abandon_on_cancel=True)
+                return await _execute()
         except BaseException:
             if cancel_event is not None:
                 cancel_event.set()
             raise
-    async with inference_slots:
-        return await anyio.to_thread.run_sync(fn)
+    return await _execute()
 
 
 def _coerce_response_items(value: Any) -> list[Any]:
@@ -384,10 +447,11 @@ async def execute_llm_text_processing(
         "retrieval_model_name": retrieval_model_name_to_load,
         "retriever": retriever,
         "sbert_model_for_semantic_chunking": retriever.model,
+        "include_details": bool(request.include_details),
         "cancel_event": cancel_event,
     }
 
-    service_result = await _run_full_text_service_limited(**service_kwargs)
+    service_result = await run_in_threadpool(run_full_text_service, **service_kwargs)
     return adapt_shared_service_response_to_api(service_result, request=request)
 
 

@@ -8,10 +8,13 @@ fine-grained semantic matching with configurable aggregation strategies.
 See issue #136 for design details.
 """
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-from chromadb.api.types import Metadatas
+import logging
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from chromadb.api.types import Metadatas
 
 
 def create_multi_vector_documents(

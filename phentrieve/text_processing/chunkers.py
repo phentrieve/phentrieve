@@ -188,7 +188,7 @@ class FinalChunkCleaner(TextChunker):
         self.trailing_words_to_strip.sort(key=len, reverse=True)
 
         # Load low_value_words for filtering short chunks
-        if custom_low_value_words:
+        if custom_low_value_words is not None:
             self.low_value_words = {s.lower() for s in custom_low_value_words}
         else:
             # Load from resource files with the new mechanism
@@ -353,8 +353,11 @@ class FinalChunkCleaner(TextChunker):
                 for word_to_remove_spaced in (
                     self.leading_words_to_strip
                 ):  # Assumes word_to_remove has trailing space
-                    # Ensure word_to_remove_spaced ends with a space for proper prefix matching
-                    if not word_to_remove_spaced.endswith(" "):
+                    if not word_to_remove_spaced:
+                        continue
+                    # Append trailing space only for alphanumeric word endings so
+                    # elisions like French "l'" / "d'" match directly.
+                    if word_to_remove_spaced[-1].isalnum():
                         word_to_remove_spaced_adjusted = word_to_remove_spaced + " "
                     else:
                         word_to_remove_spaced_adjusted = word_to_remove_spaced
@@ -980,16 +983,16 @@ class SlidingWindowSemanticSplitter(TextChunker):
         current_text_segment: str,
     ) -> list[str]:
         """Split a segment given the embeddings of its sliding windows."""
-        # Lazy import for heavy dependency (sklearn)
-        from sklearn.metrics.pairwise import cosine_similarity
+        import numpy as np
 
-        similarities_between_windows: list[float] = []
-        for j in range(len(window_embeddings) - 1):
-            sim = cosine_similarity(
-                window_embeddings[j].reshape(1, -1),
-                window_embeddings[j + 1].reshape(1, -1),
-            )[0][0]
-            similarities_between_windows.append(sim)
+        embeddings = np.asarray(window_embeddings, dtype=np.float64)
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        normalized = np.divide(
+            embeddings, norms, out=np.zeros_like(embeddings), where=norms > 0
+        )
+        similarities_between_windows: list[float] = (
+            (normalized[:-1] * normalized[1:]).sum(axis=1).tolist()
+        )
 
         # Identify indices of the *first* window in a pair that has low similarity to the next one
         # These mark potential *ends* of semantic segments.

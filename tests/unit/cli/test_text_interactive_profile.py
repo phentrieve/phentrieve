@@ -60,10 +60,16 @@ def _install_pipeline_doubles(monkeypatch) -> dict[str, Any]:
     class FakeRetriever:
         pass
 
-    def _capture_orchestrator(**kwargs: Any) -> tuple[list, list]:
+    def _capture_service(**kwargs: Any) -> dict[str, Any]:
         captured["called"] = True
         captured["kwargs"] = kwargs
-        return ([], [])
+        return {
+            "meta": {},
+            "processed_chunks": [],
+            "aggregated_hpo_terms": [],
+            "family_history_findings": [],
+            "other_person_findings": [],
+        }
 
     monkeypatch.setattr(
         "phentrieve.cli.text_interactive.resolve_chunking_pipeline_config",
@@ -82,8 +88,8 @@ def _install_pipeline_doubles(monkeypatch) -> dict[str, Any]:
         lambda **kwargs: object(),
     )
     monkeypatch.setattr(
-        "phentrieve.cli.text_interactive.orchestrate_hpo_extraction",
-        _capture_orchestrator,
+        "phentrieve.cli.text_interactive.run_full_text_service",
+        _capture_service,
     )
     monkeypatch.setattr(
         "phentrieve.cli.text_interactive._display_interactive_text_results",

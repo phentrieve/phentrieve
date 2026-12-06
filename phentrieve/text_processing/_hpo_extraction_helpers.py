@@ -9,19 +9,30 @@ the module name). Tests exercise them via the public function.
 """
 
 import logging
+import re
 from collections import Counter, defaultdict
 from typing import Any
 
 from phentrieve.config import DEFAULT_HPO_DB_FILENAME
-from phentrieve.data_processing.hpo_database import HPODatabase
 from phentrieve.llm.ontology_guard import (
     is_non_phenotypic_abnormality,
     load_guard_map,
 )
-from phentrieve.retrieval.text_attribution import get_text_attributions
+from phentrieve.retrieval.details_enrichment import get_shared_database
+from phentrieve.retrieval.text_attribution import (
+    _compile_phrase_pattern,
+    get_text_attributions,
+)
 from phentrieve.utils import get_default_data_dir, resolve_data_path
 
 logger = logging.getLogger(__name__)
+
+_STATUS_PRIORITY: dict[str, int] = {
+    "affirmed": 3,
+    "uncertain": 2,
+    "negated": 1,
+    "normal": 0,
+}
 
 
 def process_chunk_matches(
@@ -153,8 +164,8 @@ def load_term_details(
             f"Loading {'synonyms and definitions' if include_details else 'synonyms'} "
             f"for {len(all_hpo_ids)} unique HPO terms"
         )
-        with HPODatabase(db_path) as db:
-            terms_map = db.get_terms_by_ids(list(all_hpo_ids))
+        db = get_shared_database(str(db_path))
+        terms_map = db.get_terms_by_ids(list(all_hpo_ids))
 
         for hpo_id, term_data in terms_map.items():
             hpo_synonyms_cache[hpo_id] = term_data.get("synonyms", [])
@@ -177,26 +188,26 @@ def _find_negated_scope_spans(
     """Locate each negated scope concept inside the chunk text.
 
     The detector reports the negated concept text (e.g. "regression"); we
-    re-find it in the chunk to get chunk-relative spans, which is robust to the
-    detector running over a restored-context frame. Falls back to the scope's
-    first content word when punctuation/whitespace differs.
+    re-find all word-bounded occurrences directly on ``chunk_text`` (avoiding
+    ``.lower()`` offset shifts on characters like Turkish ``İ``). Falls back
+    to the scope's longest content word (len > 1) when punctuation differs.
     """
     spans: list[tuple[int, int]] = []
-    low = chunk_text.lower()
     for raw in scope_texts:
-        scope = (raw or "").strip().lower()
+        scope = " ".join((raw or "").split())
         if not scope:
             continue
-        idx = low.find(scope)
-        if idx >= 0:
-            spans.append((idx, idx + len(scope)))
+        matches = list(_compile_phrase_pattern(scope).finditer(chunk_text))
+        if matches:
+            spans.extend((m.start(), m.end()) for m in matches)
             continue
-        first = scope.replace(",", " ").split()
-        if first:
-            word = first[0]
-            widx = low.find(word)
-            if widx >= 0:
-                spans.append((widx, widx + len(word)))
+        words = [w for w in re.findall(r"\w+", scope) if len(w) > 1]
+        if words:
+            longest = max(words, key=len)
+            spans.extend(
+                (m.start(), m.end())
+                for m in _compile_phrase_pattern(longest).finditer(chunk_text)
+            )
     return spans
 
 
@@ -310,7 +321,12 @@ def aggregate_and_rank(
         )
         status_counter = Counter([e["status"] for e in evidence_list if e["status"]])
         assertion_status = (
-            status_counter.most_common(1)[0][0] if status_counter else None
+            max(
+                status_counter,
+                key=lambda s: (status_counter[s], _STATUS_PRIORITY.get(s, -1)),
+            )
+            if status_counter
+            else None
         )
 
         text_attributions: list[dict[str, Any]] = []

@@ -9,9 +9,9 @@ adapters hold only the domain logic (including the LLM quota / fallback policy).
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
-from fastapi.concurrency import run_in_threadpool
 from fastmcp.server.dependencies import get_http_request
 
 import api.config as api_config
@@ -89,22 +89,24 @@ async def search_hpo_terms_service(
     include_details: bool,
 ) -> McpResult:
     from api.dependencies import get_dense_retriever_dependency
+    from api.services.text_processing_execution import run_inference_in_thread
 
     retriever = await get_dense_retriever_dependency(
         sbert_model_name_for_retriever=DEFAULT_MODEL,
         multi_vector=DEFAULT_MULTI_VECTOR,
     )
-    result = await run_in_threadpool(
-        execute_hpo_retrieval_for_api,
-        text=text,
-        language=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE),
-        retriever=retriever,
-        num_results=num_results,
-        similarity_threshold=similarity_threshold,
-        include_details=include_details,
-        detect_query_assertion=False,
-        debug=False,
-        multi_vector=DEFAULT_MULTI_VECTOR,
+    result = await run_inference_in_thread(
+        lambda: execute_hpo_retrieval_for_api(
+            text=text,
+            language=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE),
+            retriever=retriever,
+            num_results=num_results,
+            similarity_threshold=similarity_threshold,
+            include_details=include_details,
+            detect_query_assertion=False,
+            debug=False,
+            multi_vector=DEFAULT_MULTI_VECTOR,
+        )
     )
     results = result.get("results", [])
     # R3: cap each result's synonym list in the response (the attribution layer
@@ -115,12 +117,59 @@ async def search_hpo_terms_service(
     return {"results": results}
 
 
-def _cached_default_retriever() -> Any | None:
-    """Return the process-wide cached default retriever if already loaded."""
-    from api.dependencies import LOADED_RETRIEVERS, retriever_cache_key_for
+_DEFAULT_RETRIEVER_LOCK = threading.Lock()
 
-    cache_key = retriever_cache_key_for(DEFAULT_MODEL, DEFAULT_MULTI_VECTOR)
-    return LOADED_RETRIEVERS.get(cache_key)
+
+def _load_default_embedding_model() -> Any:
+    """Return the cached default SBERT model or load it under the release policy."""
+    from api.dependencies import LOADED_SBERT_MODELS
+    from phentrieve.config import DEFAULT_DEVICE
+    from phentrieve.embeddings import load_embedding_model
+    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+
+    policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
+    cached = LOADED_SBERT_MODELS.get(policy.model_name)
+    if cached is not None:
+        return cached
+    return load_embedding_model(
+        policy.model_name,
+        trust_remote_code=policy.trust_remote_code,
+        device=DEFAULT_DEVICE,
+        revision=policy.revision,
+        code_revision=policy.code_revision,
+    )
+
+
+def _cached_default_retriever() -> Any | None:
+    """Return the process-wide cached default retriever, building and caching on miss."""
+    from api import dependencies
+    from phentrieve.retrieval.dense_retriever import DenseRetriever
+    from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+
+    policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
+    cache_key = dependencies.retriever_cache_key_for(
+        policy.model_name, DEFAULT_MULTI_VECTOR
+    )
+    cached = dependencies.LOADED_RETRIEVERS.get(cache_key)
+    if cached is not None:
+        return cached
+
+    with _DEFAULT_RETRIEVER_LOCK:
+        cached = dependencies.LOADED_RETRIEVERS.get(cache_key)
+        if cached is not None:
+            return cached
+        model = _load_default_embedding_model()
+        retriever = DenseRetriever.from_model_name(
+            model=model,
+            model_name=policy.model_name,
+            multi_vector=DEFAULT_MULTI_VECTOR,
+        )
+        if retriever is None:
+            return None
+        with dependencies._cache_lock:
+            dependencies.LOADED_SBERT_MODELS.setdefault(policy.model_name, model)
+            dependencies.MODEL_LOADING_STATUS[policy.model_name] = "loaded"
+            return dependencies.LOADED_RETRIEVERS.setdefault(cache_key, retriever)
 
 
 def _cached_retriever_kwargs() -> dict[str, Any]:
@@ -173,19 +222,42 @@ def _standard_fallback_result(
     fallback_meta: dict[str, Any],
     service: Any,
 ) -> McpResult:
-    extra_kwargs = (
-        _cached_retriever_kwargs() if service is run_full_text_service else {}
-    )
-    result: McpResult = service(
-        text=text,
-        extraction_backend="standard",
-        language=language,
-        include_details=include_details,
-        include_positions=include_chunk_positions,
-        num_results_per_chunk=num_results_per_chunk,
-        chunk_retrieval_threshold=chunk_retrieval_threshold,
-        **extra_kwargs,
-    )
+    # Acquire an inference slot when running inside an AnyIO worker thread (the
+    # LLM caller ran with use_slot=False so network I/O does not starve CPU).
+    import anyio.from_thread
+
+    from api.services import text_processing_execution
+
+    acquired_slot = False
+    try:
+        anyio.from_thread.run(text_processing_execution.inference_slots.acquire)
+        acquired_slot = True
+    except RuntimeError:
+        # Direct synchronous call (e.g. unit tests) outside an AnyIO worker thread.
+        acquired_slot = False
+
+    try:
+        extra_kwargs = (
+            _cached_retriever_kwargs() if service is run_full_text_service else {}
+        )
+        result: McpResult = service(
+            text=text,
+            extraction_backend="standard",
+            language=language,
+            include_details=include_details,
+            include_positions=include_chunk_positions,
+            num_results_per_chunk=num_results_per_chunk,
+            chunk_retrieval_threshold=chunk_retrieval_threshold,
+            **extra_kwargs,
+        )
+    finally:
+        if acquired_slot:
+            try:
+                anyio.from_thread.run_sync(
+                    text_processing_execution.inference_slots.release
+                )
+            except RuntimeError:
+                pass
     result.setdefault("meta", {})
     result["meta"].update(fallback_meta)
     return result
@@ -272,7 +344,7 @@ def extract_hpo_terms_llm_service(
         # Only refund if no paid provider call started; after spend, keep the reservation.
         if quota_status is not None and active_cancel_event.llm_calls_started == 0:
             release_llm_quota(quota_status)
-        if not allow_standard_fallback:
+        if not allow_standard_fallback or active_cancel_event.is_set():
             raise
         return _standard_fallback_result(
             fallback_meta={
@@ -570,10 +642,8 @@ def chunk_text_service(
     )
     sbert_model = None
     if needs_model:
-        from phentrieve.embeddings import load_embedding_model
-
         try:
-            sbert_model = load_embedding_model(DEFAULT_MODEL)
+            sbert_model = _load_default_embedding_model()
         except Exception as exc:
             # A genuine load failure is a transient server condition, not a bad
             # argument: surface it as retryable rather than blaming the strategy.

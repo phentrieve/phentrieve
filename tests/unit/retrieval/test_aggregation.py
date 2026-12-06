@@ -315,7 +315,9 @@ class TestAggregateMultiVectorResults:
             "similarities": [[0.7, 0.92]],
         }
 
-        aggregated = aggregate_multi_vector_results(results)
+        aggregated = aggregate_multi_vector_results(
+            results, strategy=AggregationStrategy.ALL_MAX
+        )
 
         assert aggregated[0]["matched_component"] == "definition"
         assert aggregated[0]["matched_text"] == "Term 1"

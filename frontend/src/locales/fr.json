@@ -56,7 +56,15 @@
         "light": "Thème : clair. Cliquez pour le thème sombre",
         "dark": "Thème : sombre. Cliquez pour suivre le système"
       },
-      "more": "Plus de liens"
+      "more": "Plus de liens",
+      "versionTooltip": "Version et état de l'API"
+    },
+    "versionDialog": {
+      "title": "Informations de version",
+      "refresh": "Actualiser les informations de version",
+      "apiOnline": "API en ligne",
+      "apiOffline": "API hors ligne",
+      "environment": "Environnement"
     }
   },
   "disclaimerDialog": {
@@ -153,6 +161,7 @@
         "present": "Présent",
         "absent": "Absent",
         "negated": "Nié",
+        "uncertain": "Incertain",
         "unknown": "Inconnu"
       },
       "aria": {
@@ -293,7 +302,8 @@
     "wordCount": "{count} mot | {count} mots",
     "modifierEyebrow": "Modificateur clinique",
     "modifierOf": "Modifie : {finding}",
-    "modifierAriaLabel": "Modificateur clinique {label} de {finding}"
+    "modifierAriaLabel": "Modificateur clinique {label} de {finding}",
+    "linkedPhenotype": "Phénotype associé"
   },
   "hpoTermPicker": {
     "changeTitle": "Modifier le terme HPO",
@@ -567,6 +577,8 @@
       "verified": "Vérifié",
       "unverified": "Non vérifié",
       "resendVerification": "Renvoyer l'e-mail de vérification",
+      "verificationSent": "E-mail de vérification envoyé. Vérifiez votre boîte de réception.",
+      "verificationError": "Impossible d'envoyer l'e-mail de vérification. Veuillez réessayer.",
       "logout": "Se déconnecter",
       "quotaToday": "Quota quotidien en texte intégral : {remaining} restant(s) sur {limit}"
     },

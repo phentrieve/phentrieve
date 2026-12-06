@@ -56,7 +56,15 @@
       "licenseTooltip": "View project license",
       "apiTooltip": "Open the API documentation (OpenAPI)",
       "mcpTooltip": "Connect an AI agent (MCP)",
-      "more": "More links"
+      "more": "More links",
+      "versionTooltip": "Version and API status"
+    },
+    "versionDialog": {
+      "title": "Version information",
+      "refresh": "Refresh version information",
+      "apiOnline": "API Online",
+      "apiOffline": "API Offline",
+      "environment": "Environment"
     }
   },
   "disclaimerDialog": {
@@ -153,6 +161,7 @@
         "present": "Present",
         "absent": "Absent",
         "negated": "Negated",
+        "uncertain": "Uncertain",
         "unknown": "Unknown"
       },
       "aria": {
@@ -293,7 +302,8 @@
     "wordCount": "{count} word | {count} words",
     "modifierEyebrow": "Clinical modifier",
     "modifierOf": "Modifies: {finding}",
-    "modifierAriaLabel": "Clinical modifier {label} of {finding}"
+    "modifierAriaLabel": "Clinical modifier {label} of {finding}",
+    "linkedPhenotype": "Linked phenotype"
   },
   "hpoTermPicker": {
     "changeTitle": "Change HPO term",
@@ -567,6 +577,8 @@
       "verified": "Verified",
       "unverified": "Unverified",
       "resendVerification": "Resend verification email",
+      "verificationSent": "Verification email sent. Check your inbox.",
+      "verificationError": "Could not send verification email. Please try again.",
       "logout": "Sign out",
       "quotaToday": "Full-text quota today: {remaining} of {limit} left"
     },

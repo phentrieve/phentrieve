@@ -22,9 +22,7 @@ from phentrieve.config import (
 )
 from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.text_processing.config_resolver import needs_semantic_model
-from phentrieve.text_processing.hpo_extraction_orchestrator import (
-    orchestrate_hpo_extraction,
-)
+from phentrieve.text_processing.full_text_service import run_full_text_service
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from phentrieve.utils import setup_logging_cli
 
@@ -192,37 +190,37 @@ def interactive_text_mode(
         ),
     ] = "sliding_window_punct_conj_cleaned",
     window_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--window-size",
             "-ws",
             help="Sliding window size in tokens (only for sliding_window strategy)",
         ),
-    ] = 3,
+    ] = None,
     step_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--step-size",
             "-ss",
             help="Sliding window step size in tokens (only for sliding_window strategy)",
         ),
-    ] = 1,
+    ] = None,
     split_threshold: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--threshold",
             "-t",
             help="Similarity threshold for splitting (0-1, only for sliding_window strategy)",
         ),
-    ] = 0.5,
+    ] = None,
     min_segment_length: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-segment",
             "-ms",
             help="Minimum segment length in words (only for sliding_window strategy)",
         ),
-    ] = 2,
+    ] = None,
     semantic_chunker_model: Annotated[
         str | None,
         typer.Option(
@@ -547,54 +545,34 @@ def interactive_text_mode(
             # Process the text
             start_time = time.time()
 
-            # Process the text through the pipeline
+            # Process the text and extract HPO terms via the shared service
             try:
-                processed_chunks = pipeline.process(user_input)
-            except Exception as e:
-                console.print(f"[red]Error processing text: {e}[/red]")
-                if debug:
-                    traceback.print_exc()
-                continue
-
-            # Extract HPO terms from the processed chunks
-            try:
-                # Extract text, assertion statuses, and negated scopes from processed chunks
-                text_chunks: list[str] = []
-                assertion_statuses: list[str | None] = []
-                chunk_negated_scope_texts: list[list[str]] = []
-                for chunk in processed_chunks:
-                    if isinstance(chunk, str):
-                        text_chunks.append(chunk)
-                        assertion_statuses.append(None)
-                        chunk_negated_scope_texts.append([])
-                    else:
-                        text_chunks.append(chunk.get("text", str(chunk)))
-                        status = chunk.get("status")
-                        if status is not None and hasattr(status, "value"):
-                            status = status.value
-                        assertion_statuses.append(
-                            str(status) if status is not None else None
-                        )
-                        chunk_negated_scope_texts.append(
-                            list(
-                                (chunk.get("assertion_details") or {}).get(
-                                    "negated_scope_texts"
-                                )
-                                or []
-                            )
-                        )
-
-                aggregated_results, chunk_results = orchestrate_hpo_extraction(
-                    text_chunks=text_chunks,
+                service_result = run_full_text_service(
+                    text=user_input,
+                    extraction_backend="standard",
+                    text_pipeline=pipeline,
                     retriever=retriever,
+                    language=language,
                     num_results_per_chunk=num_results,
                     chunk_retrieval_threshold=chunk_retrieval_threshold,
-                    language=language,
                     top_term_per_chunk=top_term_per_chunk,
                     min_confidence_for_aggregated=aggregated_term_confidence,
-                    assertion_statuses=assertion_statuses,
-                    chunk_negated_scope_texts=chunk_negated_scope_texts,
                 )
+                processed_chunks = service_result["processed_chunks"]
+                aggregated_results = service_result["aggregated_hpo_terms"]
+                chunk_results = [
+                    {
+                        "chunk_idx": (
+                            chunk["chunk_id"] - 1
+                            if isinstance(chunk.get("chunk_id"), int)
+                            and chunk["chunk_id"] > 0
+                            else idx
+                        ),
+                        "chunk_text": chunk.get("text", ""),
+                        "matches": chunk.get("hpo_matches", []),
+                    }
+                    for idx, chunk in enumerate(processed_chunks)
+                ]
             except Exception as e:
                 console.print(f"[red]Error extracting HPO terms: {e}[/red]")
                 if debug:

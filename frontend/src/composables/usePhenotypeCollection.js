@@ -31,6 +31,20 @@ export const isUncertain = (a) =>
       .trim()
       .toLowerCase()
   );
+const AFFIRMED_ASSERTIONS = new Set(['', 'affirmed', 'present', 'yes', 'positive', 'confirmed']);
+export const isAffirmed = (a) =>
+  AFFIRMED_ASSERTIONS.has(
+    String(a ?? '')
+      .trim()
+      .toLowerCase()
+  );
+
+export function normalizeAssertionStatus(status) {
+  if (isExcluded(status)) return 'negated';
+  if (isUncertain(status)) return 'uncertain';
+  if (isAffirmed(status)) return 'affirmed';
+  return 'unknown';
+}
 
 /**
  * Normalize and deduplicate clinical modifiers attached to a phenotype.
@@ -246,7 +260,7 @@ export function usePhenotypeCollection() {
         if (Object.keys(phenopacket.subject).length === 0) delete phenopacket.subject;
       }
       phenotypes.forEach((cp) => {
-        if (isUncertain(cp.assertion_status)) return;
+        if (!isExcluded(cp.assertion_status) && !isAffirmed(cp.assertion_status)) return;
         const feature = {
           type: { id: cp.hpo_id, label: cp.label },
           excluded: isExcluded(cp.assertion_status),

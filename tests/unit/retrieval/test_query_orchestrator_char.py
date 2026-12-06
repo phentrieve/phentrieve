@@ -35,10 +35,14 @@ def _make_chromadb_results(ids, scores, docs=None, metadatas=None):
 @pytest.fixture
 def mock_retriever():
     retriever = MagicMock()
-    retriever.query.return_value = _make_chromadb_results(
+    default_result = _make_chromadb_results(
         ids=["HP:0001250", "HP:0001251", "HP:0001252"],
         scores=[0.95, 0.85, 0.75],
     )
+    retriever.query.return_value = default_result
+    retriever.query_batch.side_effect = lambda texts, **_kwargs: [
+        default_result for _ in texts
+    ]
     return retriever
 
 
@@ -46,7 +50,7 @@ class TestProcessQuerySentenceMode:
     """Tests for process_query with sentence_mode=True."""
 
     def test_sentence_mode_returns_per_sentence_results(self, mock_retriever):
-        """Each sentence gets its own retrieval results."""
+        """Each sentence gets its own retrieval results via one batched query."""
         results = process_query(
             text="Patient has seizures. Also has ataxia.",
             retriever=mock_retriever,
@@ -54,11 +58,10 @@ class TestProcessQuerySentenceMode:
             similarity_threshold=0.5,
             sentence_mode=True,
         )
-        # Two sentences should produce up to 2 result sets
+        # Two sentences should produce 2 result sets from a single batch call
         assert isinstance(results, list)
-        assert len(results) >= 1
-        # Retriever should be called at least once per sentence
-        assert mock_retriever.query.call_count >= 1
+        assert len(results) == 2
+        assert mock_retriever.query_batch.call_count == 1
 
     def test_sentence_mode_empty_text_returns_empty(self, mock_retriever):
         """Empty text returns empty results."""
@@ -97,18 +100,14 @@ class TestProcessQueryFallback:
 
     def test_fallback_to_full_text_when_sentences_empty(self, mock_retriever):
         """When sentence mode yields no results, falls back to full text."""
-        call_count = 0
-
-        def query_side_effect(text, n_results=10):
-            nonlocal call_count
-            call_count += 1
-            if call_count <= 2:
-                # First calls (per-sentence) return nothing
-                return _make_chromadb_results(ids=[], scores=[])
-            # Fallback call returns results
-            return _make_chromadb_results(ids=["HP:0001250"], scores=[0.9])
-
-        mock_retriever.query.side_effect = query_side_effect
+        mock_retriever.query_batch.side_effect = None
+        mock_retriever.query_batch.return_value = [
+            _make_chromadb_results(ids=[], scores=[]),
+            _make_chromadb_results(ids=[], scores=[]),
+        ]
+        mock_retriever.query.return_value = _make_chromadb_results(
+            ids=["HP:0001250"], scores=[0.9]
+        )
         results = process_query(
             text="Short text. Another sentence.",
             retriever=mock_retriever,
@@ -117,8 +116,9 @@ class TestProcessQueryFallback:
             sentence_mode=True,
         )
         assert isinstance(results, list)
-        # Should have called retriever for sentences + fallback
-        assert mock_retriever.query.call_count >= 2
+        # Should have called batch retriever for sentences + single query fallback
+        assert mock_retriever.query_batch.call_count == 1
+        assert mock_retriever.query.call_count == 1
 
 
 class TestSegmentText:
@@ -227,14 +227,13 @@ class TestProcessQueryMultiVector:
     """Tests for multi-vector paths in process_query."""
 
     def test_multi_vector_sentence_mode(self, mock_retriever):
-        """Multi-vector sentence mode calls query_multi_vector."""
-        mock_retriever.query_multi_vector.return_value = [
-            {
-                "hpo_id": "HP:0001250",
-                "label": "Seizure",
-                "similarity": 0.9,
-                "component_scores": {},
-            }
+        """Multi-vector sentence mode calls query_batch_multi_vector."""
+        mock_retriever.query_batch_multi_vector.return_value = [
+            _make_chromadb_results(
+                ids=["HP:0001250"],
+                scores=[0.9],
+                metadatas=[{"hpo_id": "HP:0001250", "label": "Seizure"}],
+            )
         ]
         results = process_query(
             text="Patient has seizures.",
@@ -245,7 +244,8 @@ class TestProcessQueryMultiVector:
             multi_vector=True,
         )
         assert isinstance(results, list)
-        assert mock_retriever.query_multi_vector.call_count >= 1
+        assert len(results) == 1
+        assert mock_retriever.query_batch_multi_vector.call_count == 1
 
     def test_multi_vector_full_text_mode(self, mock_retriever):
         """Multi-vector full-text mode calls query_multi_vector."""

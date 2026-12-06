@@ -25,6 +25,27 @@ class _FakeRetriever:
             "distances": [[0.1, 0.3]],
         }
 
+    def filter_results(
+        self,
+        results: dict,
+        min_similarity: float | None = None,
+        max_results: int | None = None,
+    ) -> dict:
+        if not results or not results.get("ids") or not results["ids"][0]:
+            return results
+        threshold = 0.0 if min_similarity is None else min_similarity
+        sims = [1.0 - float(d) for d in results["distances"][0]]
+        keep = [i for i, s in enumerate(sims) if s >= threshold]
+        if max_results is not None and max_results > 0:
+            keep = keep[:max_results]
+        return {
+            "ids": [[results["ids"][0][i] for i in keep]],
+            "metadatas": [[results["metadatas"][0][i] for i in keep]],
+            "documents": [[results["documents"][0][i] for i in keep]],
+            "distances": [[results["distances"][0][i] for i in keep]],
+            "similarities": [[sims[i] for i in keep]],
+        }
+
 
 def _read_jsonl(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

@@ -92,16 +92,19 @@ const DISEASE_RESULT = {
   intended_use: 'Research use only.',
 };
 
+let activePinia;
+
 function mountPanel(phenotypes = []) {
   return mount(DiseaseRankingPanel, {
     props: { phenotypes },
-    global: { plugins: [vuetify, i18n], stubs: drawerStub },
+    global: { plugins: [activePinia, vuetify, i18n], stubs: drawerStub },
   });
 }
 
 describe('DiseaseRankingPanel', () => {
   beforeEach(() => {
-    setActivePinia(createPinia());
+    activePinia = createPinia();
+    setActivePinia(activePinia);
     vi.clearAllMocks();
   });
 
@@ -223,7 +226,8 @@ describe('DiseaseRankingPanel', () => {
 
 describe('PhenotypeCollectionPanel disease ranking entry', () => {
   beforeEach(() => {
-    setActivePinia(createPinia());
+    activePinia = createPinia();
+    setActivePinia(activePinia);
     vi.clearAllMocks();
   });
 
@@ -231,7 +235,7 @@ describe('PhenotypeCollectionPanel disease ranking entry', () => {
     PhentrieveService.getConfigInfo.mockResolvedValue({ disease_ranking: status });
     const wrapper = mount(PhenotypeCollectionPanel, {
       props: { phenotypes, panelOpen: true, sexOptions: [] },
-      global: { plugins: [vuetify, i18n], stubs: drawerStub },
+      global: { plugins: [activePinia, vuetify, i18n], stubs: drawerStub },
     });
     await flushPromises();
     return wrapper;
@@ -246,7 +250,8 @@ describe('PhenotypeCollectionPanel disease ranking entry', () => {
     expect(off.find('[data-testid="collection-rank-diseases"]').exists()).toBe(false);
     expect(off.find('[data-testid="disease-ranking-drawer"]').exists()).toBe(false);
 
-    setActivePinia(createPinia());
+    activePinia = createPinia();
+    setActivePinia(activePinia);
     const noIndex = await mountCollection({ enabled: true, index_ready: false }, phenotypes);
     expect(noIndex.find('[data-testid="collection-rank-diseases"]').exists()).toBe(false);
   });
@@ -290,7 +295,8 @@ describe('PhenotypeCollectionPanel disease ranking entry', () => {
 
 describe('DiseaseRankingPanel with the app Vuetify registration', () => {
   it('uses only registered Vuetify components', async () => {
-    setActivePinia(createPinia());
+    const pinia = createPinia();
+    setActivePinia(pinia);
     const appVuetify = (await import('../../plugins/vuetify')).default;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const store = useDiseaseRankingStore();
@@ -298,7 +304,7 @@ describe('DiseaseRankingPanel with the app Vuetify registration', () => {
     store.result = DISEASE_RESULT;
     mount(DiseaseRankingPanel, {
       props: { phenotypes: [] },
-      global: { plugins: [appVuetify, i18n], stubs: drawerStub },
+      global: { plugins: [pinia, appVuetify, i18n], stubs: drawerStub },
     });
     await flushPromises();
     const unresolved = warn.mock.calls

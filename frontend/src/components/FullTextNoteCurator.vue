@@ -19,8 +19,11 @@
       :mode="popoverMode"
       :can-revert="canRevert"
       :selected-text="activeSpanText"
+      :annotations="activeAnnotations"
+      :active-annotation-id="activeAnnotationId"
       @update:visible="onPopoverVisibility"
       @close="closePopover"
+      @select-annotation="onSelectAnnotation"
       @change-term="onChangeTerm"
       @remove-annotation="onRemoveAnnotation"
       @add-to-collection="onAddToCollection"
@@ -34,6 +37,7 @@
       :span-text="dialogSpanText"
       :candidates="dialogCandidates"
       :loading="dialogLoading"
+      :error="dialogError"
       :assertion="dialogAssertion"
       @requery="runRequery"
       @submit="onDialogSubmit"
@@ -120,9 +124,14 @@ const meta = computed(() => {
 const popoverVisible = ref(false);
 const popoverTarget = ref([0, 0]);
 const popoverMode = ref('annotation'); // 'annotation' | 'selection'
+const activeAnnotationIds = ref([]);
 const activeAnnotationId = ref(null);
 const activeSpanText = ref('');
 const selectionSpan = ref(null);
+
+const activeAnnotations = computed(() =>
+  activeAnnotationIds.value.map((id) => curation.annotationById(id)).filter(Boolean)
+);
 
 const canRevert = computed(() => {
   const ann = activeAnnotationId.value ? curation.annotationById(activeAnnotationId.value) : null;
@@ -142,9 +151,16 @@ function onPopoverVisibility(next) {
   popoverVisible.value = next;
 }
 
+function onSelectAnnotation(id) {
+  if (activeAnnotationIds.value.includes(id)) {
+    activeAnnotationId.value = id;
+  }
+}
+
 function onSpanActivate({ annotationIds, rect, text }) {
   const ids = Array.isArray(annotationIds) ? annotationIds : [];
   if (ids.length === 0) return;
+  activeAnnotationIds.value = ids;
   activeAnnotationId.value = ids[0];
   activeSpanText.value = text || '';
   selectionSpan.value = null;
@@ -155,6 +171,7 @@ function onSpanActivate({ annotationIds, rect, text }) {
 
 function onTextSelect({ text, start, end, rect }) {
   selectionSpan.value = { start, end, text };
+  activeAnnotationIds.value = [];
   activeAnnotationId.value = null;
   activeSpanText.value = text || '';
   popoverMode.value = 'selection';
@@ -168,6 +185,7 @@ const dialogMode = ref('replace'); // 'replace' | 'add'
 const dialogSpanText = ref('');
 const dialogCandidates = ref([]);
 const dialogLoading = ref(false);
+const dialogError = ref(false);
 const dialogAssertion = ref('affirmed');
 
 let requerySeq = 0;
@@ -184,12 +202,13 @@ onBeforeUnmount(() => {
   cancelActiveRequery();
 });
 
-async function runRequery(text) {
+async function runRequery(text, { applyAssertion = false } = {}) {
   cancelActiveRequery();
   const seq = ++requerySeq;
   const controller = new AbortController();
   requeryController = controller;
   dialogLoading.value = true;
+  dialogError.value = false;
   dialogCandidates.value = [];
   try {
     const { results, assertion } = await curation.requery(text, props.queryOptions, {
@@ -197,7 +216,7 @@ async function runRequery(text) {
     });
     if (seq !== requerySeq) return;
     dialogCandidates.value = results;
-    if (assertion === 'affirmed' || assertion === 'negated') {
+    if (applyAssertion && (assertion === 'affirmed' || assertion === 'negated')) {
       dialogAssertion.value = assertion;
     }
   } catch (error) {
@@ -206,6 +225,7 @@ async function runRequery(text) {
     }
     logService.error('Failed to re-query HPO term candidates', error);
     dialogCandidates.value = [];
+    dialogError.value = true;
   } finally {
     if (seq === requerySeq) {
       dialogLoading.value = false;
@@ -216,18 +236,25 @@ async function runRequery(text) {
   }
 }
 
-function openDialog(mode, spanText) {
+function openDialog(mode, spanText, initialAssertion = 'affirmed') {
   dialogMode.value = mode;
   dialogSpanText.value = spanText || '';
-  dialogAssertion.value = 'affirmed';
+  dialogAssertion.value = initialAssertion;
   dialogCandidates.value = [];
+  dialogError.value = false;
   dialogOpen.value = true;
-  if (dialogSpanText.value.trim()) runRequery(dialogSpanText.value.trim());
+  if (dialogSpanText.value.trim()) {
+    runRequery(dialogSpanText.value.trim(), { applyAssertion: mode === 'add' });
+  }
 }
 
 function onChangeTerm() {
   closePopover();
-  openDialog('replace', activeSpanText.value);
+  const initialAssertion =
+    curation.annotationById(activeAnnotationId.value)?.status === 'negated'
+      ? 'negated'
+      : 'affirmed';
+  openDialog('replace', activeSpanText.value, initialAssertion);
 }
 
 function onAnnotateSelection() {

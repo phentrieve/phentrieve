@@ -36,6 +36,7 @@ from phentrieve.benchmark.result_store import (
 from phentrieve.config import (
     DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
     DEFAULT_MIN_CONFIDENCE_AGGREGATED,
+    DEFAULT_MODEL,
     DEFAULT_MULTI_VECTOR,
     get_sliding_window_punct_conj_cleaned_config,
 )
@@ -46,6 +47,7 @@ from phentrieve.evaluation.extraction_metrics import (
     OntologyAwareCorpusMetrics,
     serialize_ontology_metrics,
 )
+from phentrieve.retrieval.model_policy import lookup_release_model_spec
 from phentrieve.utils import calculate_similarity
 
 if TYPE_CHECKING:
@@ -62,7 +64,7 @@ logger = logging.getLogger(__name__)
 class ExtractionConfig:
     """Configuration for extraction benchmark."""
 
-    model_name: str = "BAAI/bge-m3"
+    model_name: str = DEFAULT_MODEL
     language: str = "en"
     num_results_per_chunk: int = 3
     chunk_retrieval_threshold: float = DEFAULT_CHUNK_RETRIEVAL_THRESHOLD
@@ -72,7 +74,6 @@ class ExtractionConfig:
     averaging: str = "micro"
     scoring_mode: str = "strict"  # strict | present-only
     include_assertions: bool = True
-    relaxed_matching: bool = False
     bootstrap_ci: bool = True
     bootstrap_samples: int = 1000
     bootstrap_seed: int | None = 12345
@@ -120,7 +121,14 @@ class HPOExtractor:
         from phentrieve.text_processing.pipeline import TextProcessingPipeline
 
         logger.info(f"Loading embedding model: {self.config.model_name}")
-        self._sbert_model = load_embedding_model(self.config.model_name)
+        release_spec = lookup_release_model_spec(self.config.model_name)
+        model_kwargs: dict[str, Any] = {}
+        if release_spec is not None:
+            model_kwargs["trust_remote_code"] = release_spec.trust_remote_code
+            model_kwargs["revision"] = release_spec.revision
+            if release_spec.code_revision is not None:
+                model_kwargs["code_revision"] = release_spec.code_revision
+        self._sbert_model = load_embedding_model(self.config.model_name, **model_kwargs)
 
         logger.info("Initializing text processing pipeline")
         self._pipeline = TextProcessingPipeline(
@@ -213,6 +221,40 @@ class HPOExtractor:
         )
         aggregated_results = orchestration_result.aggregated_results
         chunk_results = orchestration_result.chunk_results
+        raw_query_results = orchestration_result.raw_query_results
+
+        # Mirror full_text_service: split family-history chunks from patient aggregate.
+        from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+        family_results: list[dict[str, Any]] = []
+        family_idx = {
+            idx
+            for idx, chunk in enumerate(processed_chunks)
+            if (chunk.get("assertion_details") or {}).get("experiencer")
+            == FAMILY_EXPERIENCER
+        }
+        if family_idx:
+            aggregated_results, family_results = (
+                orchestrate_hpo_extraction(
+                    text_chunks=text_chunks,
+                    retriever=self._retriever,
+                    num_results_per_chunk=self.config.num_results_per_chunk,
+                    chunk_retrieval_threshold=self.config.chunk_retrieval_threshold,
+                    language=self.config.language,
+                    top_term_per_chunk=self.config.top_term_per_chunk,
+                    min_confidence_for_aggregated=self.config.min_confidence_for_aggregated,
+                    assertion_statuses=assertion_statuses,
+                    include_details=False,
+                    precomputed_query_results=[
+                        result if (idx in family_idx) == family else {}
+                        for idx, result in enumerate(raw_query_results)
+                    ],
+                    chunk_negated_scope_texts=chunk_negated_scope_texts,
+                ).aggregated_results
+                for family in (False, True)
+            )
+            for term in family_results:
+                term["experiencer"] = FAMILY_EXPERIENCER
 
         # Convert to (hpo_id, assertion) tuples using module-level mapping
         results = []
@@ -221,11 +263,13 @@ class HPOExtractor:
             status = term.get("status", term.get("assertion_status", "affirmed"))
             assertion = ASSERTION_STATUS_MAP.get(status, "PRESENT")
             results.append((hpo_id, assertion))
+        for term in family_results:
+            results.append((term["id"], "FAMILY_HISTORY"))
 
         # Build details for analysis
         details = {
             "chunk_results": chunk_results,
-            "aggregated_results": aggregated_results,
+            "aggregated_results": [*aggregated_results, *family_results],
             "processed_chunks": [
                 {
                     "chunk_idx": i,
@@ -236,7 +280,7 @@ class HPOExtractor:
                 }
                 for i, chunk in enumerate(processed_chunks)
             ],
-            "raw_query_results": orchestration_result.raw_query_results,
+            "raw_query_results": raw_query_results,
         }
 
         return results, details
@@ -316,21 +360,38 @@ class ExtractionBenchmark:
                 )
             )
 
-            # Build detailed analysis only if enabled
-            if config.detailed_output:
-                detailed_results.append(
-                    self._build_detailed_analysis(
-                        doc_id=doc["id"],
-                        full_text=doc["text"],
-                        extracted=extracted,
-                        gold_terms=doc["gold_hpo_terms"],
-                        extraction_details=extraction_details,
-                    )
-                )
-
         from phentrieve.evaluation.extraction_metrics import normalize_for_scoring
 
         results = normalize_for_scoring(results, config.scoring_mode)
+        if not config.include_assertions:
+            results = [
+                ExtractionResult(
+                    doc_id=r.doc_id,
+                    predicted=[
+                        (hid, "PRESENT")
+                        for hid in dict.fromkeys(h for h, _ in r.predicted)
+                    ],
+                    gold=[
+                        (hid, "PRESENT") for hid in dict.fromkeys(h for h, _ in r.gold)
+                    ],
+                )
+                for r in results
+            ]
+
+        if config.detailed_output:
+            for scored in results:
+                captured = canonical_details[str(scored.doc_id)]
+                doc = captured["document"]
+                detailed_results.append(
+                    self._build_detailed_analysis(
+                        doc_id=scored.doc_id,
+                        full_text=doc["text"],
+                        extracted=scored.predicted,
+                        gold_terms=doc["gold_hpo_terms"],
+                        extraction_details=captured["details"],
+                        gold_pairs=scored.gold,
+                    )
+                )
 
         # Calculate metrics
         evaluator = CorpusExtractionMetrics(averaging=config.averaging)
@@ -440,22 +501,28 @@ class ExtractionBenchmark:
         extracted: list[tuple[str, str]],
         gold_terms: list[dict],
         extraction_details: dict[str, Any],
+        gold_pairs: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Build detailed analysis with TP/FP/FN breakdown for a document.
 
         Args:
             doc_id: Document identifier
             full_text: Full document text
-            extracted: List of (hpo_id, assertion) tuples predicted
+            extracted: Normalized list of (hpo_id, assertion) tuples predicted
             gold_terms: List of gold term dicts with id, label, assertion, evidence_spans
             extraction_details: Details from extract_with_details()
+            gold_pairs: Optional normalized list of gold (hpo_id, assertion) tuples
 
         Returns:
             Detailed analysis dict with TP/FP/FN and chunk info
         """
         # Build lookup maps
-        predicted_ids = {hpo_id for hpo_id, _ in extracted}
-        gold_ids = {term["id"] for term in gold_terms}
+        predicted_set = set(extracted)
+        gold_set = (
+            set(gold_pairs)
+            if gold_pairs is not None
+            else set(self._parse_gold_terms(gold_terms))
+        )
         gold_by_id = {term["id"]: term for term in gold_terms}
 
         # Build aggregated results lookup
@@ -497,14 +564,14 @@ class ExtractionBenchmark:
                 "end_char": end,
             }
 
-        # Calculate TP, FP, FN
-        tp_ids = predicted_ids & gold_ids
-        fp_ids = predicted_ids - gold_ids
-        fn_ids = gold_ids - predicted_ids
+        # Calculate TP, FP, FN on (hpo_id, assertion) tuples
+        tp_pairs = predicted_set & gold_set
+        fp_pairs = predicted_set - gold_set
+        fn_pairs = gold_set - predicted_set
 
         # Build detailed breakdowns
         true_positives = []
-        for hpo_id in tp_ids:
+        for hpo_id, assertion in sorted(tp_pairs):
             gold_term = gold_by_id.get(hpo_id, {})
             agg_term = aggregated_by_id.get(hpo_id, {})
             # Find the chunks that matched this term
@@ -517,6 +584,7 @@ class ExtractionBenchmark:
             true_positives.append(
                 {
                     "hpo_id": hpo_id,
+                    "assertion": assertion,
                     "label": gold_term.get("label", agg_term.get("name", "")),
                     "gold_evidence_spans": gold_term.get("evidence_spans", []),
                     "predicted_score": agg_term.get("score", 0),
@@ -526,7 +594,7 @@ class ExtractionBenchmark:
             )
 
         false_positives = []
-        for hpo_id in fp_ids:
+        for hpo_id, assertion in sorted(fp_pairs):
             agg_term = aggregated_by_id.get(hpo_id, {})
             # Find the chunks that caused this false positive
             chunk_results = extraction_details.get("chunk_results", [])
@@ -538,6 +606,7 @@ class ExtractionBenchmark:
             false_positives.append(
                 {
                     "hpo_id": hpo_id,
+                    "assertion": assertion,
                     "label": agg_term.get("name", ""),
                     "predicted_score": agg_term.get("score", 0),
                     "predicted_avg_score": agg_term.get("avg_score", 0),
@@ -546,11 +615,12 @@ class ExtractionBenchmark:
             )
 
         false_negatives = []
-        for hpo_id in fn_ids:
+        for hpo_id, assertion in sorted(fn_pairs):
             gold_term = gold_by_id.get(hpo_id, {})
             false_negatives.append(
                 {
                     "hpo_id": hpo_id,
+                    "assertion": assertion,
                     "label": gold_term.get("label", ""),
                     "gold_evidence_spans": gold_term.get("evidence_spans", []),
                 }
@@ -575,11 +645,11 @@ class ExtractionBenchmark:
             "text_length": len(full_text),
             "num_chunks": len(all_chunks),
             "metrics": {
-                "true_positives": len(tp_ids),
-                "false_positives": len(fp_ids),
-                "false_negatives": len(fn_ids),
-                "precision": len(tp_ids) / len(predicted_ids) if predicted_ids else 0,
-                "recall": len(tp_ids) / len(gold_ids) if gold_ids else 0,
+                "true_positives": len(tp_pairs),
+                "false_positives": len(fp_pairs),
+                "false_negatives": len(fn_pairs),
+                "precision": len(tp_pairs) / len(predicted_set) if predicted_set else 0,
+                "recall": len(tp_pairs) / len(gold_set) if gold_set else 0,
             },
             "analysis": {
                 "true_positives": true_positives,
@@ -730,7 +800,6 @@ class ExtractionBenchmark:
                             "language": config.language,
                             "averaging": config.averaging,
                             "include_assertions": config.include_assertions,
-                            "relaxed_matching": config.relaxed_matching,
                             "chunk_retrieval_threshold": config.chunk_retrieval_threshold,
                             "min_confidence_for_aggregated": config.min_confidence_for_aggregated,
                             "ontology_aware_metrics": config.ontology_aware_metrics,
@@ -999,16 +1068,11 @@ class ExtractionBenchmark:
                     }
                 )
 
-            if strict_assertions:
-                predicted_pairs = set(predicted.items())
-                gold_pairs = set(gold.items())
-                tp = len(predicted_pairs & gold_pairs)
-                fp = len(predicted_pairs - gold_pairs)
-                fn = len(gold_pairs - predicted_pairs)
-            else:
-                tp = len(predicted_ids & gold_ids)
-                fp = len(predicted_ids - gold_ids)
-                fn = len(gold_ids - predicted_ids)
+            predicted_pairs = set(result.predicted)
+            gold_pairs = set(result.gold)
+            tp = len(predicted_pairs & gold_pairs)
+            fp = len(predicted_pairs - gold_pairs)
+            fn = len(gold_pairs - predicted_pairs)
             cases.append(
                 {
                     "doc_id": result.doc_id,

@@ -26,17 +26,34 @@ export function readCookie(name) {
   return null;
 }
 
+const REFRESH_TIMEOUT_MS = 15000;
+
 let refreshPromise = null;
+let unauthorizedCallback = null;
+
+/** Register a callback invoked when `/auth/refresh` fails with 401 or 403. */
+export function onRefreshUnauthorized(cb) {
+  unauthorizedCallback = typeof cb === 'function' ? cb : null;
+}
 
 /** Perform a single refresh (bare axios so it bypasses apiClient interceptors). */
 async function performRefresh() {
   const csrf = readCookie('csrf_token');
-  const response = await axios.post(`${API_URL}/auth/refresh`, null, {
-    withCredentials: true,
-    headers: csrf ? { 'X-CSRF-Token': csrf } : {},
-  });
-  setAccessToken(response.data?.access_token || null);
-  return response.data;
+  try {
+    const response = await axios.post(`${API_URL}/auth/refresh`, null, {
+      withCredentials: true,
+      timeout: REFRESH_TIMEOUT_MS,
+      headers: csrf ? { 'X-CSRF-Token': csrf } : {},
+    });
+    setAccessToken(response.data?.access_token || null);
+    return response.data;
+  } catch (error) {
+    const status = error?.response?.status;
+    if (status === 401 || status === 403) {
+      unauthorizedCallback?.();
+    }
+    throw error;
+  }
 }
 
 /**

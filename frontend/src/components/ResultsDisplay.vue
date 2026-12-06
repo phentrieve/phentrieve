@@ -36,16 +36,8 @@
 
             <!-- Assertion status -->
             <div v-if="responseData.query_assertion_status" class="info-item mb-1">
-              <v-icon
-                :color="responseData.query_assertion_status === 'negated' ? 'warning' : 'success'"
-                class="mr-1"
-                size="small"
-              >
-                {{
-                  responseData.query_assertion_status === 'negated'
-                    ? 'mdi-block-helper'
-                    : 'mdi-check-circle'
-                }}
+              <v-icon :color="queryAssertionDisplay.color" class="mr-1" size="small">
+                {{ queryAssertionDisplay.icon }}
               </v-icon>
               <span>
                 <small class="text-caption text-medium-emphasis"
@@ -53,15 +45,11 @@
                 >
                 <v-chip
                   size="x-small"
-                  :color="responseData.query_assertion_status === 'negated' ? 'warning' : 'success'"
+                  :color="queryAssertionDisplay.color"
                   class="ml-1"
                   density="comfortable"
                 >
-                  {{
-                    responseData.query_assertion_status === 'negated'
-                      ? $t('resultsDisplay.negated')
-                      : $t('resultsDisplay.affirmed')
-                  }}
+                  {{ $t(queryAssertionDisplay.labelKey) }}
                 </v-chip>
               </span>
             </div>
@@ -150,6 +138,7 @@ import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
 import { HPO_TERM_URL } from '../constants/urls';
 import { useAuthStore } from '../stores/auth';
+import { normalizeAssertionStatus } from '../composables/usePhenotypeCollection';
 
 export default {
   name: 'ResultsDisplay',
@@ -221,6 +210,27 @@ export default {
         !useAuthStore().isAuthenticated
       );
     },
+    queryAssertionDisplay() {
+      const status = normalizeAssertionStatus(this.responseData?.query_assertion_status);
+      if (status === 'negated') {
+        return { color: 'warning', icon: 'mdi-block-helper', labelKey: 'resultsDisplay.negated' };
+      }
+      if (status === 'uncertain') {
+        return {
+          color: 'blue-grey',
+          icon: 'mdi-help-circle-outline',
+          labelKey: 'resultsDisplay.uncertain',
+        };
+      }
+      if (status === 'unknown') {
+        return {
+          color: 'grey',
+          icon: 'mdi-help-circle-outline',
+          labelKey: 'resultsDisplay.unknown',
+        };
+      }
+      return { color: 'success', icon: 'mdi-check-circle', labelKey: 'resultsDisplay.affirmed' };
+    },
   },
   methods: {
     openAuthDialog() {
@@ -250,22 +260,12 @@ export default {
         (result.synonyms && result.synonyms.length > 0)
       );
     },
-    getAssertionColor(status) {
-      if (!status) return 'grey';
-      return status === 'negated' ? 'warning' : 'success';
-    },
-
     isAlreadyCollected(hpoId) {
       // Use the computed Set for O(1) lookup performance
       return this.collectedPhenotypeIds.has(hpoId);
     },
     addToCollection(phenotype, assertionStatus = 'affirmed') {
-      const rawStatus =
-        typeof assertionStatus === 'string' ? assertionStatus.trim().toLowerCase() : 'affirmed';
-      const normalizedStatus =
-        rawStatus === 'negated' || rawStatus === 'absent' || rawStatus === 'normal'
-          ? 'negated'
-          : 'affirmed';
+      const normalizedStatus = normalizeAssertionStatus(assertionStatus);
       // Convert text processing format to the expected format for collection
       const normalizedPhenotype = {
         hpo_id: phenotype.hpo_id,

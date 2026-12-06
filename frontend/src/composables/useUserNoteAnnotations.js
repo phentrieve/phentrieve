@@ -297,7 +297,7 @@ export function buildSegmentsFromAnnotations(noteText, annotations) {
   const merged = [];
   for (const range of ranges) {
     const previous = merged[merged.length - 1];
-    if (previous && range.start <= previous.end) {
+    if (previous && range.start < previous.end) {
       previous.end = Math.max(previous.end, range.end);
       previous.termIds = [...new Set([...previous.termIds, ...range.termIds])];
       previous.annotationIds = [...new Set([...previous.annotationIds, ...range.annotationIds])];
@@ -471,6 +471,7 @@ export function deriveFindingsFromAnnotations(annotations) {
     } else {
       if (ann.origin === 'manual') {
         existing.origin = 'manual';
+        existing.status = ann.status;
       }
       if (Array.isArray(ann.modifiers) && ann.modifiers.length > 0) {
         const current = Array.isArray(existing.modifiers) ? existing.modifiers : [];
@@ -522,37 +523,38 @@ export function trimSelection(rawText, start, end) {
 
 /**
  * Compute note-relative {start, end} character offsets for a DOM selection range
- * within a container whose text content equals the note text. Walks the
- * container's text nodes in document order and accumulates lengths until it
- * reaches the range's start/end containers. Returns null if the range cannot be
- * resolved or is collapsed.
+ * within a container whose text content equals the note text. Uses DOM Range
+ * text measurement so both Text and Element range endpoints resolve natively.
+ * Returns null if the range cannot be resolved or is collapsed.
  */
 export function computeSelectionOffsets(container, range) {
   if (!container || !range) return null;
 
   const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null);
-  if (!doc || typeof doc.createTreeWalker !== 'function') return null;
+  if (!doc || typeof doc.createRange !== 'function') return null;
 
-  const showText = typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4;
-  const walker = doc.createTreeWalker(container, showText);
+  try {
+    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+      return null;
+    }
 
-  let start = null;
-  let end = null;
-  let acc = 0;
-  let node = walker.nextNode();
-  while (node) {
-    const length = node.textContent.length;
-    if (node === range.startContainer) start = acc + range.startOffset;
-    if (node === range.endContainer) end = acc + range.endOffset;
-    acc += length;
-    node = walker.nextNode();
+    const startRange = doc.createRange();
+    startRange.selectNodeContents(container);
+    startRange.setEnd(range.startContainer, range.startOffset);
+
+    const endRange = doc.createRange();
+    endRange.selectNodeContents(container);
+    endRange.setEnd(range.endContainer, range.endOffset);
+
+    let start = startRange.toString().length;
+    let end = endRange.toString().length;
+    if (end < start) {
+      const swap = start;
+      start = end;
+      end = swap;
+    }
+    return end > start ? { start, end } : null;
+  } catch {
+    return null;
   }
-
-  if (start == null || end == null) return null;
-  if (end < start) {
-    const swap = start;
-    start = end;
-    end = swap;
-  }
-  return end > start ? { start, end } : null;
 }

@@ -29,12 +29,8 @@ from phentrieve.config import (
     DEFAULT_CHUNKING_STRATEGY,
     DEFAULT_LANGUAGE,
     DEFAULT_MIN_CONFIDENCE_AGGREGATED,
-    DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
     DEFAULT_MODEL,
-    DEFAULT_SPLITTING_THRESHOLD,
-    DEFAULT_STEP_SIZE_TOKENS,
     DEFAULT_TOP_K,
-    DEFAULT_WINDOW_SIZE_TOKENS,
     _load_yaml_config,
 )
 from phentrieve.llm import config as llm_config
@@ -138,9 +134,9 @@ def interactive(
         ),
     ] = "interactive",
     language: Annotated[
-        str,
+        str | None,
         typer.Option("--language", "-l", help="Language of the text (en, de, etc.)"),
-    ] = "en",
+    ] = None,
     strategy: Annotated[
         str,
         typer.Option(
@@ -150,37 +146,37 @@ def interactive(
         ),
     ] = DEFAULT_CHUNKING_STRATEGY,
     window_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--window-size",
             "-ws",
             help="Sliding window size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_WINDOW_SIZE_TOKENS,
+    ] = None,
     step_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--step-size",
             "-ss",
             help="Sliding window step size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_STEP_SIZE_TOKENS,
+    ] = None,
     split_threshold: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--threshold",
             "-t",
             help="Similarity threshold for splitting (0-1, only for sliding_window strategy)",
         ),
-    ] = DEFAULT_SPLITTING_THRESHOLD,
+    ] = None,
     min_segment_length: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-segment",
             "-ms",
             help="Minimum segment length in words (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+    ] = None,
     semantic_chunker_model: Annotated[
         str | None,
         typer.Option(
@@ -359,37 +355,37 @@ def process_text_for_hpo_command(
         ),
     ] = DEFAULT_CHUNKING_STRATEGY,
     window_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--window-size",
             "-ws",
             help="Sliding window size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_WINDOW_SIZE_TOKENS,
+    ] = None,
     step_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--step-size",
             "-ss",
             help="Sliding window step size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_STEP_SIZE_TOKENS,
+    ] = None,
     split_threshold: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--threshold",
             "-t",
             help="Similarity threshold for splitting (0-1, only for sliding_window strategy)",
         ),
-    ] = DEFAULT_SPLITTING_THRESHOLD,
+    ] = None,
     min_segment_length: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-segment",
             "-ms",
             help="Minimum segment length in words (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+    ] = None,
     semantic_chunker_model: Annotated[
         str | None,
         typer.Option(
@@ -820,6 +816,8 @@ def process_text_for_hpo_command(
     meta = service_result["meta"]
     terms = service_result["aggregated_hpo_terms"]
     chunks = service_result["processed_chunks"]
+    family_history_findings = service_result.get("family_history_findings") or []
+    other_person_findings = service_result.get("other_person_findings") or []
 
     if meta.get("extraction_backend") == "llm":
         llm_model = meta.get("llm_model")
@@ -871,6 +869,8 @@ def process_text_for_hpo_command(
         input_text=raw_text,
         phenopacket_sidecar=phenopacket_sidecar,
         phenopacket_sidecar_output_file=phenopacket_sidecar_output_file,
+        family_history_findings=family_history_findings,
+        other_person_findings=other_person_findings,
     )
 
     elapsed_time = time.time() - start_time
@@ -892,9 +892,9 @@ def chunk_text_command(
         ),
     ] = None,
     language: Annotated[
-        str,
+        str | None,
         typer.Option("--language", "-l", help="Language of the text (en, de, etc.)"),
-    ] = "en",
+    ] = None,
     chunking_pipeline_config_file: Annotated[
         Path | None,
         typer.Option(
@@ -912,37 +912,37 @@ def chunk_text_command(
         ),
     ] = DEFAULT_CHUNKING_STRATEGY,
     window_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--window-size",
             "-ws",
             help="Sliding window size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_WINDOW_SIZE_TOKENS,
+    ] = None,
     step_size: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--step-size",
             "-ss",
             help="Sliding window step size in tokens (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_STEP_SIZE_TOKENS,
+    ] = None,
     split_threshold: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--threshold",
             "-t",
             help="Similarity threshold for splitting (0-1, only for sliding_window strategy)",
         ),
-    ] = DEFAULT_SPLITTING_THRESHOLD,
+    ] = None,
     min_segment_length: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--min-segment",
             "-ms",
             help="Minimum segment length in words (only for sliding_window strategy)",
         ),
-    ] = DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+    ] = None,
     semantic_chunker_model: Annotated[
         str | None,
         typer.Option(
@@ -1081,6 +1081,48 @@ def chunk_text_command(
     )
 
 
+def _normalize_term_assertion_status(term_result: dict[str, Any]) -> None:
+    if (
+        "assertion_status" in term_result
+        and term_result["assertion_status"] is not None
+    ):
+        status = term_result["assertion_status"]
+        term_result["assertion_status"] = (
+            status.value if hasattr(status, "value") else str(status)
+        )
+
+
+def _format_rich_summary_term(
+    result: dict[str, Any], *, include_experiencer: bool = False
+) -> dict[str, Any]:
+    _normalize_term_assertion_status(result)
+    item: dict[str, Any] = {
+        "hpo_id": result["id"],
+        "name": result["name"],
+        "confidence": (
+            float(result["score"])
+            if isinstance(result.get("score"), (int, float))
+            else 0.0
+        ),
+        "status": result.get("assertion_status", result.get("status")),
+        "evidence_count": (
+            len(result["chunks"])
+            if isinstance(result.get("chunks"), list)
+            else int(bool(result.get("evidence")))
+        ),
+        "top_evidence_chunk": (
+            result["chunks"][0]
+            if isinstance(result.get("chunks"), list) and result["chunks"]
+            else -1
+        ),
+        **({"modifiers": result["modifiers"]} if "modifiers" in result else {}),
+        **({"warnings": result["warnings"]} if result.get("warnings") else {}),
+    }
+    if include_experiencer and result.get("experiencer"):
+        item["experiencer"] = result["experiencer"]
+    return item
+
+
 def _format_and_output_results(
     chunk_level_results: list[dict],
     term_level_results: list[dict],
@@ -1091,6 +1133,8 @@ def _format_and_output_results(
     input_text: str | None = None,
     phenopacket_sidecar: bool = False,
     phenopacket_sidecar_output_file: Path | None = None,
+    family_history_findings: list[dict] | None = None,
+    other_person_findings: list[dict] | None = None,
 ) -> None:
     """Format and output the HPO extraction results according to the specified format.
 
@@ -1139,19 +1183,7 @@ def _format_and_output_results(
     if output_format == "json_lines":
         # Output each term and its info as a JSON object per line
         for term_result in term_level_results:
-            # Convert assertion_status to string if it's an enum
-            if (
-                "assertion_status" in term_result
-                and term_result["assertion_status"] is not None
-            ):
-                if hasattr(term_result["assertion_status"], "value"):
-                    term_result["assertion_status"] = term_result[
-                        "assertion_status"
-                    ].value
-                else:
-                    term_result["assertion_status"] = str(
-                        term_result["assertion_status"]
-                    )
+            _normalize_term_assertion_status(term_result)
             typer.echo(json.dumps(term_result))
 
         # Output chunk-level results with positions as final JSON object when present.
@@ -1159,15 +1191,16 @@ def _format_and_output_results(
         if chunk_level_results:
             typer.echo(json.dumps({"aggregated_hpo_terms": chunk_level_results}))
 
-    elif output_format == "rich_json_summary":
-        # First convert any AssertionStatus enums to strings
-        for result in term_level_results:
-            if "assertion_status" in result and result["assertion_status"] is not None:
-                if hasattr(result["assertion_status"], "value"):
-                    result["assertion_status"] = result["assertion_status"].value
-                else:
-                    result["assertion_status"] = str(result["assertion_status"])
+        if family_history_findings:
+            for finding in family_history_findings:
+                _normalize_term_assertion_status(finding)
+            typer.echo(json.dumps({"family_history_findings": family_history_findings}))
+        if other_person_findings:
+            for finding in other_person_findings:
+                _normalize_term_assertion_status(finding)
+            typer.echo(json.dumps({"other_person_findings": other_person_findings}))
 
+    elif output_format == "rich_json_summary":
         # Build chunks info with positions from chunk_level_results
         chunks_info = [
             {
@@ -1179,48 +1212,26 @@ def _format_and_output_results(
             for chunk_data in chunk_level_results
         ]
 
-        summary = {
-            "document": {
-                "language": language,
-                "total_chunks": len(processed_chunks),
-                "total_hpo_terms": len(term_level_results),
-                "chunks": chunks_info,
-                "hpo_terms": [
-                    {
-                        "hpo_id": result["id"],
-                        "name": result["name"],
-                        "confidence": (
-                            float(result["score"])
-                            if isinstance(result.get("score"), (int, float))
-                            else 0.0
-                        ),
-                        "status": result.get("assertion_status", result.get("status")),
-                        "evidence_count": (
-                            len(result["chunks"])
-                            if isinstance(result.get("chunks"), list)
-                            else int(bool(result.get("evidence")))
-                        ),
-                        "top_evidence_chunk": (
-                            result["chunks"][0]
-                            if isinstance(result.get("chunks"), list)
-                            and result["chunks"]
-                            else -1
-                        ),
-                        **(
-                            {"modifiers": result["modifiers"]}
-                            if "modifiers" in result
-                            else {}
-                        ),
-                        **(
-                            {"warnings": result["warnings"]}
-                            if result.get("warnings")
-                            else {}
-                        ),
-                    }
-                    for result in term_level_results
-                ],
-            }
+        document_summary: dict[str, Any] = {
+            "language": language,
+            "total_chunks": len(processed_chunks),
+            "total_hpo_terms": len(term_level_results),
+            "chunks": chunks_info,
+            "hpo_terms": [
+                _format_rich_summary_term(result) for result in term_level_results
+            ],
         }
+        if family_history_findings:
+            document_summary["family_history_findings"] = [
+                _format_rich_summary_term(result, include_experiencer=True)
+                for result in family_history_findings
+            ]
+        if other_person_findings:
+            document_summary["other_person_findings"] = [
+                _format_rich_summary_term(result, include_experiencer=True)
+                for result in other_person_findings
+            ]
+        summary = {"document": document_summary}
         # Format the JSON nicely
         formatted_json = json.dumps(summary, indent=2, ensure_ascii=False)
         typer.echo(formatted_json)

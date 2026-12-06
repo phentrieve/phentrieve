@@ -337,7 +337,7 @@ class PhentrieveService {
       standardError.userMessageKey = 'errors.api.network';
     } else if (error.response) {
       standardError.type = 'API_ERROR';
-      const { key, params } = this._getErrorMessageKeyForStatus(error.response.status, '');
+      const { key, params } = this._getErrorMessageKeyForStatus(error.response.status);
       standardError.userMessageKey = key;
       standardError.userMessageParams = params;
       if (
@@ -384,19 +384,16 @@ class PhentrieveService {
   /**
    * Maps HTTP status codes to user-friendly i18n message keys
    * @param {number} status - HTTP status code
-   * @param {string} detail - Additional error details from API
    * @returns {Object} Object with key and params properties
    * @private
    */
-  _getErrorMessageKeyForStatus(status, detail = '') {
+  _getErrorMessageKeyForStatus(status) {
     let key = 'errors.api.unknown';
-    let params = { status, detail: detail || GENERIC_API_DETAIL };
+    const params = { status, detail: GENERIC_API_DETAIL };
 
     switch (status) {
       case 400:
         key = 'errors.api.badRequest';
-        // Optionally, try to parse detail for more specific messages
-        if (detail && detail.toLowerCase().includes('model')) key = 'errors.api.badRequestModel';
         break;
       case 401:
         key = 'errors.api.unauthorized';
@@ -406,7 +403,6 @@ class PhentrieveService {
         break;
       case 404:
         key = 'errors.api.notFound';
-        if (detail && detail.toLowerCase().includes('model')) key = 'errors.api.notFoundModel';
         break;
       case 422:
         key = 'errors.api.validation';

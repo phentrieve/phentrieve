@@ -107,6 +107,11 @@ async def _load_model_in_background(
             "Background task success: Model '%s' loaded and cached.",
             _sanitize(model_name),
         )
+    except asyncio.CancelledError:
+        with _cache_lock:
+            if MODEL_LOADING_STATUS.get(model_name) == "loading":
+                MODEL_LOADING_STATUS[model_name] = "not_loaded"
+        raise
     except Exception as e:
         with _cache_lock:
             MODEL_LOADING_STATUS[model_name] = "failed"
@@ -138,6 +143,7 @@ async def get_sbert_model_dependency(
         logger.debug("API: Returning cached SBERT model: %s", _sanitize(model_name))
         return cached_model
 
+    task_to_wait: asyncio.Task | None = None
     lock = _get_lock_for_model(model_name)
     async with lock:
         # Re-check after acquiring lock
@@ -152,136 +158,117 @@ async def get_sbert_model_dependency(
         current_status = MODEL_LOADING_STATUS.get(model_name, "not_loaded")
 
         if current_status == "loading":
-            # Model is loading - wait for it with timeout
+            loading_task = MODEL_LOADING_TASKS.get(model_name)
+            if loading_task is None:
+                # Task not found but status is loading - advise retry
+                logger.warning(
+                    "API: Model '%s' status is 'loading' but no task found. Advise retry.",
+                    _sanitize(model_name),
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Model '{model_name}' is currently being prepared. Please try again in 30 seconds.",
+                    headers={"Retry-After": "30"},
+                )
             logger.info(
                 "API: Model '%s' is loading. Waiting up to %ss...",
                 _sanitize(model_name),
                 SBERT_LOAD_TIMEOUT,
             )
-            loading_task = MODEL_LOADING_TASKS.get(model_name)
-            if loading_task is not None:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(loading_task),
-                        timeout=SBERT_LOAD_TIMEOUT,
-                    )
-                    # Loading completed successfully, return the model
-                    cached_model = LOADED_SBERT_MODELS.get(model_name)
-                    if cached_model is not None:
-                        logger.info(
-                            "API: Model '%s' finished loading, returning it.",
-                            _sanitize(model_name),
-                        )
-                        return cached_model
-                except asyncio.exceptions.TimeoutError:
-                    logger.warning(
-                        "API: Model '%s' loading timeout (%ss). Loading continues in background.",
+            task_to_wait = loading_task
+        else:
+            if current_status == "failed":
+                failed_at = MODEL_LOAD_FAILED_AT.get(model_name)
+                retry_in = (
+                    MODEL_LOAD_RETRY_COOLDOWN_SECONDS - (time.monotonic() - failed_at)
+                    if failed_at is not None
+                    else 0.0
+                )
+                if retry_in > 0:
+                    logger.error(
+                        "API: Model '%s' failed to load recently; retry allowed in %.0fs.",
                         _sanitize(model_name),
-                        SBERT_LOAD_TIMEOUT,
+                        retry_in,
                     )
                     raise HTTPException(
                         status_code=503,
-                        detail=f"Model '{model_name}' is taking longer than expected to load. Please try again in 30 seconds.",
-                        headers={"Retry-After": "30"},
+                        detail=(
+                            f"Model '{model_name}' failed to load and is unavailable. "
+                            "Please try again later."
+                        ),
+                        headers={"Retry-After": str(max(1, int(retry_in) + 1))},
                     )
-            # Task not found but status is loading - fallback to old behavior
-            logger.warning(
-                "API: Model '%s' status is 'loading' but no task found. Advise retry.",
-                _sanitize(model_name),
-            )
-            raise HTTPException(
-                status_code=503,
-                detail=f"Model '{model_name}' is currently being prepared. Please try again in 30 seconds.",
-                headers={"Retry-After": "30"},
-            )
-
-        if current_status == "failed":
-            failed_at = MODEL_LOAD_FAILED_AT.get(model_name)
-            retry_in = (
-                MODEL_LOAD_RETRY_COOLDOWN_SECONDS - (time.monotonic() - failed_at)
-                if failed_at is not None
-                else 0.0
-            )
-            if retry_in > 0:
-                logger.error(
-                    "API: Model '%s' failed to load recently; retry allowed in %.0fs.",
-                    _sanitize(model_name),
-                    retry_in,
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail=(
-                        f"Model '{model_name}' failed to load and is unavailable. "
-                        "Please try again later."
-                    ),
-                    headers={"Retry-After": str(max(1, int(retry_in) + 1))},
-                )
-            logger.info(
-                "API: Retrying load of previously failed model '%s'.",
-                _sanitize(model_name),
-            )
-
-        # If 'not_loaded', initiate loading
-        logger.info(
-            "API: Initiating background load for SBERT model: %s", _sanitize(model_name)
-        )
-        with _cache_lock:
-            MODEL_LOADING_STATUS[model_name] = "loading"
-
-        # Resolve pinned HF revisions from release policy when model is allowlisted.
-        try:
-            resolved_policy = resolve_retrieval_model_policy(model_name)
-            model_revision = resolved_policy.revision
-            model_code_revision = resolved_policy.code_revision
-        except ValueError:
-            model_revision = None
-            model_code_revision = None
-
-        # Create task and store it for awaiting
-        task = asyncio.create_task(
-            _load_model_in_background(
-                model_name,
-                trust_remote_code,
-                device,
-                revision=model_revision,
-                code_revision=model_code_revision,
-            )
-        )
-        MODEL_LOADING_TASKS[model_name] = task
-
-        # Wait for the model to load with timeout
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=SBERT_LOAD_TIMEOUT)
-            # Loading completed successfully, return the model
-            cached_model = LOADED_SBERT_MODELS.get(model_name)
-            if cached_model is not None:
                 logger.info(
-                    "API: Model '%s' loaded successfully on first request.",
+                    "API: Retrying load of previously failed model '%s'.",
                     _sanitize(model_name),
                 )
-                return cached_model
-            # Edge case: task completed but model not in cache (should not happen)
-            logger.error(
-                "API: Model '%s' loading task completed but model not found in cache.",
+
+            # If 'not_loaded' (or cooldown elapsed), initiate loading
+            logger.info(
+                "API: Initiating background load for SBERT model: %s",
                 _sanitize(model_name),
             )
-            raise HTTPException(
-                status_code=500,
-                detail=f"Model '{model_name}' failed to load due to an internal error.",
+            with _cache_lock:
+                MODEL_LOADING_STATUS[model_name] = "loading"
+
+            # Resolve pinned HF revisions from release policy when model is allowlisted.
+            try:
+                resolved_policy = resolve_retrieval_model_policy(model_name)
+                model_revision = resolved_policy.revision
+                model_code_revision = resolved_policy.code_revision
+            except ValueError:
+                model_revision = None
+                model_code_revision = None
+
+            task_to_wait = asyncio.create_task(
+                _load_model_in_background(
+                    model_name,
+                    trust_remote_code,
+                    device,
+                    revision=model_revision,
+                    code_revision=model_code_revision,
+                )
             )
-        except asyncio.exceptions.TimeoutError:
-            logger.warning(
-                "API: Model '%s' loading timeout (%ss) on first request. Loading continues in background.",
-                _sanitize(model_name),
-                SBERT_LOAD_TIMEOUT,
-            )
-            # Task continues in background - don't cancel it
-            # Inform client to retry
-            raise HTTPException(
-                status_code=503,
-                detail=f"Model '{model_name}' is taking longer than expected to load. Please try again in 30 seconds.",
-                headers={"Retry-After": "30"},
-            )
+            MODEL_LOADING_TASKS[model_name] = task_to_wait
+
+    # Await outside the lock so concurrent callers do not serialize behind the first waiter.
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(task_to_wait),
+            timeout=SBERT_LOAD_TIMEOUT,
+        )
+    except asyncio.exceptions.TimeoutError:
+        logger.warning(
+            "API: Model '%s' loading timeout (%ss). Loading continues in background.",
+            _sanitize(model_name),
+            SBERT_LOAD_TIMEOUT,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Model '{model_name}' is taking longer than expected to load. Please try again in 30 seconds.",
+            headers={"Retry-After": "30"},
+        )
+
+    cached_model = LOADED_SBERT_MODELS.get(model_name)
+    if cached_model is not None:
+        logger.info(
+            "API: Model '%s' finished loading, returning it.",
+            _sanitize(model_name),
+        )
+        return cached_model
+
+    logger.error(
+        "API: Model '%s' loading task completed but model not found in cache.",
+        _sanitize(model_name),
+    )
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            f"Model '{model_name}' failed to load and is unavailable. "
+            "Please try again later."
+        ),
+        headers={"Retry-After": str(int(MODEL_LOAD_RETRY_COOLDOWN_SECONDS))},
+    )
 
 
 async def get_dense_retriever_dependency(
@@ -321,23 +308,13 @@ async def get_dense_retriever_dependency(
             _sanitize(sbert_model_name_for_retriever),
             multi_vector,
         )
-        sbert_instance = await get_sbert_model_dependency(
-            model_name_requested=sbert_model_name_for_retriever,
-            trust_remote_code=model_policy.trust_remote_code,
+        # Verify the Chroma collection exists before paying the cost of loading SBERT weights.
+        connected = await run_in_threadpool(
+            DenseRetriever.connect_collection,
+            model_name=sbert_model_name_for_retriever,
+            multi_vector=multi_vector,
         )
-
-        # Uses internal logic (resolve_data_path -> get_default_index_dir)
-        # to find the index based on environment variables.
-        retriever = await run_in_threadpool(
-            lambda: DenseRetriever.from_model_name(
-                model=sbert_instance,
-                model_name=sbert_model_name_for_retriever,
-                multi_vector=multi_vector,  # Pass multi_vector flag to retriever
-                # No index_dir is passed here.
-            )
-        )
-
-        if not retriever:
+        if connected is None:
             logger.error(
                 "API: Failed to init DenseRetriever for %s. "
                 "Ensure index is built and env vars are set correctly.",
@@ -350,15 +327,27 @@ async def get_dense_retriever_dependency(
                     "is unavailable. Check environment variables and indexes."
                 ),
             )
+        collection, final_index_dir = connected
 
-        index_path = getattr(retriever, "index_base_path", "Path not set")
-        logger.info(
-            "API: DenseRetriever initialized for %s. Index: %s",
-            _sanitize(sbert_model_name_for_retriever),
-            _sanitize(index_path),
-        )
-        with _cache_lock:
-            return LOADED_RETRIEVERS.setdefault(retriever_cache_key, retriever)
+    # Await SBERT load outside retriever_lock so concurrent cold callers share
+    # one wait window instead of serializing N * SBERT_LOAD_TIMEOUT behind it.
+    sbert_instance = await get_sbert_model_dependency(
+        model_name_requested=sbert_model_name_for_retriever,
+        trust_remote_code=model_policy.trust_remote_code,
+    )
+
+    retriever = DenseRetriever(sbert_instance, collection)
+    retriever.model_name = sbert_model_name_for_retriever
+    retriever.index_base_path = final_index_dir
+
+    index_path = getattr(retriever, "index_base_path", "Path not set")
+    logger.info(
+        "API: DenseRetriever initialized for %s. Index: %s",
+        _sanitize(sbert_model_name_for_retriever),
+        _sanitize(index_path),
+    )
+    with _cache_lock:
+        return LOADED_RETRIEVERS.setdefault(retriever_cache_key, retriever)
 
 
 def retriever_cache_key_for(model_name: str, multi_vector: bool) -> str:

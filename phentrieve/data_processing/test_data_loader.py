@@ -83,12 +83,12 @@ def create_sample_test_data(output_file: str | None = None) -> list[dict[str, An
         {
             "description": "Down syndrome with heart defect",
             "text": "Down-Syndrom mit Herzfehler",
-            "expected_hpo_ids": ["HP:0000598", "HP:0001627"],
+            "expected_hpo_ids": ["HP:0001627"],
         },
         {
             "description": "Epilepsy with seizures",
             "text": "Epilepsie mit Anfällen",
-            "expected_hpo_ids": ["HP:0001250", "HP:0001251"],
+            "expected_hpo_ids": ["HP:0001250"],
         },
         {
             "description": "Severe muscular atrophy with hypotonia",

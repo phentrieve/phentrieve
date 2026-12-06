@@ -17,7 +17,7 @@ def _patch_heavy(monkeypatch, captured):
     import phentrieve.retrieval.dense_retriever as dr
     import phentrieve.text_processing.pipeline as pl
 
-    monkeypatch.setattr(emb, "load_embedding_model", lambda name: object())
+    monkeypatch.setattr(emb, "load_embedding_model", lambda name, **_kw: object())
     monkeypatch.setattr(pl, "TextProcessingPipeline", lambda **kw: object())
 
     def fake_from_model_name(*, model, model_name, multi_vector=False, **kw):

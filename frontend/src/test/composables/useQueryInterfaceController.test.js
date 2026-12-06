@@ -242,6 +242,7 @@ describe('useQueryInterfaceController', () => {
     );
 
     const pending = controller.submitQuery();
+    await Promise.resolve();
     expect(state.queryText.value).toBe('');
     controller.cancelQuery();
     await pending;

@@ -6,7 +6,7 @@
           variant="tonal"
           density="comfortable"
           v-bind="props"
-          aria-label="Select language"
+          :aria-label="$t('languageSwitcher.label')"
           color="primary"
           class="language-btn"
         >
@@ -40,6 +40,7 @@
 <script setup>
 import { ref, watch, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { loadLocale } from '@/i18n';
 import { logService } from '@/services/logService'; // Assuming logService is available
 
 const { locale } = useI18n();
@@ -54,9 +55,9 @@ const availableLocales = ref([
 
 const currentLocale = ref(locale.value); // Initialize with current i18n locale
 
-watch(currentLocale, (newLocale) => {
+watch(currentLocale, async (newLocale) => {
   logService.info('Language changed by user', { newLocale });
-  locale.value = newLocale;
+  await loadLocale(newLocale);
   try {
     localStorage.setItem('phentrieve-lang', newLocale);
   } catch (e) {

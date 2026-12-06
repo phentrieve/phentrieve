@@ -259,6 +259,18 @@
       "metadata": {"source": "phentrieve-issue-459", "language": "en", "note": "Finding stays open"}
     },
     {
+      "literal": "normal pressure",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "context-pseudo", "language": "en", "note": "Normal pressure hydrocephalus is not a normal finding"}
+    },
+    {
+      "literal": "clear cell",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "context-pseudo", "language": "en", "note": "Clear cell carcinoma is not a normal finding"}
+    },
+    {
       "literal": "except",
       "category": "TERMINATE",
       "direction": "TERMINATE",

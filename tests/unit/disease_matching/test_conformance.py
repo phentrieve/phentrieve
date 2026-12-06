@@ -1,4 +1,4 @@
-"""Conformance with the frozen VarLens v2 reference output (issue #451).
+"""Conformance with the frozen Resnik v2 reference output.
 
 Needs the HPO v2026-09-01 release files (hp.json, phenotype.hpoa, genes_to_phenotype.txt)
 in ``$PHENTRIEVE_DISEASE_CONFORMANCE_HPO_DIR``; skipped otherwise. The index is built
@@ -26,7 +26,7 @@ REFERENCE = json.loads(
         Path(__file__).resolve().parents[2]
         / "data"
         / "disease_matching"
-        / "varlens_reference.json"
+        / "resnik_reference.json"
     ).read_text()
 )
 HPO_DIR = Path(os.environ.get("PHENTRIEVE_DISEASE_CONFORMANCE_HPO_DIR", "/nonexistent"))

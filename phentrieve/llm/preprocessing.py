@@ -32,7 +32,13 @@ def _status_with_left_context(
 
     start_char = chunk.get("start_char")
     end_char = chunk.get("end_char")
-    if not isinstance(start_char, int) or not isinstance(end_char, int):
+    if (
+        isinstance(start_char, bool)
+        or isinstance(end_char, bool)
+        or not isinstance(start_char, int)
+        or not isinstance(end_char, int)
+        or not (0 <= start_char < end_char <= len(text))
+    ):
         return chunk_status
 
     context_start = max(0, start_char - left_context_chars)

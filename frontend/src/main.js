@@ -1,7 +1,7 @@
 import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router';
-import i18n from './i18n';
+import i18n, { initialLocale, loadLocale } from './i18n';
 
 // Import critical CSS first to optimize rendering
 import './critical.css';
@@ -31,4 +31,10 @@ app.use(i18n);
 const logStore = useLogStore(pinia);
 logService.initStore(logStore);
 
-app.mount('#app');
+if (initialLocale !== 'en') {
+  loadLocale(initialLocale)
+    .catch(() => {})
+    .finally(() => app.mount('#app'));
+} else {
+  app.mount('#app');
+}

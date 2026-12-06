@@ -13,7 +13,12 @@ from typing import Any
 
 from phentrieve.assertion_vocab import UNCERTAIN, canonicalize_assertion, is_excluded
 from phentrieve.config import PHENOTYPE_ROOT
-from phentrieve.llm.evidence_offsets import _normalized as _normalize_for_match
+from phentrieve.llm.evidence_offsets import (
+    _QUOTED_LINE_BREAK_HYPHEN,
+)
+from phentrieve.llm.evidence_offsets import (
+    _normalized as _normalize_for_match,
+)
 from phentrieve.llm.types import LLMExtractionResult
 
 ONTOSPAN_SCHEMA_VERSION = "1.2.0"
@@ -112,7 +117,12 @@ def _declared_matches_slice(declared_text: str | None, doc_slice: str) -> bool:
         return True
     norm_declared, _, _ = _normalize_for_match(declared_text)
     norm_slice, _, _ = _normalize_for_match(doc_slice)
-    return bool(norm_declared) and norm_declared == norm_slice
+    if not norm_declared:
+        return False
+    return (
+        norm_declared == norm_slice
+        or _QUOTED_LINE_BREAK_HYPHEN.sub("", norm_declared) == norm_slice
+    )
 
 
 def _resolve_span_in_canonical(

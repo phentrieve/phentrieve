@@ -1,5 +1,15 @@
 import { ref } from 'vue';
-import { redactPiiFindings, scanPii } from '../pii';
+
+let piiModulePromise = null;
+function loadPiiModule() {
+  if (!piiModulePromise) {
+    piiModulePromise = import('../pii').catch((err) => {
+      piiModulePromise = null;
+      throw err;
+    });
+  }
+  return piiModulePromise;
+}
 
 export function usePiiReviewFlow({ logService = null } = {}) {
   const piiReviewDialogVisible = ref(false);
@@ -15,12 +25,13 @@ export function usePiiReviewFlow({ logService = null } = {}) {
     pendingPiiSubmission.value = null;
   }
 
-  function scanSubmissionForPii({
+  async function scanSubmissionForPii({
     text,
     locale = 'en',
     useTextProcessMode = false,
     isAutoSubmit = false,
   }) {
+    const { scanPii } = await loadPiiModule();
     const scanResult = scanPii(text, { locale });
 
     // Only high-confidence findings interrupt the submission; review-level ones
@@ -55,6 +66,7 @@ export function usePiiReviewFlow({ logService = null } = {}) {
       return null;
     }
 
+    const { redactPiiFindings } = await loadPiiModule();
     const selectedFindings = pending.scanResult.findings.filter((finding) =>
       selectedFindingIds ? selectedFindingIds.includes(finding.id) : finding.confidence === 'high'
     );

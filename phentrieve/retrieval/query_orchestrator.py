@@ -24,6 +24,7 @@ from phentrieve.retrieval.dense_retriever import (
     DenseRetriever,
     calculate_similarity,
 )
+from phentrieve.retrieval.model_policy import lookup_release_model_spec
 from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
 
 # Note: CombinedAssertionDetector is imported lazily when needed
@@ -65,7 +66,7 @@ class _InteractiveState:
         self.query_assertion_detector: Any | None = None  # CombinedAssertionDetector
         # Multi-vector settings
         self.multi_vector: bool = False
-        self.aggregation_strategy: str = "label_synonyms_max"
+        self.aggregation_strategy: str = DEFAULT_AGGREGATION_STRATEGY
         self.component_weights: dict[str, float] | None = None
         self.custom_formula: str | None = None
 
@@ -288,13 +289,10 @@ def process_query(
     """
     all_results = []
 
-    # Detect assertion on the entire original input query if a detector is provided
-    original_query_assertion_status = None
-    original_query_assertion_details = None
-
-    if query_assertion_detector and text:
+    def _detect_assertion(target_text: str) -> tuple[Any, dict[str, Any] | None]:
+        if not (query_assertion_detector and target_text):
+            return None, None
         try:
-            # Explicitly log detector info
             if debug:
                 output_func(
                     f"[DEBUG] Using assertion detector with language: {query_assertion_detector.language}"
@@ -303,49 +301,34 @@ def process_query(
                     f"[DEBUG] Assertion detector config: keyword={query_assertion_detector.enable_keyword}, dependency={query_assertion_detector.enable_dependency}"
                 )
 
-            # Detect assertion status
-            original_query_assertion_status, original_query_assertion_details = (
-                query_assertion_detector.detect(text)
-            )
+            status, details = query_assertion_detector.detect(target_text)
 
-            # Make sure we log a successful detection
-            if original_query_assertion_status:
+            if status:
                 output_func(
-                    f"Query assertion detection enabled (lang: {query_assertion_detector.language}, pref: {query_assertion_detector.preference})"
+                    f"Query assertion detection enabled (lang: {query_assertion_detector.language}, pref: {getattr(query_assertion_detector, 'preference', 'keyword')})"
                 )
 
-            # Log detailed information
             if debug:
                 output_func(
-                    f"[DEBUG] Query: '{text}' - Raw assertion result: {original_query_assertion_status}"
+                    f"[DEBUG] Query: '{target_text}' - Raw assertion result: {status}"
                 )
+                output_func(f"[DEBUG] Assertion status type: {type(status)}")
                 output_func(
-                    f"[DEBUG] Assertion status type: {type(original_query_assertion_status)}"
+                    f"[DEBUG] Assertion value: {status.value if status else 'None'}"
                 )
-                output_func(
-                    f"[DEBUG] Assertion value: {original_query_assertion_status.value if original_query_assertion_status else 'None'}"
-                )
-                output_func(
-                    f"[DEBUG] Assertion details: {original_query_assertion_details}"
-                )
+                output_func(f"[DEBUG] Assertion details: {details}")
+            return status, details
         except Exception as e:
             if debug:
                 output_func(f"[DEBUG] Error during assertion detection: {str(e)}")
                 import traceback
 
                 traceback.print_exc()
-            # Ensure we have a fallback
-            original_query_assertion_status = None
-            original_query_assertion_details = {"error": str(e)}
+            return None, {"error": str(e)}
 
     # Lazy import: assertion_detection pulls in spaCy
     from phentrieve.text_processing.assertion_detection import (
         retrieval_text_for_assertion,
-    )
-
-    # Whole-text queries embed a negated concept without its cue ("no X" -> "X")
-    retrieval_text = retrieval_text_for_assertion(
-        text, original_query_assertion_status, original_query_assertion_details
     )
 
     # If sentence_mode is True, split the text into sentences and process each one separately
@@ -356,51 +339,56 @@ def process_query(
         if debug:
             output_func(f"[DEBUG] Split into {len(sentences)} sentences")
 
-        for i, sentence in enumerate(sentences):
-            if debug:
-                output_func(f"[DEBUG] Processing sentence {i + 1}: {sentence}")
+        if sentences:
+            sent_assertions: list[tuple[Any, dict[str, Any] | None]] = []
+            sent_retrieval_texts: list[str] = []
+            for i, sentence in enumerate(sentences):
+                if debug:
+                    output_func(f"[DEBUG] Processing sentence {i + 1}: {sentence}")
+                sent_status, sent_details = _detect_assertion(sentence)
+                sent_assertions.append((sent_status, sent_details))
+                sent_retrieval_texts.append(
+                    retrieval_text_for_assertion(sentence, sent_status, sent_details)
+                )
 
-            # Multi-vector query path for sentence mode (Issue #136)
             if multi_vector:
-                results = _execute_multi_vector_query(
-                    retriever=retriever,
-                    text=sentence,
-                    num_results=num_results,
+                batch_results = retriever.query_batch_multi_vector(
+                    sent_retrieval_texts,
+                    n_results=num_results,
                     aggregation_strategy=aggregation_strategy,
                     component_weights=component_weights,
                     custom_formula=custom_formula,
                 )
+            else:
+                batch_results = retriever.query_batch(
+                    sent_retrieval_texts, n_results=num_results * 2
+                )
 
+            for sentence, (sent_status, sent_details), results in zip(
+                sentences, sent_assertions, batch_results, strict=False
+            ):
                 formatted = format_results(
                     results=results,
                     threshold=similarity_threshold,
                     max_results=num_results,
                     query=sentence,
-                    original_query_assertion_status=original_query_assertion_status,
-                    original_query_assertion_details=original_query_assertion_details,
+                    original_query_assertion_status=sent_status,
+                    original_query_assertion_details=sent_details,
                 )
                 if formatted and formatted["results"]:
                     all_results.append(formatted)
-                continue  # Skip the single-vector path
-
-            results = retriever.query(sentence, n_results=num_results * 2)
-            formatted = format_results(
-                results=results,
-                threshold=similarity_threshold,
-                max_results=num_results,
-                query=sentence,
-                original_query_assertion_status=original_query_assertion_status,
-                original_query_assertion_details=original_query_assertion_details,
-            )
-
-            # Only add if we have valid results
-            if formatted and formatted["results"]:
-                all_results.append(formatted)
 
         # If we have no results at all, try processing the whole text
         if not all_results:
             if debug:
                 output_func("[DEBUG] No results from sentence mode, trying full text")
+
+            original_query_assertion_status, original_query_assertion_details = (
+                _detect_assertion(text)
+            )
+            retrieval_text = retrieval_text_for_assertion(
+                text, original_query_assertion_status, original_query_assertion_details
+            )
 
             # Multi-vector fallback path (Issue #136)
             if multi_vector:
@@ -443,6 +431,13 @@ def process_query(
 
         return all_results
     else:
+        original_query_assertion_status, original_query_assertion_details = (
+            _detect_assertion(text)
+        )
+        # Whole-text queries embed a negated concept without its cue ("no X" -> "X")
+        retrieval_text = retrieval_text_for_assertion(
+            text, original_query_assertion_status, original_query_assertion_details
+        )
         # Process the entire text at once
         if debug:
             output_func(f"[DEBUG] Processing complete text: {text[:50]}...")
@@ -580,10 +575,22 @@ def orchestrate_query(
 
     try:
         # Load embedding model
+        release_spec = lookup_release_model_spec(model_name)
         model = load_embedding_model(
             model_name=model_name,
-            trust_remote_code=trust_remote_code,
+            trust_remote_code=(
+                trust_remote_code
+                or (
+                    release_spec.trust_remote_code
+                    if release_spec is not None
+                    else False
+                )
+            ),
             device=device,
+            revision=release_spec.revision if release_spec is not None else None,
+            code_revision=(
+                release_spec.code_revision if release_spec is not None else None
+            ),
         )
 
         # Initialize retriever (use multi-vector index if requested)

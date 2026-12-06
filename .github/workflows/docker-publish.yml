@@ -149,6 +149,73 @@ jobs:
           sarif_file: 'trivy-api-results.sarif'
           category: 'trivy-api'
 
+      - name: Smoke-test API image (before push)
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh "$IMAGE_REF" -c \
+            'phentrieve --version && python -c "import api.main, langdetect, de_core_news_sm, en_core_web_sm" &&
+             python -c "import importlib.util as u, torch; assert torch.__version__.endswith(\"+cpu\"), torch.__version__; assert not (u.find_spec(\"nvidia\") or u.find_spec(\"triton\")), \"CUDA wheels in image\""'
+
+          cname="phentrieve-api-publish-smoke-$$"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs "$cname" || true; fi; docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$cname" \
+            --read-only \
+            --user 10001:10001 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:uid=10001,gid=10001,mode=1777,size=256M \
+            --tmpfs /app/.cache:uid=10001,gid=10001,mode=0755,size=3G \
+            --tmpfs /phentrieve_data_mount:uid=10001,gid=10001,mode=0755,size=1G \
+            -e ENABLE_MCP_HTTP=true \
+            -e SBERT_LOAD_TIMEOUT=150 \
+            -p 127.0.0.1:18000:8000 \
+            "$IMAGE_REF"
+
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/api/v1/health | grep -q '"healthy"'; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "::error::API container failed read-only boot health check"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18000/api/v1/info | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          count = data.get("hpo_data_status", {}).get("term_count") or 0
+          assert count > 10000, f"Unexpected HPO term_count: {count}"
+          print(f"Live read-only boot verified: term_count={count}")
+          '
+
+          curl -fsS --max-time 180 -X POST http://127.0.0.1:18000/api/v1/query/ \
+            -H 'Content-Type: application/json' \
+            -d '{"text": "seizures", "num_results": 3}' | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          ids = [item.get("hpo_id") for item in data.get("results", [])[:3]]
+          assert "HP:0001250" in ids, f"Expected HP:0001250 in top-3 query results, got {ids}"
+          print(f"Clinical query smoke verified: top3={ids}")
+          '
+
+          curl -fsS --max-time 180 -X POST http://127.0.0.1:18000/api/v1/text/process \
+            -H 'Content-Type: application/json' \
+            -d '{"text": "There is no nystagmus.", "language": "en"}' | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          terms = data.get("aggregated_hpo_terms", [])
+          match = next((t for t in terms if (t.get("hpo_id") or t.get("id")) == "HP:0000639"), None)
+          assert match is not None, f"Expected HP:0000639 in aggregated_hpo_terms, got {terms}"
+          status = str(match.get("status", "")).lower()
+          assert status in {"negated", "absent"}, f"Expected negated/absent status for HP:0000639, got {match}"
+          print(f"Clinical negation smoke verified: HP:0000639 status={status}")
+          '
+
       - name: Push verified API image & buildcache
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -268,6 +335,43 @@ jobs:
         with:
           sarif_file: 'trivy-frontend-results.sarif'
           category: 'trivy-frontend'
+
+      - name: Smoke-test Frontend image (before push)
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cname="phentrieve-frontend-publish-smoke-$$"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs "$cname" || true; fi; docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$cname" \
+            --read-only \
+            --user 101:101 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --add-host phentrieve_api:127.0.0.1 \
+            --tmpfs /tmp:uid=101,gid=101,mode=1777,size=10M \
+            --tmpfs /var/cache/nginx:uid=101,gid=101,mode=0755,size=50M \
+            --tmpfs /var/run:uid=101,gid=101,mode=0755,size=10M \
+            -p 127.0.0.1:18080:8080 \
+            "$IMAGE_REF"
+
+          ready=false
+          for _ in $(seq 1 15); do
+            if [ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health || true)" = "200" ]; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "::error::Frontend container failed read-only boot health check"
+            exit 1
+          fi
+
+          body="$(curl -fsS http://127.0.0.1:18080/)"
+          printf '%s' "$body" | grep -qi '<!doctype html'
+          ! printf '%s' "$body" | grep -qi 'Welcome to nginx'
+          echo "Frontend read-only container smoke verified"
 
       - name: Push verified Frontend image & buildcache
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

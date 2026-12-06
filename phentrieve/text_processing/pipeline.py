@@ -20,6 +20,8 @@ from phentrieve.text_processing.assertion_detection import (
     pseudo_cue_spans,
 )
 from phentrieve.text_processing.chunkers import (
+    _FINE_GRAINED_ABBR_PATTERN,
+    _FINE_GRAINED_DECIMAL_PATTERN,
     NoOpChunker,
     TextChunker,
 )
@@ -87,11 +89,20 @@ def _cue_spans(text_lower: str, cues: tuple[str, ...]) -> list[tuple[int, int]]:
     return sorted(spans)
 
 
+def _mask_non_sentence_periods(text: str) -> str:
+    """Replace periods inside abbreviations and decimals with spaces (same length)."""
+    text = _FINE_GRAINED_ABBR_PATTERN.sub(lambda m: m.group(0).replace(".", " "), text)
+    return _FINE_GRAINED_DECIMAL_PATTERN.sub(
+        lambda m: m.group(0).replace(".", " "), text
+    )
+
+
 class _SentenceContext:
     """Cue and parse lookups over the sentences of one document (#400)."""
 
     def __init__(self, text: str, language: str, pseudo_spans: list[tuple[int, int]]):
         self.text = text
+        self._break_text = _mask_non_sentence_periods(text)
         self.lower = text.lower()
         # "not only" / "cannot be ruled out" hold no usable cue
         for start, end in pseudo_spans:
@@ -105,7 +116,7 @@ class _SentenceContext:
         self._docs: dict[int, Any] = {}
 
     def sentence_start(self, pos: int) -> int:
-        return max(self.text.rfind(t, 0, pos) for t in _SENTENCE_BREAKS) + 1
+        return max(self._break_text.rfind(t, 0, pos) for t in _SENTENCE_BREAKS) + 1
 
     def cues(
         self, cues: tuple[str, ...], start: int, end: int
@@ -121,7 +132,11 @@ class _SentenceContext:
         sent_start = self.sentence_start(start)
         if sent_start not in self._docs:
             sent_end = min(
-                (i for t in _SENTENCE_BREAKS if (i := self.text.find(t, start)) >= 0),
+                (
+                    i
+                    for t in _SENTENCE_BREAKS
+                    if (i := self._break_text.find(t, start)) >= 0
+                ),
                 default=len(self.text),
             )
             self._docs[sent_start] = self.nlp(self.text[sent_start:sent_end])
@@ -147,6 +162,14 @@ class _SentenceContext:
         """
         if self.lower[start:end] in _HISTORY_CUES:
             return False  # "Family history reports ..." is no person
+        if self.nlp is None:
+            # shortcut: without spaCy, inflected reporting verbs are not detected; install the language's spaCy model to enable
+            return bool(
+                _cue_spans(
+                    self.lower[self.sentence_start(start) : start],
+                    tuple(_SOURCE_LEMMAS),
+                )
+            )
         for token in self.tokens(start, end):
             head = token.head
             # German separable verbs: "gibt ... an" -> "angeben".
@@ -179,8 +202,7 @@ def _propagate_list_negation(
     it when both are in the same sentence and the text between holds no scope
     terminator (but, however, ...) and no new clause.
     """
-    if context.nlp is None:
-        return
+    # shortcut: without spaCy, finite-verb clause boundaries and verb-ending chunks are not detected; install the language's spaCy model to enable
     for idx in range(1, len(chunks)):
         prev, chunk = chunks[idx - 1], chunks[idx]
         (prev_start, prev_end), (start, end) = spans[idx - 1], spans[idx]
@@ -203,11 +225,10 @@ def _propagate_list_negation(
             if (
                 not cue_spans
                 or context.cues(context.terminate, cue_spans[-1][1], prev_end)
-                or not prev_tokens
-                or prev_tokens[-1].pos_ in ("VERB", "AUX")
+                or (prev_tokens and prev_tokens[-1].pos_ in ("VERB", "AUX"))
             ):
                 continue
-        between = context.text[prev_end:start]
+        between = context._break_text[prev_end:start]
         if (
             any(t in between for t in _SENTENCE_BREAKS)
             or context.cues(context.terminate, prev_end, end)
@@ -237,7 +258,7 @@ def _mark_family_experiencer(
     shortcut: cue-after-finding ("scoliosis in his brother") and other people
     (donor, neighbour) are not detected; extend the rules if that matters.
     """
-    if context.nlp is None or not context.family:
+    if not context.family:
         return
     for chunk, (start, end) in zip(chunks, spans, strict=True):
         if start < 0:
@@ -504,6 +525,7 @@ class TextProcessingPipeline:
         processed_chunks_with_assertion: list[dict[str, Any]] = []
         assertion_inputs: list[str] = []
         chunk_document_spans: list[tuple[int, int]] = []
+        break_text = _mask_non_sentence_periods(document_text)
         search_start = 0  # Track position for sequential search (handles duplicates)
 
         for idx, final_text_chunk in enumerate(final_raw_chunks_text_only):
@@ -523,7 +545,7 @@ class TextProcessingPipeline:
                 # (where a stripped leading cue lives), bounded by the previous
                 # chunk (search_start) and the current sentence so a following
                 # concept's cue is not pulled into this chunk's scope.
-                gap = document_text[search_start:start_char]
+                gap = break_text[search_start:start_char]
                 last_terminator = max(
                     (gap.rfind(t) for t in _SENTENCE_BREAKS),
                     default=-1,

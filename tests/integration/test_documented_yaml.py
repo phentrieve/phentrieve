@@ -35,12 +35,18 @@ def test_yaml_blocks_present():
     assert len(blocks) >= 2, "Expected at least two YAML examples in the doc"
 
 
-@pytest.mark.parametrize("block_idx", range(20))  # bounded loop
-def test_each_yaml_block_parses(block_idx: int):
-    blocks = _extract_yaml_blocks(DOC.read_text())
-    if block_idx >= len(blocks):
-        pytest.skip(f"No block at index {block_idx}")
-    raw = pyyaml.safe_load(blocks[block_idx])
+_DOC_BLOCKS = (
+    list(enumerate(_extract_yaml_blocks(DOC.read_text()))) if DOC.exists() else []
+)
+
+
+@pytest.mark.parametrize(
+    ("block_idx", "block"),
+    _DOC_BLOCKS,
+    ids=[f"block_{idx}" for idx, _ in _DOC_BLOCKS],
+)
+def test_each_yaml_block_parses(block_idx: int, block: str):
+    raw = pyyaml.safe_load(block)
     assert raw is not None, f"Block {block_idx} parsed as None"
     # Wrap in a profiles: dict if not already a top-level shape.
     if "profiles" in raw:
@@ -73,12 +79,20 @@ def test_adaptive_yaml_blocks_present():
     )
 
 
-@pytest.mark.parametrize("block_idx", range(20))  # bounded loop
-def test_each_adaptive_yaml_block_parses(block_idx: int):
-    blocks = _extract_yaml_blocks(ADAPTIVE_DOC.read_text())
-    if block_idx >= len(blocks):
-        pytest.skip(f"No block at index {block_idx}")
-    raw = pyyaml.safe_load(blocks[block_idx])
+_ADAPTIVE_BLOCKS = (
+    list(enumerate(_extract_yaml_blocks(ADAPTIVE_DOC.read_text())))
+    if ADAPTIVE_DOC.exists()
+    else []
+)
+
+
+@pytest.mark.parametrize(
+    ("block_idx", "block"),
+    _ADAPTIVE_BLOCKS,
+    ids=[f"block_{idx}" for idx, _ in _ADAPTIVE_BLOCKS],
+)
+def test_each_adaptive_yaml_block_parses(block_idx: int, block: str):
+    raw = pyyaml.safe_load(block)
     assert raw is not None, f"Block {block_idx} parsed as None"
 
     if "profiles" in raw:

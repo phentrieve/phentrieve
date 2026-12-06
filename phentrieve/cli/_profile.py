@@ -61,8 +61,8 @@ def _is_default_source(ctx: click.Context, param: click.Parameter) -> bool:
 # YAML keys for the extraction-block options use the SHORT names that
 # phentrieve/config.py:514-525 already reads (chunk_threshold, min_confidence,
 # assertion_preference) - NOT the longer Profile field names.
-_OPTION_RESOLUTION_MAP: dict[str, tuple[str | tuple[str, ...], str]] = {
-    "language": ("default_language", "DEFAULT_LANGUAGE"),
+_OPTION_RESOLUTION_MAP: dict[str, tuple[str | tuple[str, ...], str | None]] = {
+    "language": ("default_language", None),
     "model_name": ("default_model", "DEFAULT_MODEL"),
     "retrieval_model": ("default_model", "DEFAULT_MODEL"),
     "semantic_chunker_model": ("default_model", "DEFAULT_MODEL"),
@@ -160,9 +160,10 @@ def _resolve_option_value(
                 else f"yaml:{'.'.join(yaml_path)}"
             )
             return yaml_value, label
-        const_value = getattr(_config, const_name, None)
-        if const_value is not None:
-            return const_value, f"const:{const_name}"
+        if const_name is not None:
+            const_value = getattr(_config, const_name, None)
+            if const_value is not None:
+                return const_value, f"const:{const_name}"
 
     return None
 

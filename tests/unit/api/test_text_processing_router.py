@@ -272,6 +272,10 @@ def test_text_processing_router_can_mark_standard_fallback_after_llm_exhaustion(
         AsyncMock(return_value=MagicMock(model_name="FremyCompany/BioLORD-2023-M")),
     )
     monkeypatch.setattr(
+        "api.services.text_processing_context.detect_language",
+        lambda _text, default_lang="en": "en",
+    )
+    monkeypatch.setattr(
         "api.services.text_processing_context.get_sbert_model_dependency",
         AsyncMock(return_value=MagicMock(model_name="FremyCompany/BioLORD-2023-M")),
     )
@@ -609,6 +613,10 @@ def test_text_processing_router_returns_standard_extraction_backend_contract(
     client, monkeypatch
 ):
     monkeypatch.setattr(
+        "api.services.text_processing_context.detect_language",
+        lambda _text, default_lang="en": "en",
+    )
+    monkeypatch.setattr(
         "api.services.text_processing_context.get_sbert_model_dependency",
         AsyncMock(return_value=MagicMock(model_name="FremyCompany/BioLORD-2023-M")),
     )
@@ -705,20 +713,15 @@ class TestGetChunkingConfigForApi:
         assert len(config) > 0
         assert all(isinstance(c, dict) for c in config)
 
-    def test_unknown_strategy_uses_default(self):
-        """Test unknown strategy falls back to default."""
-        # Arrange
-        request = TextProcessingRequest(
-            text_content="test text",
-            chunking_strategy="unknown_nonexistent_strategy",
-        )
+    def test_unknown_strategy_is_rejected(self):
+        """Unknown chunking strategies are rejected by schema validation."""
+        from pydantic import ValidationError
 
-        # Act
-        config = get_chunking_config_for_api(request)
-
-        # Assert - should return valid config (default)
-        assert isinstance(config, list)
-        assert len(config) > 0
+        with pytest.raises(ValidationError, match="Unsupported chunking_strategy"):
+            TextProcessingRequest(
+                text_content="test text",
+                chunking_strategy="unknown_nonexistent_strategy",
+            )
 
     def test_custom_sliding_window_parameters_applied(self):
         """Test custom sliding window parameters are applied correctly."""

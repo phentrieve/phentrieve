@@ -10,7 +10,7 @@
       <router-view v-slot="{ Component }">
         <component :is="Component" />
       </router-view>
-      <LogViewer />
+      <LogViewer v-if="logStore.isViewerVisible" />
     </v-main>
 
     <v-footer app class="d-flex justify-space-between pa-2" style="z-index: 1" role="contentinfo">
@@ -30,7 +30,7 @@
                 color="primary"
                 size="small"
                 class="mr-1"
-                aria-label="View disclaimer information"
+                :aria-label="$t('app.footer.disclaimerTooltip')"
                 @click="showDisclaimerDialog"
               >
                 <v-icon>mdi-scale-balance</v-icon>
@@ -55,7 +55,11 @@
                     size="small"
                     color="success"
                     class="mr-2"
-                    aria-label="Disclaimer acknowledged"
+                    :aria-label="
+                      $t('app.footer.disclaimerAcknowledgedTooltip', {
+                        date: disclaimerStore.formattedAcknowledgmentDate,
+                      })
+                    "
                   >
                     mdi-check-circle
                   </v-icon>
@@ -83,7 +87,7 @@
               color="primary"
               size="small"
               class="mr-2"
-              aria-label="Start guided tutorial"
+              :aria-label="$t('app.footer.tutorialTooltip')"
               @click="startTutorial"
             >
               <v-icon>mdi-hand-pointing-up</v-icon>
@@ -104,7 +108,7 @@
               size="small"
               class="mr-2"
               :to="{ name: 'faq' }"
-              aria-label="View frequently asked questions"
+              :aria-label="$t('app.footer.faqTooltip')"
             >
               <v-icon>mdi-help-circle-outline</v-icon>
             </v-btn>
@@ -124,7 +128,7 @@
                 color="primary"
                 size="small"
                 class="mr-2"
-                aria-label="Toggle log viewer"
+                :aria-label="$t('app.footer.logsTooltip')"
                 @click="logStore.toggleViewer"
               >
                 <v-icon>mdi-text-box-search-outline</v-icon>
@@ -146,7 +150,7 @@
                 rel="noopener noreferrer"
                 variant="text"
                 color="primary"
-                aria-label="View Phentrieve project on GitHub"
+                :aria-label="$t('app.footer.githubTooltip')"
                 class="mr-1"
               />
             </template>
@@ -166,7 +170,7 @@
                 rel="noopener noreferrer"
                 variant="text"
                 color="primary"
-                aria-label="View project documentation"
+                :aria-label="$t('app.footer.docsTooltip')"
                 class="mr-1"
               />
             </template>
@@ -186,7 +190,7 @@
                 rel="noopener noreferrer"
                 variant="text"
                 color="primary"
-                aria-label="View project license"
+                :aria-label="$t('app.footer.licenseTooltip')"
                 class="mr-1"
               />
             </template>
@@ -208,7 +212,7 @@
                 rel="noopener noreferrer"
                 variant="text"
                 color="primary"
-                aria-label="Open the API documentation (OpenAPI)"
+                :aria-label="$t('app.footer.apiTooltip')"
                 class="mr-1"
               />
             </template>
@@ -226,7 +230,7 @@
                 :to="{ name: 'connect' }"
                 variant="text"
                 color="primary"
-                aria-label="Connect an AI agent via MCP"
+                :aria-label="$t('app.footer.mcpTooltip')"
                 class="mr-1"
               />
             </template>
@@ -264,7 +268,11 @@
             />
           </v-list>
         </v-menu>
-        <v-tooltip location="top" text="Version & API Status" aria-label="Version & API Status">
+        <v-tooltip
+          location="top"
+          :text="$t('app.footer.versionTooltip')"
+          :aria-label="$t('app.footer.versionTooltip')"
+        >
           <template #activator="{ props }">
             <v-btn
               v-bind="props"
@@ -272,7 +280,7 @@
               variant="text"
               size="small"
               :color="apiConnected ? 'primary' : 'error'"
-              aria-label="View version and connection status"
+              :aria-label="$t('app.footer.versionTooltip')"
               @click="showVersionDialog = true"
             >
               <v-badge :color="apiConnected ? 'success' : 'error'" dot offset-x="-2" offset-y="-2">
@@ -291,19 +299,24 @@
     />
 
     <!-- Tutorial Overlay -->
-    <TutorialOverlay :visible="tutorialVisible" @update:visible="tutorialVisible = $event" />
+    <TutorialOverlay
+      v-if="tutorialVisible"
+      :visible="tutorialVisible"
+      @update:visible="tutorialVisible = $event"
+    />
 
     <!-- Version & Connection Status Dialog -->
     <v-dialog v-model="showVersionDialog" max-width="400">
       <v-card>
         <v-card-title class="d-flex align-center">
           <v-icon class="mr-2">mdi-package-variant</v-icon>
-          Version Information
+          {{ $t('app.versionDialog.title') }}
           <v-spacer />
           <v-btn
             icon="mdi-refresh"
             variant="text"
             size="small"
+            :aria-label="$t('app.versionDialog.refresh')"
             :loading="loadingVersions"
             @click="refreshVersions"
           />
@@ -318,7 +331,11 @@
               <v-icon size="small" start>
                 {{ apiConnected ? 'mdi-lan-connect' : 'mdi-lan-disconnect' }}
               </v-icon>
-              API {{ apiConnected ? 'Online' : 'Offline' }}
+              {{
+                apiConnected
+                  ? $t('app.versionDialog.apiOnline')
+                  : $t('app.versionDialog.apiOffline')
+              }}
               <span v-if="apiConnected && responseTime" class="ml-1"> ({{ responseTime }}ms) </span>
             </v-chip>
           </div>
@@ -354,7 +371,7 @@
 
           <!-- Environment -->
           <div class="d-flex align-center justify-space-between">
-            <span class="text-caption">Environment:</span>
+            <span class="text-caption">{{ $t('app.versionDialog.environment') }}:</span>
             <v-chip :color="getEnvironmentColor(environment)" size="small" label>
               {{ environment }}
             </v-chip>
@@ -363,7 +380,7 @@
 
         <v-card-actions>
           <v-spacer />
-          <v-btn text @click="showVersionDialog = false">Close</v-btn>
+          <v-btn text @click="showVersionDialog = false">{{ $t('common.close') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -371,6 +388,7 @@
 </template>
 
 <script>
+import { defineAsyncComponent } from 'vue';
 import { useDisclaimerStore } from './stores/disclaimer';
 import { useLogStore } from './stores/log';
 import { useConversationStore } from './stores/conversation';
@@ -381,13 +399,14 @@ import { GITHUB_REPO_URL } from './constants/urls';
 import { API_URL } from './services/apiClient';
 import { useVersionCheck } from './composables/useVersionCheck';
 import DisclaimerDialog from './components/DisclaimerDialog.vue';
-import LogViewer from './components/LogViewer.vue';
 import LanguageSwitcher from './components/LanguageSwitcher.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
-import TutorialOverlay from './components/TutorialOverlay.vue';
 import ConversationSettings from './components/ConversationSettings.vue';
 import AccountButton from './components/auth/AccountButton.vue';
 import { useAuthStore } from './stores/auth';
+
+const LogViewer = defineAsyncComponent(() => import('./components/LogViewer.vue'));
+const TutorialOverlay = defineAsyncComponent(() => import('./components/TutorialOverlay.vue'));
 
 export default {
   name: 'App',
@@ -540,18 +559,22 @@ export default {
       tutorialService.onComplete(() => {
         // Add a slight delay before closing panels to ensure they're properly detected
         setTimeout(() => {
-          this.closeAnyOpenPanels();
-          this.tutorialVisible = false;
-          logService.info('Tutorial completed and panels closed');
+          if (!tutorialService.isRunning()) {
+            this.closeAnyOpenPanels();
+            this.tutorialVisible = false;
+            logService.info('Tutorial completed and panels closed');
+          }
         }, 300);
       });
 
       tutorialService.onSkip(() => {
         // Add a slight delay before closing panels to ensure they're properly detected
         setTimeout(() => {
-          this.closeAnyOpenPanels();
-          this.tutorialVisible = false;
-          logService.info('Tutorial skipped and panels closed');
+          if (!tutorialService.isRunning()) {
+            this.closeAnyOpenPanels();
+            this.tutorialVisible = false;
+            logService.info('Tutorial skipped and panels closed');
+          }
         }, 300);
       });
 

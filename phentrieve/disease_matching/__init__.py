@@ -2,10 +2,9 @@
 
 Research use only. Scores are raw, uncalibrated phenotype similarity, not probabilities.
 
-The scorer is Phentrieve's own copy of the issue #451 proof-of-concept port of the VarLens
-phenotype scoring v2 at its shipped setting. The disease index adds, to each OMIM disease, the
-HPOA annotations of its MONDO-equivalent ORPHA entries (see
-``.planning/specs/2026-11-23-disease-ranking-design.md``).
+The scorer implements Phentrieve's Resnik phenotype scoring v2 algorithm. The disease
+index adds, to each OMIM disease, the HPOA annotations of its MONDO-equivalent ORPHA
+entries (see ``.planning/specs/2026-11-23-disease-ranking-design.md``).
 """
 
 from phentrieve.disease_matching.index import (

@@ -68,7 +68,7 @@ def test_make_test_ci_uses_separate_worker_cap_and_no_html_coverage() -> None:
     assert "PYTEST_CI_WORKERS ?=" in makefile
     assert "PYTEST_DIST ?= loadscope" in makefile
     assert "PYTEST_OUTPUT ?= -q" in makefile
-    assert "PYTEST_COV_FAIL_UNDER ?= 40" in makefile
+    assert "PYTEST_COV_FAIL_UNDER ?= 80" in makefile
     assert "PYTEST_COV_TERM_REPORT ?= term:skip-covered" in makefile
     assert "pytest $(PYTEST_PATHS)" in recipe
     assert "$(PYTEST_OUTPUT)" in recipe

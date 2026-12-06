@@ -469,11 +469,20 @@ class CorpusExtractionMetrics:
             "f1": [],
         }
 
+        if self.averaging == "micro":
+            compute_fn = self._compute_micro
+        elif self.averaging == "macro":
+            compute_fn = self._compute_macro
+        elif self.averaging == "weighted":
+            compute_fn = self._compute_weighted
+        else:
+            raise ValueError(f"Unknown averaging strategy: {self.averaging}")
+
         rng = random.Random(seed)  # noqa: S311
         for _ in range(n_bootstrap):
             # Sample with replacement (S311: crypto not needed for statistical sampling)
             sample = rng.choices(results, k=len(results))  # noqa: S311
-            metrics = self._compute_micro(sample)
+            metrics = compute_fn(sample)
 
             bootstrap_metrics["precision"].append(metrics["precision"])
             bootstrap_metrics["recall"].append(metrics["recall"])

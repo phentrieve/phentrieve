@@ -3,7 +3,10 @@
 from dataclasses import dataclass
 
 from phentrieve.config import BENCHMARK_MODELS, DEFAULT_MODEL
-from phentrieve.data_processing.release_contract import DATA_RELEASE_MODELS
+from phentrieve.data_processing.release_contract import (
+    DATA_RELEASE_MODELS,
+    ModelReleaseSpec,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,14 @@ def allowed_retrieval_model_names() -> tuple[str, ...]:
     return tuple(dict.fromkeys([DEFAULT_MODEL, *BENCHMARK_MODELS]))
 
 
+def lookup_release_model_spec(model_name: str) -> ModelReleaseSpec | None:
+    """Look up a pinned release model spec by name without rejecting unlisted models."""
+    return next(
+        (model for model in DATA_RELEASE_MODELS if model.name == model_name),
+        None,
+    )
+
+
 def resolve_retrieval_model_policy(model_name: str | None) -> RetrievalModelPolicy:
     """Resolve a request model name to a server-owned retrieval model policy."""
     resolved_model_name = model_name or DEFAULT_MODEL
@@ -32,10 +43,7 @@ def resolve_retrieval_model_policy(model_name: str | None) -> RetrievalModelPoli
             f"Allowed values: {allowed}."
         )
 
-    release_spec = next(
-        (model for model in DATA_RELEASE_MODELS if model.name == resolved_model_name),
-        None,
-    )
+    release_spec = lookup_release_model_spec(resolved_model_name)
     return RetrievalModelPolicy(
         model_name=resolved_model_name,
         trust_remote_code=(

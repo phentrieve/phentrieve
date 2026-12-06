@@ -9,11 +9,10 @@ fall back to the defaults defined in this module.
 """
 
 import copy
-import functools
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from phentrieve.modifier_models import CURIE_PATTERN
 
@@ -366,13 +365,17 @@ DEFAULT_DATA_RELEASE_REPOSITORY = "phentrieve/phentrieve-data"
 # =============================================================================
 
 
-@functools.lru_cache(maxsize=1)
-def _load_yaml_config() -> dict:
+class _YamlConfigLoader(Protocol):
+    def __call__(self) -> dict[Any, Any]: ...
+    def cache_clear(self) -> None: ...
+
+
+def _load_yaml_config_impl() -> dict[Any, Any]:
     """
     Load configuration from phentrieve.yaml.
 
     Uses lazy import to avoid circular dependency with utils module.
-    Cached to load only once per Python session.
+    Caching is owned by load_user_config() to avoid a stale double cache.
 
     Returns:
         dict: Configuration dictionary from YAML, or empty dict if not found
@@ -390,6 +393,16 @@ def _load_yaml_config() -> dict:
             f"Failed to load configuration: {e}. Using defaults."
         )
         return {}
+
+
+def _clear_yaml_config_cache() -> None:
+    from phentrieve.utils import load_user_config
+
+    load_user_config.cache_clear()
+
+
+_load_yaml_config_impl.cache_clear = _clear_yaml_config_cache  # type: ignore[attr-defined]
+_load_yaml_config: _YamlConfigLoader = cast(_YamlConfigLoader, _load_yaml_config_impl)
 
 
 def get_config_value(key: str, default: Any, nested_key: str | None = None) -> Any:

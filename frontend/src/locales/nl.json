@@ -56,7 +56,15 @@
         "light": "Thema: licht. Klik voor donker",
         "dark": "Thema: donker. Klik om systeem te volgen"
       },
-      "more": "Meer links"
+      "more": "Meer links",
+      "versionTooltip": "Versie en API-status"
+    },
+    "versionDialog": {
+      "title": "Versie-informatie",
+      "refresh": "Versie-informatie vernieuwen",
+      "apiOnline": "API online",
+      "apiOffline": "API offline",
+      "environment": "Omgeving"
     }
   },
   "disclaimerDialog": {
@@ -153,6 +161,7 @@
         "present": "Aanwezig",
         "absent": "Afwezig",
         "negated": "Ontkend",
+        "uncertain": "Onzeker",
         "unknown": "Onbekend"
       },
       "aria": {
@@ -293,7 +302,8 @@
     "wordCount": "{count} woord | {count} woorden",
     "modifierEyebrow": "Klinische modifier",
     "modifierOf": "Wijzigt: {finding}",
-    "modifierAriaLabel": "Klinische modifier {label} bij {finding}"
+    "modifierAriaLabel": "Klinische modifier {label} bij {finding}",
+    "linkedPhenotype": "Gekoppeld fenotype"
   },
   "hpoTermPicker": {
     "changeTitle": "HPO-term wijzigen",
@@ -567,6 +577,8 @@
       "verified": "Geverifieerd",
       "unverified": "Niet geverifieerd",
       "resendVerification": "Verificatie-e-mail opnieuw verzenden",
+      "verificationSent": "Verificatie-e-mail verzonden. Controleer uw inbox.",
+      "verificationError": "Kan verificatie-e-mail niet verzenden. Probeer het opnieuw.",
       "logout": "Uitloggen",
       "quotaToday": "Quotum voor volledige tekst vandaag: nog {remaining} van {limit}"
     },

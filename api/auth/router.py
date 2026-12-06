@@ -9,6 +9,7 @@ avoid account enumeration.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -100,7 +101,7 @@ def _clear_session_cookies(response: Response) -> None:
 def _require_csrf(request: Request) -> None:
     cookie = request.cookies.get(CSRF_COOKIE)
     header = request.headers.get(CSRF_HEADER)
-    if not cookie or not header or cookie != header:
+    if not cookie or not header or not hmac.compare_digest(cookie, header):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed."
         )
@@ -168,10 +169,9 @@ async def register(
             # Revoke all prior auth tokens too so an earlier verify link cannot
             # verify the account under the new password (pre-verification takeover).
             if not existing.is_verified:
-                store.revoke_tokens_for_user(existing.id)
-                store.update_password(existing.id, password_hash)
-                store.revoke_all_for_user(existing.id)
-                return _prepare_verify_email(store, existing)
+                if store.reclaim_unverified_user(existing.id, password_hash):
+                    return _prepare_verify_email(store, existing)
+                return None
             return None
         try:
             user = store.create_user(email=body.email, password_hash=password_hash)

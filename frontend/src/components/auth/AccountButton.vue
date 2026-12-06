@@ -57,12 +57,29 @@
           {{ quotaText }}
         </v-card-text>
 
+        <v-card-text
+          v-if="resendStatus"
+          role="status"
+          aria-live="polite"
+          data-testid="resend-verification-status"
+          class="py-1 text-caption"
+          :class="resendStatus === 'sent' ? 'text-success' : 'text-error'"
+        >
+          {{
+            resendStatus === 'sent'
+              ? t('auth.account.verificationSent')
+              : t('auth.account.verificationError')
+          }}
+        </v-card-text>
+
         <v-divider />
         <v-list density="compact" nav>
           <v-list-item
             v-if="!authStore.isVerified"
+            data-testid="resend-verification-btn"
             prepend-icon="mdi-email-fast-outline"
             :title="t('auth.account.resendVerification')"
+            :disabled="resending"
             @click="resendVerification"
           />
           <v-list-item
@@ -90,6 +107,8 @@ const authStore = useAuthStore();
 
 const dialogOpen = ref(false);
 const dialogMode = ref('login');
+const resending = ref(false);
+const resendStatus = ref(null); // null | 'sent' | 'error'
 
 const initial = computed(() => (authStore.email ? authStore.email[0].toUpperCase() : '?'));
 
@@ -115,6 +134,7 @@ function handleOpenEvent(event) {
 watch(
   () => authStore.isAuthenticated,
   (authenticated) => {
+    resendStatus.value = null;
     if (authenticated) {
       authStore.fetchQuota();
     }
@@ -135,13 +155,19 @@ async function onAuthenticated() {
 }
 
 async function resendVerification() {
-  if (!authStore.email) return;
+  if (!authStore.email || resending.value) return;
+  resending.value = true;
+  resendStatus.value = null;
   try {
     await authStore.resendVerification(authStore.email);
+    resendStatus.value = 'sent';
   } catch (error) {
+    resendStatus.value = 'error';
     logService.debug('Resend verification request failed', {
       message: error?.message,
     });
+  } finally {
+    resending.value = false;
   }
 }
 

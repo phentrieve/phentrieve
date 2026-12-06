@@ -40,6 +40,11 @@
         density="compact"
         data-testid="result-item-details-toggle"
         :class="{ 'ml-1': !compact }"
+        :aria-label="
+          detailsExpanded
+            ? $t('resultsDisplay.hideDetails', 'Hide details')
+            : $t('resultsDisplay.showDetails', 'Show details')
+        "
         :aria-expanded="detailsExpanded ? 'true' : 'false'"
         @click.stop="detailsExpanded = !detailsExpanded"
       >

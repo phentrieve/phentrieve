@@ -54,10 +54,6 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'vendor',
               test: /[\\/]node_modules[\\/](vue|vue-router|pinia)[\\/]/
-            },
-            {
-              name: 'components',
-              test: /[\\/]src[\\/]components[\\/](DisclaimerDialog|LogViewer|ResultsDisplay)\.vue$/
             }
           ]
         }

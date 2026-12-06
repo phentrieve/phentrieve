@@ -15,6 +15,7 @@ from typing import Any
 import pandas as pd
 from tqdm import tqdm
 
+from phentrieve.benchmark.data_loader import canonicalize_gold_ids
 from phentrieve.benchmark.result_store import (
     RunLayout,
     create_run_layout,
@@ -25,6 +26,7 @@ from phentrieve.benchmark.result_store import (
 )
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
+    DEFAULT_HPO_DB_FILENAME,
     DEFAULT_K_VALUES,
     DEFAULT_SIMILARITY_THRESHOLD,
 )
@@ -43,8 +45,14 @@ from phentrieve.evaluation.metrics import (
 )
 from phentrieve.evaluation.statistics import calculate_bootstrap_ci_for_metrics
 from phentrieve.retrieval.dense_retriever import DenseRetriever
+from phentrieve.retrieval.model_policy import lookup_release_model_spec
 from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
-from phentrieve.utils import calculate_similarity, get_model_slug
+from phentrieve.utils import (
+    calculate_similarity,
+    get_default_data_dir,
+    get_model_slug,
+    resolve_data_path,
+)
 
 # Alias for backward compatibility within this module
 _convert_multi_vector_to_chromadb_format = convert_multi_vector_to_chromadb_format
@@ -129,14 +137,40 @@ def run_evaluation(
     logging.info(f"Test file: {test_file} ({len(test_cases)} test cases)")
 
     try:
-        # Load embedding model
-        model = load_embedding_model(
-            model_name=model_name, trust_remote_code=trust_remote_code, device=device
-        )
+        # Load embedding model (apply pinned release spec when known; allow custom models)
+        release_spec = lookup_release_model_spec(model_name)
+        model_kwargs: dict[str, Any] = {
+            "model_name": model_name,
+            "trust_remote_code": trust_remote_code
+            or (release_spec.trust_remote_code if release_spec is not None else False),
+            "device": device,
+        }
+        if release_spec is not None:
+            model_kwargs["revision"] = release_spec.revision
+            if release_spec.code_revision is not None:
+                model_kwargs["code_revision"] = release_spec.code_revision
+        model = load_embedding_model(**model_kwargs)
 
         # Load the HPO graph data for similarity metrics
         logging.info("Loading HPO graph data for semantic similarity calculation")
         load_hpo_graph_data()
+
+        # Load HPO alias map for gold ID canonicalization when DB is available
+        alias_map: dict[str, str] = {}
+        active_hpo_ids: set[str] | None = None
+        try:
+            from phentrieve.data_processing.hpo_database import HPODatabase
+
+            db_path = (
+                resolve_data_path(None, "data_dir", get_default_data_dir)
+                / DEFAULT_HPO_DB_FILENAME
+            )
+            if db_path.is_file():
+                with HPODatabase(db_path) as hpo_db:
+                    alias_map = hpo_db.load_alias_map()
+                    active_hpo_ids = set(hpo_db.get_label_map()) or None
+        except Exception as exc:
+            logging.debug(f"Skipping gold ID alias canonicalization: {exc}")
 
         # Convert similarity formula string to enum
         formula = SimilarityFormula.from_string(similarity_formula)
@@ -181,6 +215,9 @@ def run_evaluation(
         # Run benchmark for each test case
         logging.info(f"Running benchmark on {len(test_cases)} test cases")
         start_time = time.time()
+        evaluable_count = 0
+        total_remapped = 0
+        total_missing = 0
 
         for i, test_case in enumerate(tqdm(test_cases, desc="Evaluating test cases")):
             # Extract test case data
@@ -203,6 +240,14 @@ def run_evaluation(
                 )
                 continue
 
+            if alias_map or active_hpo_ids is not None:
+                expected_ids, canon_stats = canonicalize_gold_ids(
+                    expected_ids, alias_map, active_ids=active_hpo_ids
+                )
+                total_remapped += canon_stats["remapped"]
+                total_missing += canon_stats["missing"]
+            evaluable_count += 1
+
             try:
                 # Query the index with bi-encoder
                 n_query_results = max(k_values) * 3
@@ -224,6 +269,10 @@ def run_evaluation(
                         text,
                         n_results=n_query_results,
                     )
+
+                dense_results = retriever.filter_results(
+                    dense_results, min_similarity=similarity_threshold
+                )
 
                 #### BASELINE DENSE METRICS CALCULATION ####
 
@@ -362,7 +411,7 @@ def run_evaluation(
                 logging.error(f"Error processing test case {i + 1}: {e}")
                 # Record 0.0 in every per-case metric array so averages are not
                 # inflated and paired significance test arrays remain aligned.
-                expected_len = i + 1
+                expected_len = evaluable_count
                 if len(mrr_dense_values) < expected_len:
                     mrr_dense_values.append(0.0)
                 for k in k_values:
@@ -393,6 +442,12 @@ def run_evaluation(
 
         end_time = time.time()
         elapsed_time = end_time - start_time
+        if total_remapped or total_missing:
+            logging.info(
+                "Gold HPO ID canonicalization summary: remapped=%d, missing_from_active_db=%d",
+                total_remapped,
+                total_missing,
+            )
 
         # Calculate average dense retrieval metrics.
         avg_mrr_dense = (

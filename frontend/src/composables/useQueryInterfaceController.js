@@ -221,6 +221,7 @@ export function useQueryInterfaceController({
 
     const queryId = conversationStore.addQuery({
       query: rawQueryForHistory,
+      submittedQuerySessionOnly: currentQuery,
       redactedQuery: redactedQueryForHistory,
       loading: true,
       type: useTextProcessMode ? 'textProcess' : 'query',
@@ -334,7 +335,7 @@ export function useQueryInterfaceController({
     }
 
     const useTextProcessMode = state.isTextProcessModeActive.value;
-    const piiReviewResult = piiReviewFlow.scanSubmissionForPii({
+    const piiReviewResult = await piiReviewFlow.scanSubmissionForPii({
       text: queryTextTrimmed,
       // Query language may be auto-detected server-side; the UI locale picks PII rules
       locale: state.selectedLanguage.value || state.uiLocale?.value || 'en',

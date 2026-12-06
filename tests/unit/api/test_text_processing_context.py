@@ -125,7 +125,7 @@ async def test_assertion_config_log_record_is_crlf_sanitized(
         MagicMock(return_value=MagicMock()),
     )
 
-    request = TextProcessingRequest(
+    request = TextProcessingRequest.model_construct(
         text="Patient has seizures.",
         language="en",
         retrieval_model_name=DEFAULT_MODEL,

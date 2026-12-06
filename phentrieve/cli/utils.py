@@ -8,13 +8,6 @@ from pathlib import Path
 
 import typer
 
-from phentrieve.config import (
-    DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
-    DEFAULT_SPLITTING_THRESHOLD,
-    DEFAULT_STEP_SIZE_TOKENS,
-    DEFAULT_WINDOW_SIZE_TOKENS,
-)
-
 RESEARCH_USE_NOTICE = (
     "Research use only: Phentrieve maps text to HPO terms for research, "
     "education, and knowledge discovery. Do not use results for diagnosis, "
@@ -72,10 +65,10 @@ def load_text_from_input(text_arg: str | None, file_arg: Path | None) -> str:
 def resolve_chunking_pipeline_config(
     chunking_pipeline_config_file: Path | None,
     strategy_arg: str,
-    window_size: int = DEFAULT_WINDOW_SIZE_TOKENS,
-    step_size: int = DEFAULT_STEP_SIZE_TOKENS,
-    threshold: float = DEFAULT_SPLITTING_THRESHOLD,
-    min_segment_length: int = DEFAULT_MIN_SEGMENT_LENGTH_WORDS,
+    window_size: int | None = None,
+    step_size: int | None = None,
+    threshold: float | None = None,
+    min_segment_length: int | None = None,
 ) -> list[dict]:
     """
     Resolve the chunking pipeline configuration from a file or a strategy name.

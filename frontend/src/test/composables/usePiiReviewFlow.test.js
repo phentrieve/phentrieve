@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { usePiiReviewFlow } from '../../composables/usePiiReviewFlow';
 
 describe('usePiiReviewFlow', () => {
-  it('opens a review dialog and stores pending submission metadata when PII is detected', () => {
+  it('opens a review dialog and stores pending submission metadata when PII is detected', async () => {
     const logService = { info: vi.fn() };
     const flow = usePiiReviewFlow({ logService });
 
-    const result = flow.scanSubmissionForPii({
+    const result = await flow.scanSubmissionForPii({
       text: 'MRN: AB-123456 with seizures',
       locale: 'en',
       useTextProcessMode: false,
@@ -23,10 +23,10 @@ describe('usePiiReviewFlow', () => {
     expect(flow.pendingPiiSubmission.value.scanResult.summary.high.medical_record).toBe(1);
   });
 
-  it('returns a clean scan result without opening review when no PII is detected', () => {
+  it('returns a clean scan result without opening review when no PII is detected', async () => {
     const flow = usePiiReviewFlow();
 
-    const result = flow.scanSubmissionForPii({
+    const result = await flow.scanSubmissionForPii({
       text: 'short syndrome query',
       locale: 'en',
       useTextProcessMode: false,
@@ -43,7 +43,7 @@ describe('usePiiReviewFlow', () => {
     const flow = usePiiReviewFlow();
     const submitQueryText = vi.fn().mockResolvedValue(undefined);
 
-    flow.scanSubmissionForPii({
+    await flow.scanSubmissionForPii({
       text: 'MRN: AB-123456 with seizures',
       locale: 'en',
       useTextProcessMode: true,
@@ -66,10 +66,10 @@ describe('usePiiReviewFlow', () => {
     expect(flow.pendingPiiSubmission.value).toBeNull();
   });
 
-  it('does not open review for review-confidence findings alone', () => {
+  it('does not open review for review-confidence findings alone', async () => {
     const flow = usePiiReviewFlow();
 
-    const result = flow.scanSubmissionForPii({
+    const result = await flow.scanSubmissionForPii({
       text: 'Herr Popp, seen on 12/03/2024, has seizures',
       locale: 'de',
     });
@@ -84,7 +84,7 @@ describe('usePiiReviewFlow', () => {
     const submitQueryText = vi.fn().mockResolvedValue(undefined);
     const text = 'Email jane@example.org, MRN: AB-123456, seen on 12/03/2024';
 
-    const { scanResult } = flow.scanSubmissionForPii({ text, locale: 'en' });
+    const { scanResult } = await flow.scanSubmissionForPii({ text, locale: 'en' });
     const idOf = (category) => scanResult.findings.find((f) => f.category === category).id;
 
     await flow.continueWithPiiRedaction({
@@ -102,7 +102,7 @@ describe('usePiiReviewFlow', () => {
     const submitQueryText = vi.fn().mockResolvedValue(undefined);
     const text = 'MRN: AB-123456 with seizures';
 
-    flow.scanSubmissionForPii({ text, locale: 'en' });
+    await flow.scanSubmissionForPii({ text, locale: 'en' });
     await flow.continueWithPiiRedaction({ submitQueryText, selectedFindingIds: [] });
 
     expect(submitQueryText).toHaveBeenCalledWith(

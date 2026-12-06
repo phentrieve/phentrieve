@@ -65,7 +65,11 @@ def _merge_query_results(
     first: dict[str, Any], second: dict[str, Any], n_results: int
 ) -> dict[str, Any]:
     """Union of two single-query results; per HPO ID the higher similarity wins."""
-    keys = [key for key in _RESULT_KEYS if first.get(key) is not None]
+    keys = [
+        key
+        for key in _RESULT_KEYS
+        if first.get(key) is not None or second.get(key) is not None
+    ]
     best: dict[str, dict[str, Any]] = {}
     for result in (first, second):
         columns = {key: (result.get(key) or [[]])[0] for key in keys}

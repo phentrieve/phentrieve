@@ -10,11 +10,17 @@ See issue #136 for design details.
 
 import ast
 import logging
+import math
 import operator
 from collections.abc import Callable
 from enum import StrEnum
 from functools import lru_cache
 from typing import Any
+
+from phentrieve.config import (
+    DEFAULT_AGGREGATION_STRATEGY,
+    DEFAULT_COMPONENT_WEIGHTS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,19 +37,24 @@ class AggregationStrategy(StrEnum):
     CUSTOM = "custom"
 
 
-# Default component weights for ALL_WEIGHTED strategy
-DEFAULT_COMPONENT_WEIGHTS = {
-    "label": 0.5,
-    "synonyms": 0.3,
-    "definition": 0.2,
-}
+def _resolve_strategy(strategy: str | AggregationStrategy) -> AggregationStrategy:
+    """Normalize a string or enum strategy to AggregationStrategy."""
+    if isinstance(strategy, AggregationStrategy):
+        return strategy
+    try:
+        return AggregationStrategy(strategy)
+    except ValueError:
+        raise ValueError(
+            f"Invalid strategy: {strategy}. "
+            f"Valid options: {[s.value for s in AggregationStrategy]}"
+        )
 
 
 def aggregate_scores(
     label_score: float | None,
     synonym_scores: list[float],
     definition_score: float | None,
-    strategy: str | AggregationStrategy = AggregationStrategy.LABEL_SYNONYMS_MAX,
+    strategy: str | AggregationStrategy = DEFAULT_AGGREGATION_STRATEGY,
     weights: dict[str, float] | None = None,
     custom_formula: str | None = None,
 ) -> float:
@@ -65,14 +76,7 @@ def aggregate_scores(
         ValueError: If strategy is invalid or custom formula is malformed
     """
     # Convert string to enum if needed
-    if isinstance(strategy, str):
-        try:
-            strategy = AggregationStrategy(strategy)
-        except ValueError:
-            raise ValueError(
-                f"Invalid strategy: {strategy}. "
-                f"Valid options: {[s.value for s in AggregationStrategy]}"
-            )
+    strategy = _resolve_strategy(strategy)
 
     # Collect all available scores
     all_scores: list[float] = []
@@ -139,7 +143,7 @@ def _weighted_aggregate(
     Compute weighted aggregate of component scores.
 
     Uses max(synonyms) as the synonym component score.
-    Missing components contribute 0 weighted by their weight.
+    Missing components are excluded and weights are renormalized over present components.
     """
     total = 0.0
     weight_sum = 0.0
@@ -199,6 +203,8 @@ def _validate_formula_ast(node: ast.AST, depth: int = 0) -> int:
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise ValueError(f"Invalid constant type: {type(node.value)}")
+        if not math.isfinite(node.value):
+            raise ValueError(f"Non-finite constant in custom formula: {node.value}")
         return 1
     if isinstance(node, ast.Name):
         if node.id not in _ALLOWED_FORMULA_VARIABLES:
@@ -262,8 +268,14 @@ def _parse_formula(formula: str) -> ast.Expression:
 
 
 def validate_custom_formula(formula: str) -> None:
-    """Validate a custom aggregation formula string without evaluating against real scores."""
+    """Validate a custom aggregation formula string against AST rules and probe inputs."""
     _parse_formula(formula)
+    for label_score, synonym_scores, definition_score in (
+        (0.8, [0.5], 0.4),
+        (0.8, [0.0], 0.0),
+        (0.0, [0.5], 0.4),
+    ):
+        _evaluate_custom_formula(formula, label_score, synonym_scores, definition_score)
 
 
 def _evaluate_custom_formula(
@@ -296,9 +308,14 @@ def _evaluate_custom_formula(
     try:
         result = _safe_eval(tree.body, context)
         # Handle case where formula returns a list (shouldn't happen in well-formed formulas)
-        if isinstance(result, list):
-            return result[0] if result else 0.0
-        return float(result)
+        value = (
+            float(result[0] if result else 0.0)
+            if isinstance(result, list)
+            else float(result)
+        )
+        if not math.isfinite(value):
+            raise ValueError(f"Formula produced non-finite value: {value}")
+        return value
     except Exception as e:
         raise ValueError(f"Error evaluating formula '{formula}': {e}")
 
@@ -379,6 +396,7 @@ def _safe_eval(node: ast.AST, context: dict[str, Any]) -> float | list[float]:
 
 def group_results_by_hpo_id(
     results: dict[str, Any],
+    allowed_components: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
     Group multi-vector ChromaDB results by HPO ID.
@@ -423,6 +441,8 @@ def group_results_by_hpo_id(
     for i, (_, metadata) in enumerate(zip(ids_list, metadatas_list, strict=False)):
         hpo_id = metadata.get("hpo_id", "")
         component = metadata.get("component", "unknown")
+        if allowed_components is not None and component not in allowed_components:
+            continue
         score = scores_list[i] if i < len(scores_list) else 0.0
         label_text = metadata.get("label", "")
         matched_text = label_text
@@ -461,7 +481,7 @@ def group_results_by_hpo_id(
 
 def aggregate_multi_vector_results(
     results: dict[str, Any],
-    strategy: str | AggregationStrategy = AggregationStrategy.LABEL_SYNONYMS_MAX,
+    strategy: str | AggregationStrategy = DEFAULT_AGGREGATION_STRATEGY,
     weights: dict[str, float] | None = None,
     custom_formula: str | None = None,
     min_similarity: float = 0.0,
@@ -491,8 +511,20 @@ def aggregate_multi_vector_results(
             }
         ]
     """
+    resolved_strategy = _resolve_strategy(strategy)
+    allowed_components: set[str] | None
+    if resolved_strategy == AggregationStrategy.LABEL_ONLY:
+        allowed_components = {"label"}
+    elif resolved_strategy in (
+        AggregationStrategy.LABEL_SYNONYMS_MAX,
+        AggregationStrategy.LABEL_SYNONYMS_MIN,
+    ):
+        allowed_components = {"label", "synonym"}
+    else:
+        allowed_components = None
+
     # Group by HPO ID
-    grouped = group_results_by_hpo_id(results)
+    grouped = group_results_by_hpo_id(results, allowed_components=allowed_components)
 
     # Aggregate scores for each HPO term
     aggregated = []
@@ -501,7 +533,7 @@ def aggregate_multi_vector_results(
             label_score=components["label"],
             synonym_scores=components["synonyms"],
             definition_score=components["definition"],
-            strategy=strategy,
+            strategy=resolved_strategy,
             weights=weights,
             custom_formula=custom_formula,
         )

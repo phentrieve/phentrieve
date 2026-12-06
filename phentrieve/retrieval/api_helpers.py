@@ -1,4 +1,5 @@
 import logging
+import re
 from functools import cache, lru_cache
 from typing import Any
 
@@ -11,6 +12,7 @@ from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.text_processing.assertion_detection import (
     AssertionStatus,
     CombinedAssertionDetector,
+    load_context_cues,
     retrieval_text_for_assertion,
 )
 from phentrieve.text_processing.resource_loader import load_language_resource
@@ -37,6 +39,61 @@ def _cues_are_english_words(details: dict[str, Any]) -> bool:
         for scope in details.get("keyword_negated_scopes") or []
     ]
     return bool(cues) and all(cue in _english_negation_words() for cue in cues)
+
+
+@cache
+def _english_normality_words() -> frozenset[str]:
+    normality = load_language_resource("normality_cues.json", "normality_cues_file")
+    return frozenset(
+        word.strip().lower() for word in normality.get("en", []) if word.strip()
+    )
+
+
+def _is_ambiguous_foreign_normal(
+    status: AssertionStatus, details: dict[str, Any] | None
+) -> bool:
+    """True when a foreign NORMAL hit rests on short (<=3 alnum) cues ('RAS', 'g.b.')
+    or cues already checked by the English pass (e.g. 'normal' in 'Normal pressure hydrocephalus')."""
+    if status != AssertionStatus.NORMAL or not details:
+        return False
+    scopes = details.get("keyword_normal_scopes") or []
+    english_normal = _english_normality_words()
+    if scopes:
+        cues = [scope.split(":", 1)[0].strip() for scope in scopes]
+        return all(
+            sum(ch.isalnum() for ch in cue) <= 3 or cue.lower() in english_normal
+            for cue in cues
+        )
+    dep_cues = details.get("dependency_normal_concepts") or []
+    if dep_cues:
+        return all(
+            any(tok.lower() in english_normal for tok in str(c).split())
+            for c in dep_cues
+        )
+    return False
+
+
+@lru_cache(maxsize=16)
+def _language_cue_pattern(lang: str) -> re.Pattern[str]:
+    """Compiled pattern matching any negation or normality cue for ``lang``."""
+    normality = load_language_resource("normality_cues.json", "normality_cues_file")
+    cues = [
+        cue.strip()
+        for cue in (
+            *load_context_cues(lang, "NEGATED_EXISTENCE"),
+            *(normality.get(lang) or ()),
+        )
+        if cue and cue.strip()
+    ]
+    if not cues:
+        return re.compile(r"(?!)")
+    parts = [
+        (r"(?<![\w-])" if cue[0].isalnum() else "")
+        + re.escape(cue)
+        + (r"(?![\w-])" if cue[-1].isalnum() else "")
+        for cue in sorted(set(cues), key=len, reverse=True)
+    ]
+    return re.compile("|".join(parts), re.IGNORECASE)
 
 
 def _convert_single_vector_results(
@@ -149,6 +206,12 @@ def detect_query_assertion_multilingual(
     detected_status = AssertionStatus.AFFIRMED
     detected_details: dict[str, Any] | None = None
     for assertion_language in assertion_languages:
+        if (
+            not explicit_language
+            and assertion_language != "en"
+            and _language_cue_pattern(assertion_language).search(text) is None
+        ):
+            continue
         logger.info(
             "Using language '%s' for assertion detection",
             _sanitize(assertion_language),
@@ -162,11 +225,15 @@ def detect_query_assertion_multilingual(
         if status == AssertionStatus.AFFIRMED:
             continue
         # English already ruled on its own words: French "non" must not
-        # re-read the English "non ambulatory" as a negation.
+        # re-read "non ambulatory" as negated, and short foreign normality
+        # abbreviations ("RAS", "g.b.") must not override English gene/term queries.
         if (
             not explicit_language
             and assertion_language != "en"
-            and _cues_are_english_words(status_details)
+            and (
+                _cues_are_english_words(status_details)
+                or _is_ambiguous_foreign_normal(status, status_details)
+            )
         ):
             continue
         detected_status, detected_details = status, status_details

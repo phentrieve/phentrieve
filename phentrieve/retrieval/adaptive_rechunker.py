@@ -216,13 +216,32 @@ def subdivide_parent_chunk(
     if step <= 0:
         step = 1
 
-    parent_start = parent_chunk.get("start_char", 0)
+    parent_start = parent_chunk.get("start_char")
+    parent_end = parent_chunk.get("end_char")
     parent_status = parent_chunk.get("status")
     parent_details = parent_chunk.get("assertion_details")
     parent_stages = list(
         parent_chunk.get("source_indices", {}).get("processing_stages", [])
     )
     parent_text_stripped = parent_text.strip()
+
+    # Precompute monotonic per-sentence spans so repeated sentences map forward.
+    sent_spans: list[tuple[int, int]] = []
+    cursor = 0
+    for s in sentences:
+        pos = parent_text.find(s, cursor)
+        if pos >= 0:
+            end_pos = pos + len(s)
+        else:
+            stripped = s.strip()
+            pos = parent_text.find(stripped, cursor) if stripped else -1
+            if pos >= 0:
+                end_pos = pos + len(stripped)
+            else:
+                pos = cursor
+                end_pos = min(cursor + len(s), len(parent_text))
+        sent_spans.append((pos, end_pos))
+        cursor = end_pos
 
     children: list[dict[str, Any]] = []
     seen_texts: set[str] = set()
@@ -241,15 +260,12 @@ def subdivide_parent_chunk(
         if len(sub_text) < config.min_chunk_chars:
             continue
 
-        # Locate within the parent text to compute spans.
-        idx = parent_text.find(sub_text)
-        if idx < 0:
-            # Fallback: anchor on the first sentence of the group.
-            idx = parent_text.find(group[0]) if group else -1
-            if idx < 0:
-                idx = 0
-        start_char = parent_start + idx
-        end_char = start_char + len(sub_text)
+        if parent_start is None or parent_start < 0:
+            start_char = parent_start
+            end_char = parent_end
+        else:
+            start_char = parent_start + sent_spans[i][0]
+            end_char = parent_start + sent_spans[min(i + window, len(sentences)) - 1][1]
 
         children.append(
             {
@@ -373,6 +389,7 @@ def _aggregate(
     min_confidence_for_aggregated: float,
     include_details: bool,
     assertion_statuses: list[str | None] | None,
+    top_term_per_chunk: bool = False,
 ) -> Any:
     """Re-aggregate via ``orchestrate_hpo_extraction`` with precomputed raw
     results so retrieval is skipped (cost-model invariant).
@@ -395,6 +412,7 @@ def _aggregate(
         num_results_per_chunk=num_results_per_chunk,
         chunk_retrieval_threshold=chunk_retrieval_threshold,
         language=language,
+        top_term_per_chunk=top_term_per_chunk,
         min_confidence_for_aggregated=min_confidence_for_aggregated,
         assertion_statuses=assertion_statuses,
         include_details=include_details,
@@ -415,6 +433,7 @@ def run_adaptive_rechunking(
     min_confidence_for_aggregated: float,
     include_details: bool,
     assertion_statuses: list[str | None] | None = None,
+    top_term_per_chunk: bool = False,
 ) -> AdaptiveRechunkingResult:
     """Top-level adaptive re-chunking orchestration.
 
@@ -464,14 +483,21 @@ def run_adaptive_rechunking(
         # extraction pass).
         return _no_op_result(processed_chunks, chunk_results, meta)
 
+    from phentrieve.text_processing.hpo_extraction_orchestrator import (
+        _NON_PHENOTYPE_OVERFETCH,
+    )
+
     # Recursion loop. Each iteration performs at most ONE retrieval call.
     current_chunks: list[dict[str, Any]] = list(processed_chunks)
     current_raw: list[dict[str, Any]] = list(raw_query_results)
-    current_assertions: list[str | None] = list(
+    raw_assertions = (
         assertion_statuses
         if assertion_statuses is not None
         else [c.get("status") for c in current_chunks]
     )
+    current_assertions: list[str | None] = [
+        getattr(s, "value", s) for s in raw_assertions
+    ]
 
     any_kept = False
     reverted_mask: list[bool] = [False] * len(current_chunks)
@@ -520,7 +546,7 @@ def run_adaptive_rechunking(
             for child in children:
                 slot_indices.append(len(new_chunks))
                 new_chunks.append(child)
-                new_assertions.append(child.get("status"))
+                new_assertions.append(current_assertions[idx])
                 new_raw.append(_placeholder_raw())
                 new_reverted.append(False)
                 children_texts.append(child["text"])
@@ -535,7 +561,7 @@ def run_adaptive_rechunking(
         child_raw = query_chunk_candidates(
             retriever=retriever,
             text_chunks=children_texts,
-            n_results=num_results_per_chunk,
+            n_results=num_results_per_chunk + _NON_PHENOTYPE_OVERFETCH,
             include_similarities=True,
         )
         meta["max_depth_reached"] = depth
@@ -642,6 +668,7 @@ def run_adaptive_rechunking(
         min_confidence_for_aggregated,
         include_details,
         current_assertions,
+        top_term_per_chunk=top_term_per_chunk,
     )
 
     return AdaptiveRechunkingResult(

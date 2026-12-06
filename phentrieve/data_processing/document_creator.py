@@ -5,11 +5,14 @@ This module provides functionality for loading HPO terms and converting them
 into indexable documents with appropriate metadata for vector storage.
 """
 
+from __future__ import annotations
+
 import logging
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from chromadb.api.types import Metadatas
+if TYPE_CHECKING:
+    from chromadb.api.types import Metadatas
 
 from phentrieve.config import DEFAULT_HPO_DB_FILENAME
 from phentrieve.data_processing.hpo_database import HPODatabase

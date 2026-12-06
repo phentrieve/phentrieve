@@ -181,7 +181,9 @@ def load_embedding_model(
         logging.info(f"Loading embedding model: {model_name} on {device}")
 
         try:
-            model_kwargs: dict[str, Any] = {"revision": revision} if revision else {}
+            model_kwargs: dict[str, Any] = {"device": device}
+            if revision:
+                model_kwargs["revision"] = revision
             inner_kwargs: dict[str, Any] = {}
             if code_revision:
                 inner_kwargs["code_revision"] = code_revision

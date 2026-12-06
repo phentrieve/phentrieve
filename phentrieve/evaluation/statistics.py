@@ -14,6 +14,7 @@ def bootstrap_confidence_interval(
     values: list[float],
     n_bootstrap: int = 1000,
     confidence_level: float = 0.95,
+    seed: int | None = 42,
 ) -> tuple[float, float, float]:
     """
     Calculate bootstrap confidence interval for a metric.
@@ -22,6 +23,7 @@ def bootstrap_confidence_interval(
         values: Per-query metric values
         n_bootstrap: Number of bootstrap samples
         confidence_level: Confidence level (e.g., 0.95 for 95% CI)
+        seed: Optional random seed for reproducibility
 
     Returns:
         Tuple of (point_estimate, ci_lower, ci_upper)
@@ -33,7 +35,7 @@ def bootstrap_confidence_interval(
     n = len(values_array)
 
     # Vectorized bootstrap resampling for performance
-    rng = np.random.default_rng()
+    rng = np.random.default_rng(seed)
     indices = rng.choice(n, size=(n_bootstrap, n), replace=True)
     bootstrap_means = values_array[indices].mean(axis=1)
 
@@ -107,6 +109,7 @@ def calculate_bootstrap_ci_for_metrics(
     k_values: tuple[int, ...] = (1, 3, 5, 10),
     n_bootstrap: int = 1000,
     confidence_level: float = 0.95,
+    seed: int | None = 42,
 ) -> dict[str, dict[str, float]]:
     """
     Calculate bootstrap confidence intervals for all metrics in benchmark results.
@@ -116,6 +119,7 @@ def calculate_bootstrap_ci_for_metrics(
         k_values: K values to calculate CIs for
         n_bootstrap: Number of bootstrap samples
         confidence_level: Confidence level for CIs
+        seed: Optional random seed for reproducibility
 
     Returns:
         Dictionary with CI information for each metric
@@ -125,7 +129,7 @@ def calculate_bootstrap_ci_for_metrics(
     # MRR metric
     if "mrr_dense" in results and results["mrr_dense"]:
         point, lower, upper = bootstrap_confidence_interval(
-            results["mrr_dense"], n_bootstrap, confidence_level
+            results["mrr_dense"], n_bootstrap, confidence_level, seed=seed
         )
         ci_results["mrr_dense"] = {
             "point_estimate": point,
@@ -149,7 +153,7 @@ def calculate_bootstrap_ci_for_metrics(
             key = f"{metric_type}_dense@{k}"
             if key in results and results[key]:
                 point, lower, upper = bootstrap_confidence_interval(
-                    results[key], n_bootstrap, confidence_level
+                    results[key], n_bootstrap, confidence_level, seed=seed
                 )
                 ci_results[key] = {
                     "point_estimate": point,

@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
@@ -12,7 +12,7 @@ from api.research_use import (
     research_ack_openapi_parameter,
 )
 from api.schemas.query_schemas import QueryRequest, QueryResponse
-from api.services.text_processing_execution import inference_slots
+from api.services.text_processing_execution import run_inference_in_thread
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
     DEFAULT_ASSERTION_PREFERENCE,
@@ -80,26 +80,6 @@ async def get_retriever_for_request(request: QueryRequest) -> DenseRetriever:
     )
 
 
-# Helper function for GET params to get retriever for model name
-async def get_retriever_for_get_params(
-    model_name: str | None = DEFAULT_MODEL,
-) -> DenseRetriever:
-    """Get retriever dependency for GET request's model name parameter.
-
-    ``model_name`` binds to the same query parameter as the GET route, so the
-    retriever always matches the requested model. GET uses the configured
-    multi-vector default.
-    """
-    try:
-        model_policy = resolve_retrieval_model_policy(model_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return await get_dense_retriever_dependency(
-        sbert_model_name_for_retriever=model_policy.model_name,
-        multi_vector=DEFAULT_MULTI_VECTOR,
-    )
-
-
 @router.get(
     "/",
     response_model=QueryResponse,
@@ -122,7 +102,6 @@ async def run_hpo_query_get(
     detect_query_assertion: bool = True,
     query_assertion_language: str | None = None,
     query_assertion_preference: AssertionPreference = DEFAULT_ASSERTION_PREFERENCE,
-    retriever: DenseRetriever = Depends(get_retriever_for_get_params),
 ):
     """Simple GET endpoint for HPO term queries.
 
@@ -134,7 +113,7 @@ async def run_hpo_query_get(
     - include_details: Include HPO term definitions and synonyms in results
     """
     # Build the QueryRequest here; its validators (e.g. num_results bounds)
-    # must surface as 422 like any other request validation error.
+    # must surface as 422 before any model or retriever loading happens.
     try:
         request = QueryRequest(
             text=text,
@@ -159,7 +138,6 @@ async def run_hpo_query_get(
     return await run_hpo_query(
         request=request,
         http_request=http_request,
-        retriever=retriever,
     )
 
 
@@ -177,7 +155,6 @@ async def run_hpo_query_get(
 async def run_hpo_query(
     request: QueryRequest,
     http_request: Request,
-    retriever: DenseRetriever = Depends(get_retriever_for_request),
 ):
     """Execute an HPO term query with full control over parameters.
 
@@ -185,6 +162,7 @@ async def run_hpo_query(
     For a simpler interface, use the GET endpoint.
     """
     require_research_use_acknowledgement(http_request)
+    retriever = await get_retriever_for_request(request)
 
     # The retriever dependency already resolved the model policy.
     sbert_model_to_use_for_retrieval = retriever.model_name or DEFAULT_MODEL
@@ -192,8 +170,9 @@ async def run_hpo_query(
         "API: Using retriever '%s'", _sanitize(sbert_model_to_use_for_retrieval)
     )
 
-    # Language detection for the main query
-    language_to_use = _resolve_query_language(
+    # Language detection for the main query (off the event loop)
+    language_to_use = await run_in_threadpool(
+        _resolve_query_language,
         text=request.text,
         language=request.language,
         default_language=DEFAULT_LANGUAGE,
@@ -216,28 +195,31 @@ async def run_hpo_query(
 
     # Call the core HPO retrieval logic
     # Blocking model inference: keep it off the event loop and bounded by inference_slots.
-    async with inference_slots:
-        query_results_dict = await run_in_threadpool(
-            execute_hpo_retrieval_for_api,
-            text=request.text,
-            # Raw request language: None lets assertion detection try all languages,
-            # since detection on short queries is unreliable.
-            language=request.language,
-            retriever=retriever,
-            num_results=request.num_results,
-            similarity_threshold=request.similarity_threshold,
-            include_details=request.include_details,
-            detect_query_assertion=request.detect_query_assertion,
-            query_assertion_language=request.query_assertion_language,
-            query_assertion_preference=request.query_assertion_preference,
-            debug=False,
-            # Multi-vector parameters (Issue #136)
-            multi_vector=request.multi_vector,
-            aggregation_strategy=request.aggregation_strategy
-            or DEFAULT_AGGREGATION_STRATEGY,
-            component_weights=request.component_weights,
-            custom_formula=request.custom_formula,
+    try:
+        query_results_dict = await run_inference_in_thread(
+            lambda: execute_hpo_retrieval_for_api(
+                text=request.text,
+                # Raw request language: None lets assertion detection try all languages,
+                # since detection on short queries is unreliable.
+                language=request.language,
+                retriever=retriever,
+                num_results=request.num_results,
+                similarity_threshold=request.similarity_threshold,
+                include_details=request.include_details,
+                detect_query_assertion=request.detect_query_assertion,
+                query_assertion_language=request.query_assertion_language,
+                query_assertion_preference=request.query_assertion_preference,
+                debug=False,
+                # Multi-vector parameters (Issue #136)
+                multi_vector=request.multi_vector,
+                aggregation_strategy=request.aggregation_strategy
+                or DEFAULT_AGGREGATION_STRATEGY,
+                component_weights=request.component_weights,
+                custom_formula=request.custom_formula,
+            )
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Convert results to QueryResponse schema
     return QueryResponse(
