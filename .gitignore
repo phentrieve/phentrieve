@@ -62,6 +62,7 @@ benchmark_results/
 
 # Specific data files (but not in test/results directories)
 /*.json
+!server.json
 *.pkl
 *.npy
 *.npz
@@ -123,6 +124,3 @@ SERENA.md
 .understand-anything/
 
 data/hp.json
-
-# Issue #451 evaluation: case-level results are versioned
-!scripts/disease_ranking_451/results/

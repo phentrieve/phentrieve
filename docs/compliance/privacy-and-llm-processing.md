@@ -10,7 +10,7 @@ Phentrieve can process text through two backend modes:
   configured by the service operator.
 
 Public REST and MCP LLM extraction use a server-owned target, currently
-`gemini/gemini-3.1-flash-lite-preview`. Public clients cannot override the LLM
+`gemini/gemini-3.1-flash-lite`. Public clients cannot override the LLM
 provider, model, or base URL with `llm_provider`, `llm_model`, or
 `llm_base_url`; requests that try to set those fields are rejected.
 

@@ -9,7 +9,7 @@ for diagnosis, treatment, triage, patient management, or clinical decision
 support. Do not submit identifiable patient data to public demo instances.
 
 Public MCP LLM extraction uses the same server-owned LLM target as public REST:
-`gemini/gemini-3.1-flash-lite-preview`. MCP clients cannot select
+`gemini/gemini-3.1-flash-lite`. MCP clients cannot select
 `llm_model`, `llm_provider`, or `llm_base_url`; those settings are intentionally
 server-controlled.
 

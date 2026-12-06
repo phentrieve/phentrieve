@@ -29,14 +29,10 @@ def register_similarity_tools(mcp: FastMCP) -> None:
         annotations=READ_ONLY_OPEN_WORLD,
         output_schema=COMPARE_SCHEMA,
         description=(
-            "Compute ontology semantic similarity between two HPO ids for research "
-            "similarity analysis. response_mode=standard|full adds lca_details "
-            "(MICA id+label, per-term depth + normalized_depth -- a structural "
-            "proxy (depth/max_depth), not corpus information content -- and the "
-            "subsumer path length) so the score is explainable; minimal/compact "
-            "return the lean score only. A missing id returns a not_found error "
-            "envelope. Research use only; not for clinical use. Signature: "
-            "compare_hpo_terms(term1_id, term2_id, formula=, response_mode=)."
+            "Compute ontology semantic similarity between two HPO IDs. Use "
+            "response_mode=standard|full to include lca_details (MICA, "
+            "structural depth proxy, path length); minimal/compact return "
+            "the score only. Research use only; not for clinical use."
         ),
     )
     async def compare_hpo_terms(

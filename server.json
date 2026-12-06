@@ -1,0 +1,34 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "org.phentrieve/phentrieve",
+  "description": "Map clinical and biomedical research text to Human Phenotype Ontology (HPO) terms.",
+  "version": "0.27.0",
+  "repository": {
+    "url": "https://github.com/phentrieve/phentrieve",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://phentrieve.org/mcp"
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "genefoundry": {
+        "namespace": "phentrieve",
+        "github_login": "berntpopp",
+        "probe_consent": true,
+        "data_egress": {
+          "retention": "none",
+          "subprocessors": [
+            "Google Gemini API"
+          ],
+          "tools_sending_free_text": [
+            "extract_hpo_terms_llm"
+          ]
+        }
+      }
+    }
+  }
+}
