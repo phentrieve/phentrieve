@@ -134,11 +134,14 @@ def load_embedding_model(
 
     normalized_device = str(device).strip().lower()
     if normalized_device == "cuda":
-        canonical_device = (
-            f"cuda:{torch.cuda.current_device()}"
-            if torch.cuda.is_available()
-            else "cuda:0"
-        )
+        try:
+            canonical_device = (
+                f"cuda:{torch.cuda.current_device()}"
+                if torch.cuda.is_available()
+                else "cuda:0"
+            )
+        except (RuntimeError, AssertionError):
+            canonical_device = "cuda:0"
     else:
         canonical_device = normalized_device
     registry_key = "@".join(
