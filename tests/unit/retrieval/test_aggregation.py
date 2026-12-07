@@ -7,6 +7,7 @@ from multi-vector HPO term embeddings.
 import pytest
 
 from phentrieve.retrieval.aggregation import (
+    DEFAULT_CONSENSUS_ALPHA,
     AggregationStrategy,
     aggregate_multi_vector_results,
     aggregate_scores,
@@ -58,6 +59,46 @@ class TestAggregateScores:
             strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
         )
         assert result == 0.95
+
+    def test_label_synonyms_consensus_breaks_sibling_ties(self):
+        """Terms with stronger second-component support outrank weaker siblings."""
+        strong_consensus = aggregate_scores(
+            label_score=0.90,
+            synonym_scores=[0.88, 0.50],
+            definition_score=0.10,
+            strategy=AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        )
+        weak_consensus = aggregate_scores(
+            label_score=0.90,
+            synonym_scores=[0.60],
+            definition_score=0.99,
+            strategy=AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        )
+        expected_strong = (0.90 + DEFAULT_CONSENSUS_ALPHA * 0.88) / (
+            1.0 + DEFAULT_CONSENSUS_ALPHA
+        )
+        assert strong_consensus == pytest.approx(expected_strong)
+        assert strong_consensus > weak_consensus
+
+    def test_label_synonyms_consensus_neutral_fill_without_synonyms(self):
+        """Terms with no synonyms are not penalized (neutral fill: second = first)."""
+        result = aggregate_scores(
+            label_score=0.85,
+            synonym_scores=[],
+            definition_score=0.20,
+            strategy=AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        )
+        assert result == 0.85
+
+    def test_label_synonyms_consensus_ignores_definitions(self):
+        """Consensus strategy ignores definition vectors completely."""
+        result = aggregate_scores(
+            label_score=None,
+            synonym_scores=[],
+            definition_score=0.95,
+            strategy=AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        )
+        assert result == 0.0
 
     def test_label_synonyms_min_takes_worst(self):
         """Test label_synonyms_min returns min of label and synonyms (conservative)."""
@@ -362,6 +403,40 @@ class TestAggregateMultiVectorResults:
 
         assert len(aggregated) == 1
         assert aggregated[0]["hpo_id"] == "HP:0001"
+
+    def test_consensus_strategy_breaks_ties_and_excludes_definitions(self):
+        """aggregate_multi_vector_results excludes definitions under consensus."""
+        results = {
+            "ids": [
+                [
+                    "HP:0001__label__0",
+                    "HP:0001__synonym__0",
+                    "HP:0001__definition__0",
+                    "HP:0002__label__0",
+                    "HP:0002__synonym__0",
+                    "HP:0003__definition__0",
+                ]
+            ],
+            "metadatas": [
+                [
+                    {"hpo_id": "HP:0001", "component": "label", "label": "Term 1"},
+                    {"hpo_id": "HP:0001", "component": "synonym", "label": "Term 1"},
+                    {"hpo_id": "HP:0001", "component": "definition", "label": "Term 1"},
+                    {"hpo_id": "HP:0002", "component": "label", "label": "Term 2"},
+                    {"hpo_id": "HP:0002", "component": "synonym", "label": "Term 2"},
+                    {"hpo_id": "HP:0003", "component": "definition", "label": "Term 3"},
+                ]
+            ],
+            "similarities": [[0.90, 0.50, 0.99, 0.90, 0.85, 0.98]],
+        }
+
+        aggregated = aggregate_multi_vector_results(
+            results, strategy=AggregationStrategy.LABEL_SYNONYMS_CONSENSUS
+        )
+
+        assert [item["hpo_id"] for item in aggregated] == ["HP:0002", "HP:0001"]
+        assert aggregated[0]["component_scores"]["definition"] is None
+        assert aggregated[1]["component_scores"]["definition"] is None
 
 
 class TestValidateCustomFormulaProbes:

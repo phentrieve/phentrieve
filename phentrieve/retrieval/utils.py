@@ -55,6 +55,8 @@ def convert_multi_vector_to_chromadb_format(
             metadata["matched_component"] = result["matched_component"]
         if "matched_text" in result:
             metadata["matched_text"] = result["matched_text"]
+        if "blend_score" in result:
+            metadata["blend_score"] = result["blend_score"]
         metadatas.append(metadata)
         documents.append(result.get("label", ""))
 

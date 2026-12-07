@@ -24,6 +24,8 @@ from phentrieve.config import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_CONSENSUS_ALPHA = 0.02
+
 
 class AggregationStrategy(StrEnum):
     """Preset aggregation strategies for multi-vector results."""
@@ -31,6 +33,7 @@ class AggregationStrategy(StrEnum):
     LABEL_ONLY = "label_only"
     LABEL_SYNONYMS_MIN = "label_synonyms_min"
     LABEL_SYNONYMS_MAX = "label_synonyms_max"
+    LABEL_SYNONYMS_CONSENSUS = "label_synonyms_consensus"
     ALL_WEIGHTED = "all_weighted"
     ALL_MAX = "all_max"
     ALL_MIN = "all_min"
@@ -109,6 +112,22 @@ def aggregate_scores(
             label_syn_scores.append(label_score)
         label_syn_scores.extend(synonym_scores)
         return max(label_syn_scores) if label_syn_scores else 0.0
+
+    elif strategy == AggregationStrategy.LABEL_SYNONYMS_CONSENSUS:
+        # Neutral-fill consensus between top two label/synonym vectors
+        label_syn_scores = []
+        if label_score is not None:
+            label_syn_scores.append(label_score)
+        label_syn_scores.extend(synonym_scores)
+        if not label_syn_scores:
+            return 0.0
+        if len(label_syn_scores) == 1:
+            # Neutral fill (second = first) avoids penalizing terms with no synonyms
+            return label_syn_scores[0]
+        first, second = sorted(label_syn_scores, reverse=True)[:2]
+        return (first + DEFAULT_CONSENSUS_ALPHA * second) / (
+            1.0 + DEFAULT_CONSENSUS_ALPHA
+        )
 
     elif strategy == AggregationStrategy.ALL_WEIGHTED:
         weights = weights or DEFAULT_COMPONENT_WEIGHTS
@@ -524,6 +543,7 @@ def aggregate_multi_vector_results(
     elif resolved_strategy in (
         AggregationStrategy.LABEL_SYNONYMS_MAX,
         AggregationStrategy.LABEL_SYNONYMS_MIN,
+        AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
     ):
         allowed_components = {"label", "synonym"}
     else:

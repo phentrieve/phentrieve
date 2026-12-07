@@ -43,10 +43,21 @@ def _collect_negated_scopes(
     return scopes
 
 
+def _row_sort_key(row: dict[str, Any]) -> tuple[float, float]:
+    """Return ``(blend_or_sim, dense_sim)`` preserving char-rescore rank order."""
+    row_sim = float(row.get("similarities") or 0.0)
+    metadata = row.get("metadatas")
+    if isinstance(metadata, dict):
+        raw_blend = metadata.get("blend_score")
+        if isinstance(raw_blend, (int, float)) and not isinstance(raw_blend, bool):
+            return (float(raw_blend), row_sim)
+    return (row_sim, row_sim)
+
+
 def _merge_query_results(
     first: dict[str, Any], second: dict[str, Any], n_results: int
 ) -> dict[str, Any]:
-    """Union of two single-query results; per HPO ID the higher similarity wins."""
+    """Union of two single-query results; per HPO ID the higher score wins."""
     keys = [
         key
         for key in _RESULT_KEYS
@@ -61,15 +72,11 @@ def _merge_query_results(
                 key: column[i] if i < len(column) else None
                 for key, column in columns.items()
             }
-            similarity = row.get("similarities") or 0.0
             if hpo_id and (
-                hpo_id not in best
-                or similarity > (best[hpo_id].get("similarities") or 0.0)
+                hpo_id not in best or _row_sort_key(row) > _row_sort_key(best[hpo_id])
             ):
                 best[hpo_id] = row
-    ranked = sorted(
-        best.values(), key=lambda row: row.get("similarities") or 0.0, reverse=True
-    )[:n_results]
+    ranked = sorted(best.values(), key=_row_sort_key, reverse=True)[:n_results]
     return {key: [[row[key] for row in ranked]] for key in keys}
 
 

@@ -166,6 +166,53 @@ class TestConvertMultiVectorToChromadbFormat:
         assert isinstance(converted["metadatas"], list)
         assert isinstance(converted["metadatas"][0], list)
 
+    def test_blend_score_preserved_through_convert_and_format_results(self):
+        """format_results preserves char-rescored blend_score order while thresholding on dense similarity."""
+        from phentrieve.retrieval.lexical_rescore import (
+            rescore_candidates_with_char_ngrams,
+        )
+        from phentrieve.retrieval.query_orchestrator import format_results
+
+        candidates = [
+            {
+                "hpo_id": "HP:0008064",
+                "label": "Ichthyosis",
+                "similarity": 0.84,
+                "matched_text": "Ichthyosis",
+            },
+            {
+                "hpo_id": "HP:0000958",
+                "label": "Dry skin",
+                "similarity": 0.83,
+                "matched_text": "Xeroderma",
+            },
+            {
+                "hpo_id": "HP:0000001",
+                "label": "Xeroderma low dense",
+                "similarity": 0.70,
+                "matched_text": "Xeroderma",
+            },
+        ]
+        rescored = rescore_candidates_with_char_ngrams(
+            "Xerodermie", candidates, alpha=0.05, preserve_dense_score=True
+        )
+        converted = convert_multi_vector_to_chromadb_format(
+            rescored, include_similarities=True
+        )
+        assert converted["metadatas"][0][0]["blend_score"] == rescored[0]["blend_score"]
+        assert converted["similarities"][0][0] == pytest.approx(0.83)
+
+        formatted = format_results(
+            converted, threshold=0.80, max_results=5, query="Xerodermie"
+        )
+        assert [r["hpo_id"] for r in formatted["results"]] == [
+            "HP:0000958",
+            "HP:0008064",
+        ]
+        # Dense similarity is preserved for display and threshold filtering
+        assert formatted["results"][0]["similarity"] == pytest.approx(0.83)
+        assert formatted["results"][1]["similarity"] == pytest.approx(0.84)
+
 
 class _RecordingRetriever:
     def __init__(
