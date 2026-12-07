@@ -7,6 +7,7 @@ relevant HPO terms based on semantic similarity with input text.
 
 import copy
 import logging
+import math
 import os
 import threading
 from collections import OrderedDict
@@ -35,6 +36,7 @@ from phentrieve.retrieval.aggregation import (
     AggregationStrategy,
     aggregate_multi_vector_results,
 )
+from phentrieve.retrieval.lexical_rescore import rescore_candidates_with_char_ngrams
 from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
 from phentrieve.utils import (
     calculate_similarity,
@@ -67,6 +69,16 @@ MAX_EXACT_SUBTREE_IDS = 2000
 MAX_QUERY_CACHE_ENTRIES = 512
 
 _VALID_VECTOR_BACKENDS = frozenset({"auto", "flat", "chromadb"})
+_EXACT_ALIAS_STRATEGIES = frozenset(
+    {
+        AggregationStrategy.LABEL_ONLY,
+        AggregationStrategy.LABEL_SYNONYMS_MAX,
+        AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        AggregationStrategy.ALL_MAX,
+    }
+)
+_EXACT_ALIAS_FLOOR = 0.99
+_EXACT_ALIAS_BOOST = 0.9899
 _UNCACHEABLE = object()
 _FLAT_EXPORT_LOCKS_GUARD = threading.Lock()
 _FLAT_EXPORT_LOCKS: dict[tuple[str, str], threading.Lock] = {}
@@ -84,9 +96,49 @@ def _flat_component_where(
     if strategy in (
         AggregationStrategy.LABEL_SYNONYMS_MAX,
         AggregationStrategy.LABEL_SYNONYMS_MIN,
+        AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
     ):
         return {"component": {"$in": ["label", "synonym"]}}
     return None
+
+
+def _resolve_char_rescore_alpha(override: float | None = None) -> float:
+    """Resolve and validate character n-gram rescoring weight alpha in [0.0, 1.0]."""
+    if override is not None:
+        if (
+            isinstance(override, bool)
+            or not isinstance(override, (int, float))
+            or not math.isfinite(override)
+            or override < 0.0
+            or override > 1.0
+        ):
+            raise ValueError(
+                f"char_rescore_alpha must be finite and in [0.0, 1.0], got {override!r}"
+            )
+        return float(override)
+
+    raw_env = os.getenv("PHENTRIEVE_CHAR_RESCORE_ALPHA")
+    if raw_env is None or not raw_env.strip():
+        return 0.0
+
+    try:
+        parsed = float(raw_env.strip())
+    except ValueError:
+        logging.warning(
+            "Invalid PHENTRIEVE_CHAR_RESCORE_ALPHA='%s'; falling back to 0.0.",
+            _sanitize(raw_env),
+        )
+        return 0.0
+
+    if not math.isfinite(parsed) or parsed < 0.0 or parsed > 1.0:
+        logging.warning(
+            "Out-of-range PHENTRIEVE_CHAR_RESCORE_ALPHA='%s' (expected [0.0, 1.0]); "
+            "falling back to 0.0.",
+            _sanitize(raw_env),
+        )
+        return 0.0
+
+    return parsed
 
 
 def _get_flat_export_lock(index_dir: Path, collection_name: str) -> threading.Lock:
@@ -362,6 +414,7 @@ class DenseRetriever:
         collection: "chromadb.Collection | FlatVectorCollection",
         min_similarity: float = MIN_SIMILARITY_THRESHOLD,
         client: Any | None = None,
+        char_rescore_alpha: float | None = None,
     ):
         """
         Initialize the dense retriever.
@@ -371,10 +424,17 @@ class DenseRetriever:
             collection: ChromaDB or FlatVectorCollection to query
             min_similarity: Minimum similarity threshold for results
             client: Optional owning ChromaDB PersistentClient to release on close()
+            char_rescore_alpha: Optional default character n-gram rescoring weight
+                in [0.0, 1.0]; None falls back to PHENTRIEVE_CHAR_RESCORE_ALPHA (0.0).
         """
         self.model = model
         self.collection = collection
         self.min_similarity = min_similarity
+        self.char_rescore_alpha: float | None = (
+            _resolve_char_rescore_alpha(char_rescore_alpha)
+            if char_rescore_alpha is not None
+            else None
+        )
         self._client: Any | None = (
             client if client is not None else _extract_owning_client(collection)
         )
@@ -1433,6 +1493,98 @@ class DenseRetriever:
             "similarities": [filtered_similarities],
         }
 
+    def _postprocess_multi_vector_candidates(
+        self,
+        query_text: str,
+        aggregated: list[dict[str, Any]],
+        *,
+        resolved_strategy: AggregationStrategy,
+        allowed_term_ids: set[str] | frozenset[str] | None,
+        is_flat_exact: bool,
+        effective_alpha: float,
+    ) -> list[dict[str, Any]]:
+        """Apply flat-index exact alias recovery and optional char n-gram rescoring."""
+        if (
+            is_flat_exact
+            and resolved_strategy in _EXACT_ALIAS_STRATEGIES
+            and hasattr(self.collection, "exact_alias_matches")
+        ):
+            allowed_comps = (
+                frozenset({"label"})
+                if resolved_strategy == AggregationStrategy.LABEL_ONLY
+                else frozenset({"label", "synonym"})
+            )
+            exact_hits = cast(Any, self.collection).exact_alias_matches(
+                query_text,
+                allowed_term_ids=allowed_term_ids,
+                allowed_components=allowed_comps,
+            )
+            if exact_hits:
+                by_hpo = {item["hpo_id"]: item for item in aggregated}
+                changed = False
+                for hit in exact_hits:
+                    hpo_id = hit["hpo_id"]
+                    existing = by_hpo.get(hpo_id)
+                    if existing is not None:
+                        dense_sim = float(existing.get("similarity", 0.0))
+                        comp_scores = existing.get("component_scores") or {}
+                        comp_vals = [
+                            float(s)
+                            for s in (
+                                comp_scores.get("label"),
+                                *(comp_scores.get("synonyms") or ()),
+                            )
+                            if s is not None
+                        ]
+                        best_comp = max(comp_vals) if comp_vals else dense_sim
+                        if (
+                            dense_sim >= _EXACT_ALIAS_FLOOR
+                            or best_comp >= _EXACT_ALIAS_FLOOR
+                        ):
+                            continue
+                        existing["similarity"] = max(dense_sim, _EXACT_ALIAS_BOOST)
+                        existing["matched_component"] = hit["component"]
+                        existing["matched_text"] = hit["matched_text"]
+                        changed = True
+                    else:
+                        new_entry: dict[str, Any] = {
+                            "hpo_id": hpo_id,
+                            "label": hit["label"],
+                            "similarity": _EXACT_ALIAS_BOOST,
+                            "component_scores": {
+                                "label": (
+                                    _EXACT_ALIAS_BOOST
+                                    if hit["component"] == "label"
+                                    else None
+                                ),
+                                "synonyms": (
+                                    [_EXACT_ALIAS_BOOST]
+                                    if hit["component"] == "synonym"
+                                    else []
+                                ),
+                                "definition": None,
+                            },
+                            "matched_component": hit["component"],
+                            "matched_text": hit["matched_text"],
+                        }
+                        aggregated.append(new_entry)
+                        by_hpo[hpo_id] = new_entry
+                        changed = True
+                if changed:
+                    aggregated.sort(
+                        key=lambda item: float(item["similarity"]), reverse=True
+                    )
+
+        if effective_alpha > 0.0:
+            aggregated = rescore_candidates_with_char_ngrams(
+                query_text,
+                aggregated,
+                alpha=effective_alpha,
+                preserve_dense_score=True,
+            )
+
+        return aggregated
+
     def query_multi_vector(
         self,
         text: str,
@@ -1441,6 +1593,7 @@ class DenseRetriever:
         component_weights: dict[str, float] | None = None,
         custom_formula: str | None = None,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
+        char_rescore_alpha: float | None = None,
     ) -> list[dict[str, Any]]:
         """
         Query a multi-vector index with score aggregation.
@@ -1455,6 +1608,8 @@ class DenseRetriever:
             component_weights: Weights for "all_weighted" strategy
             custom_formula: Formula for "custom" strategy
             allowed_term_ids: Optional set of HPO IDs to restrict retrieval to.
+            char_rescore_alpha: Optional character n-gram rescoring blend weight
+                in [0.0, 1.0]; overrides instance default and env var when set.
 
         Returns:
             List of result dictionaries sorted by aggregated score:
@@ -1490,6 +1645,11 @@ class DenseRetriever:
             if isinstance(aggregation_strategy, AggregationStrategy)
             else AggregationStrategy(aggregation_strategy)
         )
+        effective_alpha = _resolve_char_rescore_alpha(
+            char_rescore_alpha
+            if char_rescore_alpha is not None
+            else getattr(self, "char_rescore_alpha", None)
+        )
 
         weights_key = (
             tuple(sorted(component_weights.items()))
@@ -1504,6 +1664,7 @@ class DenseRetriever:
             weights_key,
             custom_formula,
             frozenset(allowed_term_ids) if allowed_term_ids is not None else None,
+            effective_alpha,
         )
         hit, cached_mv = self._get_cached_query(mv_cache_key)
         if hit:
@@ -1517,7 +1678,11 @@ class DenseRetriever:
         component_where = _flat_component_where(is_flat_exact, resolved_strategy)
         raw_n_results = (
             n_results
-            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
+            if (
+                is_flat_exact
+                and resolved_strategy == AggregationStrategy.LABEL_ONLY
+                and effective_alpha == 0.0
+            )
             else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
@@ -1556,6 +1721,14 @@ class DenseRetriever:
             custom_formula=custom_formula,
             min_similarity=0.0,
         )
+        aggregated = self._postprocess_multi_vector_candidates(
+            text,
+            aggregated,
+            resolved_strategy=resolved_strategy,
+            allowed_term_ids=allowed_term_ids,
+            is_flat_exact=is_flat_exact,
+            effective_alpha=effective_alpha,
+        )
 
         # Return top n_results
         top_results = aggregated[:n_results]
@@ -1570,6 +1743,7 @@ class DenseRetriever:
         component_weights: dict[str, float] | None = None,
         custom_formula: str | None = None,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
+        char_rescore_alpha: float | None = None,
     ) -> list[dict[str, Any]]:
         """
         Query a multi-vector index for multiple texts with per-text HPO aggregation.
@@ -1579,7 +1753,7 @@ class DenseRetriever:
 
         Raises:
             RetrievalError: If querying the index fails.
-            ValueError: If the aggregation strategy or formula is invalid.
+            ValueError: If the aggregation strategy, formula, or alpha is invalid.
         """
         if not texts:
             return []
@@ -1588,6 +1762,11 @@ class DenseRetriever:
             aggregation_strategy
             if isinstance(aggregation_strategy, AggregationStrategy)
             else AggregationStrategy(aggregation_strategy)
+        )
+        effective_alpha = _resolve_char_rescore_alpha(
+            char_rescore_alpha
+            if char_rescore_alpha is not None
+            else getattr(self, "char_rescore_alpha", None)
         )
 
         index_type = self.detect_index_type()
@@ -1601,7 +1780,11 @@ class DenseRetriever:
         component_where = _flat_component_where(is_flat_exact, resolved_strategy)
         raw_n_results = (
             n_results
-            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
+            if (
+                is_flat_exact
+                and resolved_strategy == AggregationStrategy.LABEL_ONLY
+                and effective_alpha == 0.0
+            )
             else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
@@ -1627,13 +1810,21 @@ class DenseRetriever:
             raw_batch_results = self._query_allowed_term_ids(texts, **allowed_kwargs)
 
         converted_results: list[dict[str, Any]] = []
-        for raw_results in raw_batch_results:
+        for q_text, raw_results in zip(texts, raw_batch_results, strict=False):
             aggregated = aggregate_multi_vector_results(
                 results=raw_results,
                 strategy=resolved_strategy,
                 weights=component_weights,
                 custom_formula=custom_formula,
                 min_similarity=0.0,
+            )
+            aggregated = self._postprocess_multi_vector_candidates(
+                q_text,
+                aggregated,
+                resolved_strategy=resolved_strategy,
+                allowed_term_ids=allowed_term_ids,
+                is_flat_exact=is_flat_exact,
+                effective_alpha=effective_alpha,
             )[:n_results]
             converted_results.append(
                 convert_multi_vector_to_chromadb_format(
