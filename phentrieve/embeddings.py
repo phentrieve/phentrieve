@@ -54,6 +54,12 @@ logger = logging.getLogger(__name__)
 # was built in float32.
 _FORCE_FLOAT32_MODELS = frozenset({"Alibaba-NLP/gte-multilingual-base"})
 _VALID_EMBEDDING_BACKENDS = frozenset({"torch", "onnx", "openvino"})
+
+# Thread-safe model registry
+# Key: registry_key (str), Value: SentenceTransformer or OnnxEmbeddingModel instance
+_MODEL_REGISTRY: dict[str, Any] = {}
+_MODEL_KEY_NAMES: dict[str, str] = {}
+_REGISTRY_LOCK = threading.RLock()
 _NVML_CHECKED = False
 
 
@@ -63,18 +69,19 @@ def __getattr__(name: str) -> Any:
     if name == "torch":
         import torch as _torch
 
-        if not _NVML_CHECKED:
-            _NVML_CHECKED = True
-            with warnings.catch_warnings(record=True) as caught_warnings:
-                warnings.simplefilter("always")
-                _ = _torch.cuda.is_available() if hasattr(_torch, "cuda") else False
-                for warning in caught_warnings:
-                    if "NVML" in str(warning.message):
-                        logger.debug(
-                            "PyTorch CUDA/NVML initialization: GPU monitoring "
-                            "unavailable. Using CPU device."
-                        )
-        globals()["torch"] = _torch
+        with _REGISTRY_LOCK:
+            if not _NVML_CHECKED:
+                _NVML_CHECKED = True
+                with warnings.catch_warnings(record=True) as caught_warnings:
+                    warnings.simplefilter("always")
+                    _ = _torch.cuda.is_available() if hasattr(_torch, "cuda") else False
+                    for warning in caught_warnings:
+                        if "NVML" in str(warning.message):
+                            logger.debug(
+                                "PyTorch CUDA/NVML initialization: GPU monitoring "
+                                "unavailable. Using CPU device."
+                            )
+            globals()["torch"] = _torch
         return _torch
     if name == "SentenceTransformer":
         from sentence_transformers import SentenceTransformer as _st
@@ -92,13 +99,6 @@ def _get_torch() -> Any:
 def _get_sentence_transformer() -> Any:
     cls = globals().get("SentenceTransformer")
     return cls if cls is not None else __getattr__("SentenceTransformer")
-
-
-# Thread-safe model registry
-# Key: registry_key (str), Value: SentenceTransformer or OnnxEmbeddingModel instance
-_MODEL_REGISTRY: dict[str, Any] = {}
-_MODEL_KEY_NAMES: dict[str, str] = {}
-_REGISTRY_LOCK = threading.Lock()
 
 
 def load_embedding_model(
@@ -168,17 +168,38 @@ def load_embedding_model(
         model_name = DEFAULT_BIOLORD_MODEL
         logging.info(f"No model specified, using default model: {model_name}")
 
+    explicit_onnx_dir = onnx_model_dir is not None
     raw_onnx_dir = (
         onnx_model_dir
-        if onnx_model_dir is not None
+        if explicit_onnx_dir
         else os.environ.get("PHENTRIEVE_ONNX_MODEL_DIR")
     )
     resolved_onnx_dir = Path(raw_onnx_dir).expanduser() if raw_onnx_dir else None
     use_standalone_onnx = False
     if resolved_backend == "onnx" and resolved_onnx_dir is not None:
-        from phentrieve.onnx_embeddings import is_standalone_onnx_dir
+        from phentrieve.onnx_embeddings import (
+            is_standalone_onnx_dir,
+            read_onnx_model_name,
+        )
 
-        use_standalone_onnx = is_standalone_onnx_dir(resolved_onnx_dir)
+        if is_standalone_onnx_dir(resolved_onnx_dir):
+            onnx_meta_model_name = read_onnx_model_name(resolved_onnx_dir)
+            if onnx_meta_model_name is not None and onnx_meta_model_name != model_name:
+                if explicit_onnx_dir:
+                    raise ValueError(
+                        f"Standalone ONNX directory '{resolved_onnx_dir}' contains "
+                        f"model '{onnx_meta_model_name}', which does not match "
+                        f"requested model '{model_name}'."
+                    )
+                logger.info(
+                    "Ignoring PHENTRIEVE_ONNX_MODEL_DIR '%s' (model '%s') for "
+                    "requested model '%s'; falling back to standard ONNX backend.",
+                    resolved_onnx_dir,
+                    onnx_meta_model_name,
+                    model_name,
+                )
+            else:
+                use_standalone_onnx = True
 
     # Determine device - auto-detect if not specified (standalone ONNX skips torch)
     if device is None:

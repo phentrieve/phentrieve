@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -34,6 +35,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from phentrieve.config import DEFAULT_BIOLORD_MODEL  # noqa: E402
+from phentrieve.embeddings import load_embedding_model  # noqa: E402
 from phentrieve.onnx_embeddings import (  # noqa: E402
     DEFAULT_ONNX_FILE,
     DEFAULT_TOKENIZER_FILE,
@@ -77,12 +79,69 @@ def _resolve_device(requested: str, torch_mod: Any) -> str:
     return "cuda" if torch_mod.cuda.is_available() else "cpu"
 
 
+_SUPPORTED_POOLING_MODES = frozenset({"cls", "mean", "max", "mean_sqrt_len_tokens"})
+
+
+def _resolve_pooling_flags(pooling_module: Any) -> tuple[bool, bool, bool, bool]:
+    """Return ``(pool_cls, pool_mean, pool_max, pool_mean_sqrt)`` for ST v3-v6."""
+    if pooling_module is None:
+        return (False, True, False, False)
+
+    raw_mode = getattr(pooling_module, "pooling_mode", None)
+    if raw_mode is not None:
+        if isinstance(raw_mode, str):
+            modes: tuple[str, ...] = (raw_mode,)
+        elif isinstance(raw_mode, (tuple, list)):
+            modes = tuple(str(m) for m in raw_mode)
+        else:
+            raise ValueError(f"Unsupported Pooling.pooling_mode value: {raw_mode!r}")
+        unsupported = [m for m in modes if m not in _SUPPORTED_POOLING_MODES]
+        if unsupported:
+            raise ValueError(
+                f"Unsupported pooling mode(s) for ONNX export: {unsupported}"
+            )
+        return (
+            "cls" in modes,
+            "mean" in modes,
+            "max" in modes,
+            "mean_sqrt_len_tokens" in modes,
+        )
+
+    return (
+        bool(getattr(pooling_module, "pooling_mode_cls_token", False)),
+        bool(getattr(pooling_module, "pooling_mode_mean_tokens", False)),
+        bool(getattr(pooling_module, "pooling_mode_max_tokens", False)),
+        bool(getattr(pooling_module, "pooling_mode_mean_sqrt_len_tokens", False)),
+    )
+
+
+def _load_st_modules() -> tuple[type[Any], type[Any], type[Any], type[Any]]:
+    """Return ``(Dense, Normalize, Pooling, Transformer)`` across ST v3-v6."""
+    import importlib
+
+    for module_name in (
+        "sentence_transformers.sentence_transformer.modules",
+        "sentence_transformers.models",
+    ):
+        try:
+            st_mod = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        return (
+            st_mod.Dense,
+            st_mod.Normalize,
+            st_mod.Pooling,
+            st_mod.Transformer,
+        )
+    raise ImportError("Unable to import SentenceTransformer module classes.")
+
+
 def _build_encoder_wrapper(st_model: Any, torch_mod: Any) -> Any:
     """Wrap SentenceTransformer modules into a traceable nn.Module with L2 norm."""
-    from sentence_transformers.models import Dense, Normalize, Pooling, Transformer
+    dense_cls, normalize_cls, pooling_cls, transformer_cls = _load_st_modules()
 
     modules = list(st_model)
-    if not modules or not isinstance(modules[0], Transformer):
+    if not modules or not isinstance(modules[0], transformer_cls):
         raise ValueError(
             "Expected SentenceTransformer starting with a Transformer module."
         )
@@ -91,38 +150,32 @@ def _build_encoder_wrapper(st_model: Any, torch_mod: Any) -> Any:
     pooling_module: Any = None
     dense_modules: list[Any] = []
     for mod in modules[1:]:
-        if isinstance(mod, Pooling):
+        if isinstance(mod, pooling_cls):
             pooling_module = mod
-        elif isinstance(mod, Dense):
+        elif isinstance(mod, dense_cls):
             dense_modules.append(mod)
-        elif isinstance(mod, Normalize):
+        elif isinstance(mod, normalize_cls):
             continue
         else:
             raise ValueError(
                 f"Unsupported SentenceTransformer module for ONNX export: {type(mod).__name__}"
             )
 
+    pool_cls, pool_mean, pool_max, pool_mean_sqrt = _resolve_pooling_flags(
+        pooling_module
+    )
+    if not any((pool_cls, pool_mean, pool_max, pool_mean_sqrt)):
+        raise ValueError("No supported pooling mode enabled on model.")
+
     class _SentenceEncoderWrapper(torch_mod.nn.Module):
         def __init__(self) -> None:
             super().__init__()
             self.auto_model = auto_model
             self.dense_layers = torch_mod.nn.ModuleList(dense_modules)
-            self.pool_cls = bool(
-                getattr(pooling_module, "pooling_mode_cls_token", False)
-            )
-            self.pool_mean = bool(
-                getattr(
-                    pooling_module,
-                    "pooling_mode_mean_tokens",
-                    pooling_module is None,
-                )
-            )
-            self.pool_max = bool(
-                getattr(pooling_module, "pooling_mode_max_tokens", False)
-            )
-            self.pool_mean_sqrt = bool(
-                getattr(pooling_module, "pooling_mode_mean_sqrt_len_tokens", False)
-            )
+            self.pool_cls = pool_cls
+            self.pool_mean = pool_mean
+            self.pool_max = pool_max
+            self.pool_mean_sqrt = pool_mean_sqrt
 
         def forward(self, input_ids: Any, attention_mask: Any) -> Any:
             outputs = self.auto_model(
@@ -252,6 +305,9 @@ def _save_external_data(model_proto: Any, output_dir: Path) -> Path:
         location=EXTERNAL_DATA_FILE,
         size_threshold=1024,
     )
+    for artifact_path in (final_onnx, final_data):
+        if artifact_path.is_file():
+            os.chmod(artifact_path, 0o644)
     return final_onnx
 
 
@@ -267,6 +323,7 @@ def _save_tokenizer_json(st_model: Any, output_dir: Path) -> Path:
         raise FileNotFoundError(
             f"Failed to export Rust tokenizer.json into {output_dir}"
         )
+    os.chmod(tokenizer_path, 0o644)
     return tokenizer_path
 
 
@@ -306,17 +363,19 @@ def export_onnx_model(
         ) from exc
 
     import torch
-    from sentence_transformers import SentenceTransformer
 
     resolved_device = _resolve_device(device, torch)
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = output_dir / META_FILENAME
 
     logger.info("Loading SentenceTransformer '%s' on %s", model_name, resolved_device)
-    st_model = SentenceTransformer(
-        model_name,
-        device=resolved_device,
+    st_model = load_embedding_model(
+        model_name=model_name,
         trust_remote_code=trust_remote_code,
+        device=resolved_device,
+        force_reload=True,
+        backend="torch",
     )
     resolved_max_seq = int(
         max_seq_length
@@ -331,7 +390,9 @@ def export_onnx_model(
         pad_token_id = getattr(st_model.tokenizer, "pad_token_id", 1)
     pad_token_id = int(pad_token_id if pad_token_id is not None else 1)
 
-    dim_getter = getattr(st_model, "get_sentence_embedding_dimension", None)
+    dim_getter = getattr(st_model, "get_embedding_dimension", None)
+    if not callable(dim_getter):
+        dim_getter = getattr(st_model, "get_sentence_embedding_dimension", None)
     embedding_dim = int(dim_getter()) if callable(dim_getter) else 0
 
     reference_embeddings: np.ndarray | None = None
@@ -407,6 +468,8 @@ def export_onnx_model(
         else:
             raise ValueError(f"Unsupported variant: {variant!r}")
 
+        if meta_path.exists():
+            meta_path.unlink()
         final_onnx = _save_external_data(model_proto, output_dir)
 
     tokenizer_path = _save_tokenizer_json(st_model, output_dir)
@@ -433,43 +496,62 @@ def export_onnx_model(
         else None,
         "sha256": checksums,
     }
-    meta_path = output_dir / META_FILENAME
-    meta_path.write_text(
-        json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    logger.info("Wrote standalone ONNX artifact metadata to %s", meta_path)
 
     if verify and reference_embeddings is not None:
-        onnx_model = OnnxEmbeddingModel(output_dir)
         try:
-            onnx_embeddings = onnx_model.encode(
-                list(VERIFY_PHRASES),
-                normalize_embeddings=True,
+            onnx_model = OnnxEmbeddingModel(
+                output_dir,
+                max_seq_length=resolved_max_seq,
+                pad_token_id=pad_token_id,
             )
-        finally:
-            onnx_model.close()
+            try:
+                onnx_embeddings = onnx_model.encode(
+                    list(VERIFY_PHRASES),
+                    normalize_embeddings=True,
+                )
+            finally:
+                onnx_model.close()
 
-        min_cos, mean_cos = compute_cosine_parity(reference_embeddings, onnx_embeddings)
-        threshold = PARITY_THRESHOLDS[variant]
-        logger.info(
-            "Parity check (%s): min_cos=%.6f mean_cos=%.6f threshold=%.4f",
-            variant,
-            min_cos,
-            mean_cos,
-            threshold,
-        )
-        if min_cos < threshold:
-            raise RuntimeError(
-                f"ONNX export parity check failed for variant '{variant}': "
-                f"min_cos={min_cos:.6f} < required {threshold:.4f} "
-                f"(mean_cos={mean_cos:.6f})."
+            min_cos, mean_cos = compute_cosine_parity(
+                reference_embeddings, onnx_embeddings
             )
-        meta["verification"] = {
-            "min_cosine": min_cos,
-            "mean_cosine": mean_cos,
-            "threshold": threshold,
-            "num_phrases": len(VERIFY_PHRASES),
-        }
+            threshold = PARITY_THRESHOLDS[variant]
+            logger.info(
+                "Parity check (%s): min_cos=%.6f mean_cos=%.6f threshold=%.4f",
+                variant,
+                min_cos,
+                mean_cos,
+                threshold,
+            )
+            if min_cos < threshold:
+                raise RuntimeError(
+                    f"ONNX export parity check failed for variant '{variant}': "
+                    f"min_cos={min_cos:.6f} < required {threshold:.4f} "
+                    f"(mean_cos={mean_cos:.6f})."
+                )
+            meta["verification"] = {
+                "min_cosine": min_cos,
+                "mean_cosine": mean_cos,
+                "threshold": threshold,
+                "num_phrases": len(VERIFY_PHRASES),
+            }
+        except Exception:
+            for artifact in (
+                final_onnx,
+                external_data_path,
+                tokenizer_path,
+                meta_path,
+            ):
+                artifact.unlink(missing_ok=True)
+            raise
+
+    tmp_meta = output_dir / f".{META_FILENAME}.tmp"
+    tmp_meta.write_text(
+        json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    os.chmod(tmp_meta, 0o644)
+    os.replace(tmp_meta, meta_path)
+    logger.info("Wrote standalone ONNX artifact metadata to %s", meta_path)
 
     return meta
 

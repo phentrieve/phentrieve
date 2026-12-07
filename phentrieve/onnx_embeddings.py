@@ -26,6 +26,7 @@ DEFAULT_ONNX_FILE = "model.onnx"
 DEFAULT_TOKENIZER_FILE = "tokenizer.json"
 DEFAULT_MAX_SEQ_LENGTH = 64
 DEFAULT_PAD_TOKEN_ID = 1
+_ROBERTA_FAMILY_MODEL_TYPES = frozenset({"roberta", "xlm-roberta", "camembert"})
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -34,6 +35,54 @@ def _read_json(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
     return data if isinstance(data, dict) else {}
+
+
+def _resolve_contained_file(
+    root: Path,
+    meta: dict[str, Any],
+    *,
+    field_name: str,
+    default: str,
+) -> Path:
+    """Resolve a metadata filename strictly inside *root*, rejecting traversal."""
+    if field_name in meta and meta[field_name] is not None:
+        raw = meta[field_name]
+        if not isinstance(raw, str):
+            raise ValueError(
+                f"Metadata field '{field_name}' must be a filename string, got {type(raw).__name__}."
+            )
+        filename = raw.strip()
+        if (
+            not filename
+            or filename in {".", ".."}
+            or "/" in filename
+            or "\\" in filename
+            or ".." in filename
+        ):
+            raise ValueError(
+                f"Invalid filename in metadata field '{field_name}': {raw!r}"
+            )
+    else:
+        filename = default
+
+    root_resolved = root.resolve()
+    resolved = (root_resolved / filename).resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(
+            f"Metadata field '{field_name}' resolves outside model directory: {filename!r}"
+        )
+    return resolved
+
+
+def read_onnx_model_name(model_dir: str | Path) -> str | None:
+    """Return ``model_name`` from ``phentrieve_onnx_meta.json`` if present."""
+    root = Path(model_dir).expanduser()
+    meta = _read_json(root / META_FILENAME)
+    raw_name = meta.get("model_name")
+    if isinstance(raw_name, str):
+        cleaned = raw_name.strip()
+        return cleaned or None
+    return None
 
 
 def _resolve_positive_int(*values: Any, default: int) -> int:
@@ -73,9 +122,16 @@ def is_standalone_onnx_dir(model_dir: str | Path | None) -> bool:
     if not root.is_dir():
         return False
     meta = _read_json(root / META_FILENAME)
-    onnx_name = str(meta.get("onnx_file") or DEFAULT_ONNX_FILE)
-    tok_name = str(meta.get("tokenizer_file") or DEFAULT_TOKENIZER_FILE)
-    return (root / onnx_name).is_file() and (root / tok_name).is_file()
+    try:
+        onnx_path = _resolve_contained_file(
+            root, meta, field_name="onnx_file", default=DEFAULT_ONNX_FILE
+        )
+        tok_path = _resolve_contained_file(
+            root, meta, field_name="tokenizer_file", default=DEFAULT_TOKENIZER_FILE
+        )
+    except ValueError:
+        return False
+    return onnx_path.is_file() and tok_path.is_file()
 
 
 class OnnxEmbeddingModel:
@@ -88,6 +144,8 @@ class OnnxEmbeddingModel:
         model_dir: str | Path,
         *,
         providers: Sequence[str] | None = None,
+        max_seq_length: int | None = None,
+        pad_token_id: int | None = None,
     ) -> None:
         self.model_dir = Path(model_dir).expanduser()
         if not self.model_dir.is_dir():
@@ -99,10 +157,15 @@ class OnnxEmbeddingModel:
         sbert_cfg = _read_json(self.model_dir / "sentence_bert_config.json")
         hf_cfg = _read_json(self.model_dir / "config.json")
 
-        onnx_name = str(meta.get("onnx_file") or DEFAULT_ONNX_FILE)
-        tok_name = str(meta.get("tokenizer_file") or DEFAULT_TOKENIZER_FILE)
-        onnx_path = self.model_dir / onnx_name
-        tokenizer_path = self.model_dir / tok_name
+        onnx_path = _resolve_contained_file(
+            self.model_dir, meta, field_name="onnx_file", default=DEFAULT_ONNX_FILE
+        )
+        tokenizer_path = _resolve_contained_file(
+            self.model_dir,
+            meta,
+            field_name="tokenizer_file",
+            default=DEFAULT_TOKENIZER_FILE,
+        )
         if not onnx_path.is_file():
             raise FileNotFoundError(f"ONNX model file not found: {onnx_path}")
         if not tokenizer_path.is_file():
@@ -110,21 +173,42 @@ class OnnxEmbeddingModel:
 
         self.model_name = str(meta.get("model_name") or self.model_dir.name)
         self.device = "cpu"
-        self.max_seq_length = _resolve_positive_int(
-            meta.get("max_seq_length"),
-            sbert_cfg.get("max_seq_length"),
-            hf_cfg.get("max_position_embeddings"),
-            default=DEFAULT_MAX_SEQ_LENGTH,
-        )
-        self.pad_token_id = _resolve_non_negative_int(
-            meta.get("pad_token_id"),
-            hf_cfg.get("pad_token_id"),
-            default=DEFAULT_PAD_TOKEN_ID,
-        )
         self.normalized = bool(meta.get("normalized", False))
 
         self._tok_lock = threading.Lock()
         self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
+
+        tok_padding = self._tokenizer.padding
+        tok_padding_pad_id = (
+            tok_padding.get("pad_id") if isinstance(tok_padding, dict) else None
+        )
+        self.pad_token_id = _resolve_non_negative_int(
+            pad_token_id,
+            meta.get("pad_token_id"),
+            hf_cfg.get("pad_token_id"),
+            tok_padding_pad_id,
+            self._tokenizer.token_to_id("[PAD]"),
+            self._tokenizer.token_to_id("<pad>"),
+            default=DEFAULT_PAD_TOKEN_ID,
+        )
+
+        hf_max_pos = hf_cfg.get("max_position_embeddings")
+        if (
+            isinstance(hf_max_pos, int)
+            and not isinstance(hf_max_pos, bool)
+            and hf_cfg.get("model_type") in _ROBERTA_FAMILY_MODEL_TYPES
+            and hf_max_pos > self.pad_token_id + 1
+        ):
+            hf_max_pos = hf_max_pos - (self.pad_token_id + 1)
+
+        self.max_seq_length = _resolve_positive_int(
+            max_seq_length,
+            meta.get("max_seq_length"),
+            sbert_cfg.get("max_seq_length"),
+            hf_max_pos,
+            default=DEFAULT_MAX_SEQ_LENGTH,
+        )
+
         self._tokenizer.enable_truncation(max_length=self.max_seq_length)
         pad_token = self._tokenizer.id_to_token(self.pad_token_id) or "<pad>"
         self._tokenizer.enable_padding(pad_id=self.pad_token_id, pad_token=pad_token)
@@ -185,6 +269,10 @@ class OnnxEmbeddingModel:
             encodings = self._tokenizer.encode_batch(batch_texts)
 
         input_ids = np.asarray([enc.ids for enc in encodings], dtype=np.int64)
+        if input_ids.ndim != 2 or input_ids.shape[1] == 0:
+            return np.zeros(
+                (len(batch_texts), self._embedding_dimension), dtype=np.float32
+            )
         attention_mask = np.asarray(
             [enc.attention_mask for enc in encodings], dtype=np.int64
         )
@@ -239,7 +327,9 @@ class OnnxEmbeddingModel:
 
         if normalize_embeddings and not self.normalized:
             norms = np.linalg.norm(result, axis=1, keepdims=True)
-            np.divide(result, norms, out=result, where=norms > 0.0)
+            result = np.divide(
+                result, norms, out=np.zeros_like(result), where=norms > 0.0
+            )
 
         if single_input:
             return np.asarray(result[0], dtype=np.float32)
