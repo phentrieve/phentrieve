@@ -39,6 +39,8 @@ class _LazyTyperProxy(click.Group):
             module = importlib.import_module(module_path)
             target = getattr(module, attr_name)
             self._loaded_command = get_command(target)
+            if not self._loaded_command.help and self.help:
+                self._loaded_command.help = self.help
             self.params = list(self._loaded_command.params)
             self.callback = self._loaded_command.callback
             self.help = self._loaded_command.help or self.help
@@ -61,6 +63,18 @@ class _LazyTyperProxy(click.Group):
         if isinstance(loaded, click.Group):
             return loaded.list_commands(ctx)
         return []
+
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: click.Context | None = None,
+        **extra: object,
+    ) -> click.Context:
+        # Delegate to the real Typer command/group so single-command apps like
+        # `similarity` keep Click's Command parsing (interspersed options, strict extra args).
+        loaded = self._load()
+        return loaded.make_context(info_name, args, parent=parent, **extra)
 
     def invoke(self, ctx: click.Context) -> object:
         loaded = self._load()

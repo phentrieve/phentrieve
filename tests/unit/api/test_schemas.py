@@ -84,6 +84,16 @@ class TestQueryRequest:
 
         assert "String should have at least 1 character" in str(exc_info.value)
 
+    @pytest.mark.parametrize("blank_text", ["   ", "\n\t  "])
+    def test_text_rejects_whitespace_only(self, blank_text: str):
+        """Whitespace-only query text is rejected without stripping valid input."""
+        with pytest.raises(ValidationError):
+            QueryRequest(text=blank_text)
+
+    def test_text_preserves_surrounding_whitespace(self):
+        raw = "  seizures "
+        assert QueryRequest(text=raw).text == raw
+
     def test_text_max_length_validation(self):
         """Over-long query text is rejected before any inference runs."""
         from api.schemas.query_schemas import MAX_QUERY_CHARS

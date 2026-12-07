@@ -371,3 +371,32 @@ def test_quota_exhausted_fallback_recomputes_standard_timeout(
     assert response.status_code == 200
     assert response.json()["meta"]["fallback_reason"] == "llm_quota_exhausted"
     assert observed_timeouts == [30]
+
+
+def test_unconfigured_llm_returns_503_without_running_service(
+    client, monkeypatch, stub_retrievers
+):
+    monkeypatch.setattr("api.config.PHENTRIEVE_LLM_QUOTA_ENFORCE", "false")
+    monkeypatch.setattr(
+        "api.routers.text_processing_router.public_llm_configured",
+        lambda: False,
+    )
+    called = False
+
+    def fail_if_called(**_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("service must not run when LLM backend is unconfigured")
+
+    monkeypatch.setattr(
+        "api.services.text_processing_execution.run_full_text_service",
+        fail_if_called,
+    )
+
+    response = client.post(
+        "/api/v1/text/process",
+        json={"text": "Patient had recurrent seizures.", "extraction_backend": "llm"},
+    )
+
+    assert response.status_code == 503
+    assert called is False

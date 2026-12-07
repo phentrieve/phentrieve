@@ -117,7 +117,10 @@ def hpo_similarity_cli(
     setup_logging_cli(debug=debug)
 
     # Convert formula string to enum
-    formula = SimilarityFormula.from_string(formula_str)
+    try:
+        formula = SimilarityFormula.from_string(formula_str)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--formula") from e
     logger.info(
         f"CLI: Request to calculate similarity for '{term1_id}' and '{term2_id}' using formula '{formula.value}'"
     )

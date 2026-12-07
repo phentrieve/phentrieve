@@ -625,6 +625,7 @@ def test_extract_llm_checks_quota_before_loading_retriever_and_refunds_on_load_f
     monkeypatch.setattr(
         service_adapters, "get_http_request", lambda: _http_request("203.0.113.5")
     )
+    monkeypatch.setattr(service_adapters, "_probe_llm_backend", lambda: "configured")
 
     events: list[str] = []
 
@@ -946,3 +947,32 @@ def test_standard_fallback_aborts_when_cancelled_after_retriever_or_slot(monkeyp
             cancel_event=token2,
         )
     assert events2 == ["retriever", "acquire_slot", "release_slot"]
+
+
+def test_extract_llm_unconfigured_backend_is_typed_and_not_retryable(monkeypatch):
+    import asyncio
+
+    from api.mcp.envelope import run_mcp_tool
+
+    monkeypatch.setattr(service_adapters, "_probe_llm_backend", lambda: "unconfigured")
+
+    async def _call():
+        return extract_hpo_terms_llm_service(
+            text="Patient has seizures.",
+            language="en",
+            include_details=False,
+            include_chunk_positions=False,
+            num_results_per_chunk=5,
+            chunk_retrieval_threshold=0.5,
+            llm_mode="two_phase",
+            llm_internal_mode="whole_document_grounded",
+            allow_standard_fallback=False,
+        )
+
+    tool_result = asyncio.run(run_mcp_tool("extract_hpo_terms_llm", _call))
+    envelope = tool_result.structured_content
+    assert envelope["success"] is False
+    assert envelope["error_code"] == "upstream_unavailable"
+    assert envelope["retryable"] is False
+    assert envelope["recovery_action"] == "reformulate_input"
+    assert envelope["llm_backend"] == "unconfigured"

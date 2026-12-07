@@ -456,3 +456,76 @@ class TestQueryProfileResolution:
         kwargs = mock_orchestrate.call_args.kwargs
         assert kwargs["num_results"] == DEFAULT_TOP_K
         assert kwargs["similarity_threshold"] == MIN_SIMILARITY_THRESHOLD
+
+
+def test_query_error_exits_1_on_stderr(monkeypatch):
+    def failing_orchestrate(**_kwargs):
+        raise ValueError("Invalid aggregation strategy: bogus")
+
+    monkeypatch.setattr(
+        "phentrieve.retrieval.query_orchestrator.orchestrate_query",
+        failing_orchestrate,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["query", "recurrent seizures", "-F", "json"])
+
+    assert result.exit_code == 1
+    assert "Invalid aggregation strategy: bogus" in result.stderr
+    assert "Invalid aggregation strategy: bogus" not in result.stdout
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "cli_args",
+    [
+        ["query", ""],
+        ["query", "   \t\n"],
+        ["query", "seizures", "--num-results", "0"],
+        ["query", "seizures", "--num-results", "-5"],
+        ["query", "seizures", "--similarity-threshold", "-1.0"],
+        ["query", "seizures", "--similarity-threshold", "2.0"],
+    ],
+)
+@patch("phentrieve.retrieval.query_orchestrator.orchestrate_query")
+def test_query_rejects_blank_and_out_of_range_args(mock_orchestrate, cli_args):
+    runner = CliRunner()
+    result = runner.invoke(app, cli_args)
+
+    assert result.exit_code != 0
+    mock_orchestrate.assert_not_called()
+
+
+def test_query_help_lists_all_non_custom_aggregation_strategies():
+    from phentrieve.retrieval.aggregation import AggregationStrategy
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["query", "--help"], env={"COLUMNS": "300"})
+
+    assert result.exit_code == 0
+    for strategy in AggregationStrategy:
+        if strategy is not AggregationStrategy.CUSTOM:
+            assert strategy.value in result.stdout
+
+
+def test_orchestrate_query_missing_index_raises_runtime_error(monkeypatch):
+    from phentrieve.retrieval import query_orchestrator
+
+    monkeypatch.setattr(
+        query_orchestrator,
+        "load_embedding_model",
+        lambda **_kwargs: object(),
+    )
+    monkeypatch.setattr(
+        query_orchestrator.DenseRetriever,
+        "from_model_name",
+        lambda **_kwargs: None,
+    )
+
+    with pytest.raises(RuntimeError, match="Failed to initialize retriever"):
+        query_orchestrator.orchestrate_query(
+            query_text="recurrent seizures",
+            model_name="test-model",
+            device_override="cpu",
+            output_func=lambda _msg: None,
+        )

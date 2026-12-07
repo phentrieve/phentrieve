@@ -185,3 +185,24 @@ def test_get_query_openapi_has_no_stray_model_parameter(client) -> None:
 
     assert "model" not in names
     assert names.count("model_name") == 1
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_float_input_returns_422_not_500(
+    client, stub_query_path, value: str
+) -> None:
+    get_response = client.get(
+        "/api/v1/query/",
+        params={"text": "seizure", "similarity_threshold": value},
+    )
+    assert get_response.status_code == 422
+    assert get_response.json()["error"] == "unprocessable_entity"
+
+    post_response = client.post(
+        "/api/v1/query/",
+        content=f'{{"text": "seizure", "similarity_threshold": {value}}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert post_response.status_code == 422
+    assert post_response.json()["error"] == "unprocessable_entity"
+    assert stub_query_path["query"] == {}

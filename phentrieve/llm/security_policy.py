@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
 from phentrieve.llm.config import DEFAULT_LLM_MODEL, DEFAULT_PROVIDER_NAME
 
 PUBLIC_LLM_MODES = ("two_phase",)
+
+_LLM_PROVIDER_KEY_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "gemini": ("PHENTRIEVE_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "openai": ("PHENTRIEVE_OPENAI_API_KEY", "OPENAI_API_KEY", "CHATGPT_API_KEY"),
+    "anthropic": (
+        "PHENTRIEVE_ANTHROPIC_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_API_KEY",
+    ),
+    "openrouter": (
+        "PHENTRIEVE_OPENROUTER_API_KEY",
+        "OPENROUTER_API_KEY",
+        "PHENTRIEVE_OPENAI_API_KEY",
+        "OPENAI_API_KEY",
+        "CHATGPT_API_KEY",
+    ),
+}
 
 
 class PublicLLMPolicyError(ValueError):
@@ -68,6 +86,14 @@ def resolve_public_llm_target(
             "configured public LLM target."
         )
     return DEFAULT_PUBLIC_LLM_TARGET
+
+
+def public_llm_configured() -> bool:
+    provider = resolve_public_llm_target().provider.strip().lower()
+    if provider == "ollama":
+        return True
+    env_vars = _LLM_PROVIDER_KEY_ENV_VARS.get(provider, ())
+    return any(os.getenv(name, "").strip() for name in env_vars)
 
 
 def get_public_llm_capabilities() -> dict[str, Any]:

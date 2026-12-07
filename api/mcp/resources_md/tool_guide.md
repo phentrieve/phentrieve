@@ -18,7 +18,7 @@ LLM-assisted two-phase extraction for full abstracts, publication-style
 annotation, and syndrome/eponym-heavy text. Uses only the server-configured LLM
 target; clients cannot override provider/model. Subject to a daily quota in
 hosted mode; set `allow_standard_fallback=true` to fall back to deterministic
-extraction when the quota is exhausted.
+extraction when the LLM quota is exhausted or the LLM backend is unavailable.
 
 ## compare_hpo_terms
 Ontology semantic similarity between two HPO ids (`formula`: `hybrid` or

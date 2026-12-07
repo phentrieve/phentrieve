@@ -278,3 +278,38 @@ class TestDownloadBundle:
         )
         download_and_extract.assert_called_once()
         assert download_and_extract.call_args.kwargs["multi_vector"] is True
+
+
+class TestGetDefaultDataDir:
+    """Test get_default_data_dir() precedence: env -> phentrieve.yaml -> home fallback."""
+
+    def test_honors_data_dir_from_phentrieve_yaml(self, tmp_path, monkeypatch):
+        from phentrieve.utils import get_default_data_dir, load_user_config
+
+        (tmp_path / "phentrieve.yaml").write_text(
+            "data_dir: mydata\n", encoding="utf-8"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PHENTRIEVE_DATA_DIR", raising=False)
+        monkeypatch.delenv("PHENTRIEVE_DATA_ROOT_DIR", raising=False)
+        load_user_config.cache_clear()
+        try:
+            assert get_default_data_dir() == (tmp_path / "mydata").resolve()
+        finally:
+            load_user_config.cache_clear()
+
+    def test_env_data_root_dir_overrides_phentrieve_yaml(self, tmp_path, monkeypatch):
+        from phentrieve.utils import get_default_data_dir, load_user_config
+
+        (tmp_path / "phentrieve.yaml").write_text(
+            "data_dir: mydata\n", encoding="utf-8"
+        )
+        env_dir = tmp_path / "from_env"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PHENTRIEVE_DATA_DIR", raising=False)
+        monkeypatch.setenv("PHENTRIEVE_DATA_ROOT_DIR", str(env_dir))
+        load_user_config.cache_clear()
+        try:
+            assert get_default_data_dir() == env_dir
+        finally:
+            load_user_config.cache_clear()

@@ -97,6 +97,14 @@ class QueryRequest(BaseModel):
     # Add sentence_mode if you want to expose it directly, default to False for whole text processing by the API
     # sentence_mode: bool = Field(False, description="Process text sentence by sentence. If false, whole input text is processed as one query.")
 
+    @field_validator("text")
+    @classmethod
+    def validate_text_not_blank(cls, value: str) -> str:
+        # Reject whitespace-only input without stripping (same rule as /text/process).
+        if not value.strip():
+            raise ValueError("Text must contain non-whitespace characters.")
+        return value
+
     @field_validator("component_weights")
     @classmethod
     def validate_component_weights(
