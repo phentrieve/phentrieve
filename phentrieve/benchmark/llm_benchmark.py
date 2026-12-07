@@ -912,7 +912,6 @@ def run_llm_benchmark(
     finally:
         try:
             if run_energy_tracker is not None and not run_energy_stopped:
-                run_energy_stopped = True
                 run_energy_tracker.stop_run()
         finally:
             close = getattr(provider, "close", None)

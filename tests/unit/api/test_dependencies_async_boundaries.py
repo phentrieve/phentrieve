@@ -133,7 +133,7 @@ async def test_concurrent_cold_retriever_requests_connect_collection_once(
     sbert_model = object()
     collection = object()
     index_dir = tmp_path / "test-index"
-    connect_calls = 0
+    connect_calls: list[dict[str, Any]] = []
     sbert_started = asyncio.Event()
     release_sbert = asyncio.Event()
     sbert_waiters = 0
@@ -146,9 +146,8 @@ async def test_concurrent_cold_retriever_requests_connect_collection_once(
         await release_sbert.wait()
         return sbert_model
 
-    def fake_connect_collection(**_kwargs: Any) -> tuple[object, Path]:
-        nonlocal connect_calls
-        connect_calls += 1
+    def fake_connect_collection(**kwargs: Any) -> tuple[object, Path]:
+        connect_calls.append(kwargs)
         return (collection, index_dir)
 
     async def fake_run_in_threadpool(
@@ -177,12 +176,12 @@ async def test_concurrent_cold_retriever_requests_connect_collection_once(
 
     # Both concurrent cold callers must reach SBERT await without deadlocking on retriever_lock.
     await asyncio.wait_for(sbert_started.wait(), timeout=2.0)
-    assert connect_calls == 1
+    assert len(connect_calls) == 1
     assert len(dependencies._CONNECTED_COLLECTIONS) == 1
 
     release_sbert.set()
     r1, r2 = await asyncio.gather(task1, task2)
 
     assert r1 is r2
-    assert connect_calls == 1
+    assert len(connect_calls) == 1
     assert dependencies._CONNECTED_COLLECTIONS == {}

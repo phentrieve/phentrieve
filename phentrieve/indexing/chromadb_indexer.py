@@ -26,35 +26,12 @@ from phentrieve.retrieval.flat_index import (
     load_flat_index,
     write_flat_index,
 )
-from phentrieve.utils import get_embedding_dimension, get_model_slug
-
-
-def format_index_roots_metadata(index_roots: Sequence[str] | None) -> str:
-    """Format index root CURIEs as a canonical ChromaDB metadata string.
-
-    Empty or ``None`` returns ``""``, representing an unrestricted index over
-    all active HPO terms. Non-empty sequences return comma-separated,
-    deduplicated, sorted CURIE strings (e.g. ``"HP:0000118,HP:0012823"``).
-    """
-    if isinstance(index_roots, (str, bytes)):
-        raise TypeError(
-            "index_roots must be a sequence of CURIE strings, not a bare string."
-        )
-    if not index_roots:
-        return ""
-    cleaned = sorted({root.strip() for root in index_roots if root and root.strip()})
-    return ",".join(cleaned)
-
-
-def parse_index_roots_metadata(raw: str | None) -> tuple[str, ...]:
-    """Parse ChromaDB ``index_roots`` metadata into a canonical sorted tuple.
-
-    Missing or empty metadata returns ``()``, representing an unrestricted index.
-    """
-    if not raw:
-        return ()
-    cleaned = sorted({part.strip() for part in raw.split(",") if part.strip()})
-    return tuple(cleaned)
+from phentrieve.utils import (
+    format_index_roots_metadata,
+    get_embedding_dimension,
+    get_model_slug,
+    parse_index_roots_metadata,
+)
 
 
 def _resolve_model_dimension(model: Any, model_name: str) -> int:

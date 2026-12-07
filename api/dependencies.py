@@ -310,7 +310,7 @@ async def get_dense_retriever_dependency(
             logger.info(
                 "API: Initializing DenseRetriever for model: %s (multi_vector=%s)",
                 _sanitize(sbert_model_name_for_retriever),
-                multi_vector,
+                _sanitize(multi_vector),
             )
             # Verify the Chroma collection exists before paying the cost of loading SBERT weights.
             connected = await run_in_threadpool(

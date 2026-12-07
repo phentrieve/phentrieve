@@ -46,6 +46,9 @@ together:
   - **MCP**: Returned typed non-retryable `upstream_unavailable` (`recovery_action="reformulate_input"`) from `extract_hpo_terms_llm(allow_standard_fallback=False)` when no LLM backend is configured.
   - **CLI**: Propagated fatal `phentrieve query` errors and missing-index errors as exit code `1` on `stderr` (keeping 0-match results at exit `0`); delegated `_LazyTyperProxy.make_context` so trailing options on `phentrieve similarity HP:... HP:... -f ...` are parsed instead of ignored; built `--aggregation-strategy` help dynamically from `AggregationStrategy`.
   - **Frontend UI/UX**: Raised `LogViewer` drawer `z-index` to `1600` (clearing `.top-actions` and sibling drawers) and added capture-phase `Escape` dismissal yielding to open dialogs/menus.
+- **Security, CodeQL, and dependency hardening (#620; supersedes #610–#613).**
+  - Resolved all 8 open npm Dependabot security alerts (`cross-spawn@7.1.2`, `glob@14.0.8`, `minimatch@11.0.10`, `ws@8.23.1`; `npm audit`: 0 vulnerabilities) and folded Dependabot bumps for `vue` `3.5.47`, `vite` `8.4.1`, 10 frontend minor/patch dependencies, and GitHub Actions (`setup-uv` `v10.4.2`, `setup-node` `v7.2.0`).
+  - Resolved all 20 open CodeQL code-scanning alerts, including log-injection sanitization in `api/dependencies.py`, breaking cyclic imports (`chromadb_indexer`/`dense_retriever` and `ontology_credit`/`metrics`), replacing bare empty `except` blocks with `contextlib.suppress`, exporting `PHENTRIEVE_MAX_CONCURRENT_INFERENCE` in `api/config.py:__all__`, and cleaning redundant test assertions and duplicate imports.
 
 ## [0.37.5] — 2026-12-06 (CLI 0.37.5 / API 0.27.5 / Frontend 0.27.5)
 

@@ -12,11 +12,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from phentrieve.config import (
-    HPO_CLINICAL_MODIFIER_ROOT,
-    HPO_PHENOTYPIC_ABNORMALITY_ROOT,
-)
+import phentrieve.config as phentrieve_config
 from phentrieve.modifier_models import CURIE_PATTERN
+
+HPO_CLINICAL_MODIFIER_ROOT = phentrieve_config.HPO_CLINICAL_MODIFIER_ROOT
+HPO_PHENOTYPIC_ABNORMALITY_ROOT = phentrieve_config.HPO_PHENOTYPIC_ABNORMALITY_ROOT
 
 __all__ = [
     "HPO_PHENOTYPIC_ABNORMALITY_ROOT",
@@ -143,8 +143,6 @@ def get_default_ontology_profile() -> OntologyProfile:
     Explicit empty lists ``[]`` in ``phentrieve.yaml`` map to ``()``
     (unrestricted), while omitted keys fall back to ``HPO_DEFAULT_PROFILE``.
     """
-    import phentrieve.config as phentrieve_config
-
     raw_config = phentrieve_config._load_yaml_config()
     ontology_cfg = raw_config.get("ontology") if isinstance(raw_config, dict) else None
     if not isinstance(ontology_cfg, dict):

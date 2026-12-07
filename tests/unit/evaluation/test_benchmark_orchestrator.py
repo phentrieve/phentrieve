@@ -34,7 +34,7 @@ def test_orchestrate_benchmark_uses_results_dir_override_for_dirs_and_csv(
     monkeypatch.setattr(
         benchmark_orchestrator,
         "compare_models",
-        lambda results_list: pd.DataFrame(results_list),
+        pd.DataFrame,
     )
 
     result = benchmark_orchestrator.orchestrate_benchmark(

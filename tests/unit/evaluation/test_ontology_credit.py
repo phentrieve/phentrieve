@@ -303,6 +303,7 @@ def test_ancestor_distances_memoized_and_shared_across_pair_credit_and_corpus(
         return orig_parents_of(term_id, anc, cache)
 
     monkeypatch.setattr(oc_module, "_parents_of", _counting_parents)
+    monkeypatch.setattr(metrics_module, "_parents_of", _counting_parents)
 
     first = oc_module.calculate_pair_credit("HP:child_a", "HP:child_b")
     calls_after_first = parents_calls
@@ -358,6 +359,7 @@ def test_get_max_depth_reflects_in_place_custom_dict_value_edits() -> None:
 
 
 def test_ancestor_distances_cache_hits_when_root_key_is_absent(monkeypatch) -> None:
+    from phentrieve.evaluation import metrics as metrics_module
     from phentrieve.evaluation import ontology_credit as oc_module
 
     # HP:root appears inside ancestor sets but is absent as a top-level key
@@ -369,14 +371,14 @@ def test_ancestor_distances_cache_hits_when_root_key_is_absent(monkeypatch) -> N
     parents_cache = oc_module.get_shared_parents_cache(ancestors)
 
     parents_calls = 0
-    orig_parents_of = oc_module._parents_of
+    orig_parents_of = metrics_module._parents_of
 
     def _counting_parents(term_id, anc, cache=None):
         nonlocal parents_calls
         parents_calls += 1
         return orig_parents_of(term_id, anc, cache)
 
-    monkeypatch.setattr(oc_module, "_parents_of", _counting_parents)
+    monkeypatch.setattr(metrics_module, "_parents_of", _counting_parents)
 
     first = oc_module._ancestor_distances("HP:child", ancestors, depths, parents_cache)
     calls_after_first = parents_calls

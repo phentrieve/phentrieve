@@ -398,7 +398,7 @@ class TestConnectionReuse:
         monkeypatch.setattr(cached1, "_deserialize_term_row", paused_deserialize)
 
         reader_result: list[dict] = []
-        reader_errors: list[BaseException] = []
+        reader_errors: list[Exception] = []
 
         def reader():
             try:
@@ -411,7 +411,7 @@ class TestConnectionReuse:
                         data_dir_override=str(tmp_path),
                     )
                 )
-            except BaseException as exc:  # pragma: no cover - assertion target
+            except Exception as exc:  # pragma: no cover - assertion target
                 reader_errors.append(exc)
 
         thread = threading.Thread(target=reader)
