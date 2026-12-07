@@ -23,8 +23,32 @@ import numpy as np
 
 from phentrieve.utils import sanitize_log_value as _sanitize
 
-FLAT_INDEX_FORMAT_VERSION = 1
+FLAT_INDEX_FORMAT_VERSION = 2
 _EXPORT_BATCH_SIZE = 5000
+_COMPONENT_ORDER: dict[str, int] = {
+    "label": 0,
+    "synonym": 1,
+    "definition": 2,
+}
+
+
+def _component_rank(meta: Any) -> int:
+    if isinstance(meta, Mapping):
+        comp = meta.get("component")
+        if isinstance(comp, str):
+            return _COMPONENT_ORDER.get(comp, 3)
+    return 3
+
+
+def _contiguous_component_slices(
+    comp_rows: Mapping[str, Sequence[int]],
+) -> dict[str, tuple[int, int]]:
+    """Return ``{component: (lo, hi)}`` for components whose sorted rows are contiguous."""
+    slices: dict[str, tuple[int, int]] = {}
+    for comp, rows in comp_rows.items():
+        if rows and rows[-1] - rows[0] + 1 == len(rows):
+            slices[comp] = (rows[0], rows[-1] + 1)
+    return slices
 
 
 def flat_index_paths(index_dir: Path, collection_name: str) -> tuple[Path, Path]:
@@ -116,6 +140,9 @@ class FlatVectorCollection:
         self._component_rows: dict[str, np.ndarray] = {
             comp: np.asarray(rows, dtype=np.intp) for comp, rows in comp_rows.items()
         }
+        self._component_slices: dict[str, tuple[int, int]] = (
+            _contiguous_component_slices(comp_rows)
+        )
 
     def count(self) -> int:
         return len(self._ids)
@@ -129,6 +156,7 @@ class FlatVectorCollection:
         self._id_to_row = {}
         self._hpo_id_rows = {}
         self._component_rows = {}
+        self._component_slices = {}
         self.vectors = np.empty((0, 0), dtype=np.float32)
         if mmap_obj is not None:
             try:
@@ -137,6 +165,61 @@ class FlatVectorCollection:
                 logging.debug(
                     "Ignoring error closing flat index mmap: %s", _sanitize(exc)
                 )
+
+    def _contiguous_slice_for_where(
+        self,
+        where: Mapping[str, Any] | None,
+        component_slices: Mapping[str, tuple[int, int]] | None = None,
+        *,
+        component_rows: Mapping[str, np.ndarray] | None = None,
+    ) -> tuple[int, int] | None:
+        """Return ``(lo, hi)`` if ``where`` selects one contiguous block of component rows."""
+        if not where or len(where) != 1 or "component" not in where:
+            return None
+        slices = (
+            self._component_slices if component_slices is None else component_slices
+        )
+        rows_map = self._component_rows if component_rows is None else component_rows
+        comp_val = where["component"]
+
+        if isinstance(comp_val, str):
+            if not comp_val:
+                return None
+            sl = slices.get(comp_val)
+            if sl is not None:
+                return sl
+            return (0, 0) if comp_val not in rows_map else None
+
+        if isinstance(comp_val, Mapping) and len(comp_val) == 1 and "$in" in comp_val:
+            raw_vals = comp_val["$in"]
+            if isinstance(raw_vals, (str, bytes)) or not isinstance(
+                raw_vals, (list, tuple, set, frozenset)
+            ):
+                return None
+            matched: list[tuple[int, int]] = []
+            seen: set[str] = set()
+            for item in raw_vals:
+                if not isinstance(item, str) or not item:
+                    return None
+                if item in seen:
+                    continue
+                seen.add(item)
+                sl = slices.get(item)
+                if sl is not None:
+                    matched.append(sl)
+                elif item in rows_map:
+                    return None
+            if not matched:
+                return (0, 0)
+            matched.sort()
+            cur_lo, cur_hi = matched[0]
+            for lo, hi in matched[1:]:
+                if lo != cur_hi:
+                    return None
+                cur_hi = hi
+            return (cur_lo, cur_hi)
+
+        return None
 
     def _matching_rows(
         self,
@@ -220,6 +303,7 @@ class FlatVectorCollection:
         metadatas = self._metadatas
         hpo_id_rows = self._hpo_id_rows
         component_rows = self._component_rows
+        component_slices = self._component_slices
         if not metadatas:
             return np.empty(0, dtype=np.intp)
 
@@ -234,6 +318,14 @@ class FlatVectorCollection:
         candidate_arr = np.asarray(sorted(matched), dtype=np.intp)
         if not where:
             return candidate_arr
+        comp_slice = self._contiguous_slice_for_where(
+            where, component_slices, component_rows=component_rows
+        )
+        if comp_slice is not None:
+            lo, hi = comp_slice
+            if lo >= hi:
+                return np.empty(0, dtype=np.intp)
+            return candidate_arr[(candidate_arr >= lo) & (candidate_arr < hi)]
         where_rows = self._matching_rows(
             where,
             metadatas=metadatas,
@@ -259,6 +351,7 @@ class FlatVectorCollection:
         documents = self._documents
         hpo_id_rows = self._hpo_id_rows
         component_rows = self._component_rows
+        component_slices = self._component_slices
 
         include_set = (
             set(include)
@@ -298,27 +391,43 @@ class FlatVectorCollection:
         ):
             return _empty()
 
-        row_indices = self._matching_rows(
-            where,
-            metadatas=metadatas,
-            hpo_id_rows=hpo_id_rows,
-            component_rows=component_rows,
+        comp_slice = self._contiguous_slice_for_where(
+            where, component_slices, component_rows=component_rows
         )
-        q_unit = _l2_normalize(q_arr)
-        if row_indices is not None:
-            total = len(row_indices)
-            if total == 0:
+        row_indices: np.ndarray | None = None
+        slice_offset = 0
+        if comp_slice is not None:
+            lo, hi = comp_slice
+            if lo >= hi:
                 return _empty()
-            # Fancy-indexing vectors[row_indices] copies total*D*4 bytes per call
-            # (~59 MB for ~19k label rows). Only copy small subsets; for large
-            # subsets a zero-copy full-matrix SGEMM + 1D score slice is ~4x faster.
-            if total <= 1024:
-                scores = np.clip(q_unit @ vectors[row_indices].T, -1.0, 1.0)
-            else:
-                scores = np.clip((q_unit @ vectors.T)[:, row_indices], -1.0, 1.0)
+            total = hi - lo
+            slice_offset = lo
+            q_unit = _l2_normalize(q_arr)
+            # Zero-copy contiguous slice view into mmap'd float32 vectors.
+            sub = vectors[lo:hi]
+            scores = np.clip(q_unit @ sub.T, -1.0, 1.0)
         else:
-            total = len(ids)
-            scores = np.clip(q_unit @ vectors.T, -1.0, 1.0)
+            row_indices = self._matching_rows(
+                where,
+                metadatas=metadatas,
+                hpo_id_rows=hpo_id_rows,
+                component_rows=component_rows,
+            )
+            q_unit = _l2_normalize(q_arr)
+            if row_indices is not None:
+                total = len(row_indices)
+                if total == 0:
+                    return _empty()
+                # Fancy-indexing vectors[row_indices] copies total*D*4 bytes per call
+                # (~59 MB for ~19k label rows). Only copy small subsets; for large
+                # subsets a zero-copy full-matrix SGEMM + 1D score slice is ~4x faster.
+                if total <= 1024:
+                    scores = np.clip(q_unit @ vectors[row_indices].T, -1.0, 1.0)
+                else:
+                    scores = np.clip((q_unit @ vectors.T)[:, row_indices], -1.0, 1.0)
+            else:
+                total = len(ids)
+                scores = np.clip(q_unit @ vectors.T, -1.0, 1.0)
         k = min(int(n_results), total)
 
         ids_out: list[list[str]] = []
@@ -336,6 +445,8 @@ class FlatVectorCollection:
 
             if row_indices is not None:
                 top_rows = row_indices[top_local]
+            elif slice_offset:
+                top_rows = top_local + slice_offset
             else:
                 top_rows = top_local
 
@@ -455,6 +566,19 @@ def write_flat_index(
         )
 
     norm_emb = _l2_normalize(emb)
+    ids_list = list(ids)
+    norm_metas = [dict(m) if isinstance(m, Mapping) else {} for m in metadatas]
+    norm_docs = [d if isinstance(d, str) else "" for d in documents]
+
+    # Store components in contiguous blocks (label, synonym, definition, other)
+    # so component-filtered queries run zero-copy SGEMM on mmap slices.
+    order = sorted(range(n_rows), key=lambda i: _component_rank(norm_metas[i]))
+    if any(idx != pos for pos, idx in enumerate(order)):
+        norm_emb = np.ascontiguousarray(norm_emb[order], dtype=np.float32)
+        ids_list = [ids_list[i] for i in order]
+        norm_metas = [norm_metas[i] for i in order]
+        norm_docs = [norm_docs[i] for i in order]
+
     out_dir = Path(index_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     vectors_path, meta_path = flat_index_paths(out_dir, collection_name)
@@ -471,9 +595,9 @@ def write_flat_index(
             "collection_name": collection_name,
             "vectors_sha256": vectors_sha256,
             "metadata": dict(collection_metadata or {}),
-            "ids": list(ids),
-            "metadatas": [dict(m) if isinstance(m, Mapping) else {} for m in metadatas],
-            "documents": [d if isinstance(d, str) else "" for d in documents],
+            "ids": ids_list,
+            "metadatas": norm_metas,
+            "documents": norm_docs,
         }
         meta_part.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         vectors_part.replace(vectors_path)
@@ -517,6 +641,12 @@ def load_flat_index(
     if not isinstance(payload, dict):
         return None
     if payload.get("format_version") != FLAT_INDEX_FORMAT_VERSION:
+        logging.info(
+            "Ignoring flat index '%s' with format_version=%s (expected %s)",
+            _sanitize(collection_name),
+            _sanitize(payload.get("format_version")),
+            FLAT_INDEX_FORMAT_VERSION,
+        )
         return None
 
     ids = payload.get("ids")

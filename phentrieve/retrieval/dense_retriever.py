@@ -72,6 +72,23 @@ _FLAT_EXPORT_LOCKS_GUARD = threading.Lock()
 _FLAT_EXPORT_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 
 
+def _flat_component_where(
+    is_flat_exact: bool,
+    strategy: AggregationStrategy,
+) -> dict[str, Any] | None:
+    """Return a pushdown component filter for FlatVectorCollection only (never ChromaDB)."""
+    if not is_flat_exact:
+        return None
+    if strategy == AggregationStrategy.LABEL_ONLY:
+        return {"component": "label"}
+    if strategy in (
+        AggregationStrategy.LABEL_SYNONYMS_MAX,
+        AggregationStrategy.LABEL_SYNONYMS_MIN,
+    ):
+        return {"component": {"$in": ["label", "synonym"]}}
+    return None
+
+
 def _get_flat_export_lock(index_dir: Path, collection_name: str) -> threading.Lock:
     key = (str(index_dir.resolve()), collection_name)
     with _FLAT_EXPORT_LOCKS_GUARD:
@@ -1040,8 +1057,11 @@ class DenseRetriever:
                 keep_indices = [
                     idx
                     for idx, meta in enumerate(stored_metas)
-                    if all(
-                        isinstance(meta, Mapping) and meta.get(k) == v
+                    if isinstance(meta, Mapping)
+                    and all(
+                        meta.get(k) in v["$in"]
+                        if isinstance(v, Mapping) and "$in" in v
+                        else meta.get(k) == v
                         for k, v in where.items()
                     )
                 ]
@@ -1489,20 +1509,15 @@ class DenseRetriever:
         if hit:
             return cast(list[dict[str, Any]], cached_mv)
 
-        # Do NOT push ChromaDB `where` filters for any strategy (including LABEL_ONLY):
-        # in ChromaDB 1.5.x even equality filters trigger a ~50ms SQLite scan per query
-        # (13-32x slower on single queries), whereas on FlatVectorCollection precomputed
-        # _component_rows makes where={"component": "label"} an O(1) slice (~3x faster
-        # matmul and 100% exact top-k label recall).
+        # Do NOT push ChromaDB `where` filters for any strategy: in ChromaDB 1.5.x
+        # even equality filters trigger a ~50ms SQLite scan per query, whereas on
+        # FlatVectorCollection contiguous component blocks make component filters a
+        # zero-copy mmap slice SGEMM with exact recall.
         is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
-        label_where: dict[str, Any] | None = (
-            {"component": "label"}
-            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
-            else None
-        )
+        component_where = _flat_component_where(is_flat_exact, resolved_strategy)
         raw_n_results = (
             n_results
-            if label_where is not None
+            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
             else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
@@ -1516,8 +1531,8 @@ class DenseRetriever:
                 "_include_documents": False,
                 "_use_cache": False,
             }
-            if label_where is not None:
-                query_kwargs["where"] = label_where
+            if component_where is not None:
+                query_kwargs["where"] = component_where
             raw_results = self.query(**query_kwargs)
         else:
             # Score every cached vector of the allowed subset without truncation
@@ -1528,8 +1543,8 @@ class DenseRetriever:
                 "include_similarities": True,
                 "overfetch_base": n_results,
             }
-            if label_where is not None:
-                allowed_kwargs["where"] = label_where
+            if component_where is not None:
+                allowed_kwargs["where"] = component_where
             raw_results = self._query_allowed_term_ids([text], **allowed_kwargs)[0]
 
         # Aggregate results by HPO ID without prematurely dropping low-scoring
@@ -1583,14 +1598,10 @@ class DenseRetriever:
             )
 
         is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
-        label_where: dict[str, Any] | None = (
-            {"component": "label"}
-            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
-            else None
-        )
+        component_where = _flat_component_where(is_flat_exact, resolved_strategy)
         raw_n_results = (
             n_results
-            if label_where is not None
+            if is_flat_exact and resolved_strategy == AggregationStrategy.LABEL_ONLY
             else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
@@ -1601,8 +1612,8 @@ class DenseRetriever:
                 "include_similarities": True,
                 "_include_documents": False,
             }
-            if label_where is not None:
-                qb_kwargs["where"] = label_where
+            if component_where is not None:
+                qb_kwargs["where"] = component_where
             raw_batch_results = self.query_batch(**qb_kwargs)
         else:
             allowed_kwargs: dict[str, Any] = {
@@ -1611,8 +1622,8 @@ class DenseRetriever:
                 "include_similarities": True,
                 "overfetch_base": n_results,
             }
-            if label_where is not None:
-                allowed_kwargs["where"] = label_where
+            if component_where is not None:
+                allowed_kwargs["where"] = component_where
             raw_batch_results = self._query_allowed_term_ids(texts, **allowed_kwargs)
 
         converted_results: list[dict[str, Any]] = []
