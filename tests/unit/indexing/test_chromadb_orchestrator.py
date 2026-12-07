@@ -88,3 +88,115 @@ def test_orchestrator_clears_model_registry_between_models_for_all_models(
 
     assert not success
     assert clear_spy.call_count == 2
+
+
+def test_orchestrator_passes_babelon_localized_synonyms_to_multi_vector_docs(
+    mocker, tmp_path
+):
+    db_path = tmp_path / "hpo_data.db"
+    db = HPODatabase(db_path)
+    db.initialize_schema()
+    db.set_metadata("hpo_version", "v2026-06-23")
+    db.set_metadata("hpo_source_sha256", "a" * 64)
+    db.close()
+
+    translations_dir = tmp_path / "babelon"
+    translations_dir.mkdir()
+    (translations_dir / "hp-es.babelon.tsv").write_text(
+        "subject_id\tpredicate_id\ttranslation_status\ttranslation_value\n"
+        "HP:0001508\trdfs:label\tOFFICIAL\tFallo de medro\n",
+        encoding="utf-8",
+    )
+
+    terms = [
+        {
+            "id": "HP:0001508",
+            "label": "Failure to thrive",
+            "synonyms": ["Poor weight gain"],
+            "definition": "",
+        }
+    ]
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.load_hpo_terms",
+        return_value=terms,
+    )
+    create_mv_spy = mocker.spy(
+        __import__(
+            "phentrieve.indexing.chromadb_orchestrator",
+            fromlist=["create_multi_vector_documents"],
+        ),
+        "create_multi_vector_documents",
+    )
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.load_embedding_model",
+        return_value=object(),
+    )
+    build_index = mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.build_chromadb_index",
+        return_value=True,
+    )
+
+    success = orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+        multi_vector=True,
+        translations_dir=str(translations_dir),
+        translation_languages=["es"],
+    )
+
+    assert success
+    assert create_mv_spy.call_args.kwargs["localized_synonyms"] == {
+        "HP:0001508": [("es", "Fallo de medro")]
+    }
+    assert "Fallo de medro" in build_index.call_args.kwargs["documents"]
+    assert "HP:0001508__synonym_es__0" in build_index.call_args.kwargs["ids"]
+
+
+def test_orchestrator_without_translations_keeps_legacy_multi_vector_call(
+    mocker, tmp_path
+):
+    db_path = tmp_path / "hpo_data.db"
+    db = HPODatabase(db_path)
+    db.initialize_schema()
+    db.set_metadata("hpo_version", "v2026-06-23")
+    db.set_metadata("hpo_source_sha256", "a" * 64)
+    db.close()
+
+    terms = [{"id": "HP:0001508", "label": "Failure to thrive", "synonyms": []}]
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.load_hpo_terms",
+        return_value=terms,
+    )
+    mock_mv = mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.create_multi_vector_documents",
+        return_value=(
+            ["Failure to thrive"],
+            [
+                {
+                    "hpo_id": "HP:0001508",
+                    "component": "label",
+                    "label": "Failure to thrive",
+                }
+            ],
+            ["HP:0001508__label__0"],
+        ),
+    )
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.load_embedding_model",
+        return_value=object(),
+    )
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.build_chromadb_index",
+        return_value=True,
+    )
+
+    success = orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+        multi_vector=True,
+    )
+
+    assert success
+    mock_mv.assert_called_once_with(terms)

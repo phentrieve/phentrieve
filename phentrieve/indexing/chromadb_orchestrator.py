@@ -11,8 +11,10 @@ import logging
 import os
 import time
 from collections.abc import Sequence
+from pathlib import Path
 
 from phentrieve.config import BENCHMARK_MODELS, DEFAULT_HPO_DB_FILENAME, DEFAULT_MODEL
+from phentrieve.data_processing.babelon_loader import load_babelon_translations
 from phentrieve.data_processing.document_creator import (
     create_hpo_documents,
     load_hpo_terms,
@@ -45,6 +47,8 @@ def orchestrate_index_building(
     model_revision: str | None = None,
     code_revision: str | None = None,
     index_roots: Sequence[str] | None = None,
+    translations_dir: str | None = None,
+    translation_languages: Sequence[str] | None = None,
 ) -> bool:
     """Orchestrates loading data, models, and building ChromaDB indexes.
 
@@ -63,12 +67,20 @@ def orchestrate_index_building(
         code_revision: Optional immutable revision for model custom code.
         index_roots: Optional sequence of HPO root CURIEs to restrict indexing to
             those subtrees. Empty or None indexes all active terms.
+        translations_dir: Optional directory containing HPO Babelon TSV files
+            to index as localized synonyms (multi-vector indexes only).
+        translation_languages: Optional sequence of ISO 639 language codes to
+            load from ``translations_dir`` (None loads all discovered languages).
 
     Returns:
         True if all requested indexes were built successfully, False otherwise
     """
     start_time = time.time()
     index_type = "multi_vector" if multi_vector else "single_vector"
+    if isinstance(translation_languages, (str, bytes)):
+        raise TypeError(
+            "translation_languages must be a sequence of language codes, not a bare string."
+        )
     if index_roots is None:
         from phentrieve.ontology_profiles import get_default_ontology_profile
 
@@ -157,8 +169,33 @@ def orchestrate_index_building(
             f"{stats['total_definitions']} definitions"
         )
         logging.info(f"Estimated total documents: {stats['estimated_documents']}")
-        documents, metadatas, ids = create_multi_vector_documents(hpo_terms)
+        if translations_dir:
+            english_labels = {
+                term["id"]: term["label"]
+                for term in hpo_terms
+                if term.get("id") and term.get("label")
+            }
+            localized_synonyms = load_babelon_translations(
+                Path(translations_dir),
+                languages=translation_languages,
+                english_labels=english_labels,
+            )
+            logging.info(
+                "Loaded Babelon localized synonyms for %d HPO terms from %s",
+                len(localized_synonyms),
+                translations_dir,
+            )
+            documents, metadatas, ids = create_multi_vector_documents(
+                hpo_terms,
+                localized_synonyms=localized_synonyms,
+            )
+        else:
+            documents, metadatas, ids = create_multi_vector_documents(hpo_terms)
     else:
+        if translations_dir:
+            logging.warning(
+                "translations_dir is only supported for multi-vector indexes; ignoring."
+            )
         logging.info("Creating single-vector HPO documents for indexing...")
         documents, metadatas, ids = create_hpo_documents(hpo_terms)
 

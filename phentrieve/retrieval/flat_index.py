@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 
+from phentrieve.retrieval.lexical_rescore import normalize_alias_text
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 FLAT_INDEX_FORMAT_VERSION = 2
@@ -129,6 +130,8 @@ class FlatVectorCollection:
         }
         hpo_rows: dict[str, list[int]] = {}
         comp_rows: dict[str, list[int]] = {}
+        alias_rows: dict[str, list[int]] = {}
+        n_docs = len(documents)
         for idx, meta in enumerate(metadatas):
             term_id = meta.get("hpo_id") or meta.get("id")
             if isinstance(term_id, str) and term_id:
@@ -136,7 +139,19 @@ class FlatVectorCollection:
             comp = meta.get("component")
             if isinstance(comp, str) and comp:
                 comp_rows.setdefault(comp, []).append(idx)
+                if comp in {"label", "synonym"}:
+                    doc = documents[idx] if idx < n_docs else ""
+                    raw_alias = (
+                        doc
+                        if isinstance(doc, str) and doc
+                        else (meta.get("synonym_text") or meta.get("label") or "")
+                    )
+                    if isinstance(raw_alias, str) and raw_alias:
+                        norm_alias = normalize_alias_text(raw_alias)
+                        if norm_alias:
+                            alias_rows.setdefault(norm_alias, []).append(idx)
         self._hpo_id_rows = hpo_rows
+        self._normalized_alias_rows = alias_rows
         self._component_rows: dict[str, np.ndarray] = {
             comp: np.asarray(rows, dtype=np.intp) for comp, rows in comp_rows.items()
         }
@@ -155,6 +170,7 @@ class FlatVectorCollection:
         self._documents = []
         self._id_to_row = {}
         self._hpo_id_rows = {}
+        self._normalized_alias_rows = {}
         self._component_rows = {}
         self._component_slices = {}
         self.vectors = np.empty((0, 0), dtype=np.float32)
@@ -165,6 +181,71 @@ class FlatVectorCollection:
                 logging.debug(
                     "Ignoring error closing flat index mmap: %s", _sanitize(exc)
                 )
+
+    def exact_alias_matches(
+        self,
+        query: str,
+        *,
+        allowed_term_ids: AbstractSet[str] | None = None,
+        allowed_components: AbstractSet[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return case- and Unicode-normalized exact label/synonym matches in O(1)."""
+        norm_query = normalize_alias_text(query)
+        if not norm_query:
+            return []
+
+        alias_rows = self._normalized_alias_rows
+        metadatas = self._metadatas
+        documents = self._documents
+        ids = self._ids
+        if not ids or not alias_rows:
+            return []
+
+        row_indices = alias_rows.get(norm_query)
+        if not row_indices:
+            return []
+
+        by_hpo: dict[str, dict[str, Any]] = {}
+        n_metas = len(metadatas)
+        n_docs = len(documents)
+        for idx in row_indices:
+            if idx >= n_metas:
+                continue
+            meta = metadatas[idx]
+            hpo_id = meta.get("hpo_id") or meta.get("id")
+            if not isinstance(hpo_id, str) or not hpo_id:
+                continue
+            if allowed_term_ids is not None and hpo_id not in allowed_term_ids:
+                continue
+            comp = meta.get("component")
+            if not isinstance(comp, str) or not comp:
+                continue
+            if allowed_components is not None and comp not in allowed_components:
+                continue
+
+            existing = by_hpo.get(hpo_id)
+            if existing is not None and (
+                existing["component"] == "label" or comp != "label"
+            ):
+                continue
+
+            raw_label = meta.get("label")
+            label = raw_label if isinstance(raw_label, str) else ""
+            raw_doc = documents[idx] if idx < n_docs else ""
+            raw_syn = meta.get("synonym_text")
+            matched_text = (
+                raw_doc
+                if isinstance(raw_doc, str) and raw_doc
+                else (raw_syn if isinstance(raw_syn, str) and raw_syn else label)
+            )
+            by_hpo[hpo_id] = {
+                "hpo_id": hpo_id,
+                "label": label,
+                "component": comp,
+                "matched_text": matched_text,
+            }
+
+        return list(by_hpo.values())
 
     def _contiguous_slice_for_where(
         self,

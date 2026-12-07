@@ -3,7 +3,7 @@
 This module contains commands for managing vector indexes.
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -26,6 +26,30 @@ def _normalize_index_roots(raw_roots: list[str] | None) -> list[str] | None:
         return sorted(_normalize_roots(parts))
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--index-roots'") from exc
+
+
+def _normalize_translation_languages(raw_languages: str | None) -> list[str] | None:
+    """Normalize and validate comma-separated --translation-languages CLI values."""
+    if not raw_languages:
+        return None
+    parts = [part.strip().lower() for part in raw_languages.split(",") if part.strip()]
+    if not parts:
+        return None
+    from phentrieve.data_processing.babelon_loader import _validate_language
+
+    try:
+        validated: list[str] = []
+        seen: set[str] = set()
+        for lang in parts:
+            valid = _validate_language(lang)
+            if valid not in seen:
+                seen.add(valid)
+                validated.append(valid)
+        return validated
+    except ValueError as exc:
+        raise typer.BadParameter(
+            str(exc), param_hint="'--translation-languages'"
+        ) from exc
 
 
 @app.command("build")
@@ -87,6 +111,26 @@ def build_index(
             ),
         ),
     ] = None,
+    translations_dir: Annotated[
+        str | None,
+        typer.Option(
+            "--translations-dir",
+            help=(
+                "Optional directory containing HPO Babelon translation TSVs to "
+                "index as localized synonyms (used with --multi-vector)"
+            ),
+        ),
+    ] = None,
+    translation_languages: Annotated[
+        str | None,
+        typer.Option(
+            "--translation-languages",
+            help=(
+                "Optional comma-separated ISO 639 language codes to load from "
+                "--translations-dir (e.g. 'de,fr,es,nl')"
+            ),
+        ),
+    ] = None,
 ):
     """Build vector index for HPO terms.
 
@@ -106,37 +150,33 @@ def build_index(
     # Determine device based on CPU flag
     device_override = "cpu" if cpu else None
     normalized_index_roots = _normalize_index_roots(index_roots)
+    normalized_translation_languages = _normalize_translation_languages(
+        translation_languages
+    )
 
     index_type_str = "multi-vector" if multi_vector else "single-vector"
     typer.echo(f"Starting {index_type_str} index building process")
 
+    orchestrate_kwargs: dict[str, Any] = {
+        "model_name_arg": model_name,
+        "all_models": all_models,
+        "batch_size": batch_size,
+        "trust_remote_code": trust_remote_code,
+        "device_override": device_override,
+        "recreate": recreate,
+        "debug": debug,
+        "multi_vector": multi_vector,
+        "index_dir_override": index_dir,
+        "data_dir_override": data_dir,
+    }
     if normalized_index_roots is not None:
-        success = orchestrate_index_building(
-            model_name_arg=model_name,
-            all_models=all_models,
-            batch_size=batch_size,
-            trust_remote_code=trust_remote_code,
-            device_override=device_override,
-            recreate=recreate,
-            debug=debug,
-            multi_vector=multi_vector,
-            index_dir_override=index_dir,
-            data_dir_override=data_dir,
-            index_roots=normalized_index_roots,
-        )
-    else:
-        success = orchestrate_index_building(
-            model_name_arg=model_name,
-            all_models=all_models,
-            batch_size=batch_size,
-            trust_remote_code=trust_remote_code,
-            device_override=device_override,
-            recreate=recreate,
-            debug=debug,
-            multi_vector=multi_vector,
-            index_dir_override=index_dir,
-            data_dir_override=data_dir,
-        )
+        orchestrate_kwargs["index_roots"] = normalized_index_roots
+    if translations_dir is not None:
+        orchestrate_kwargs["translations_dir"] = translations_dir
+    if normalized_translation_languages is not None:
+        orchestrate_kwargs["translation_languages"] = normalized_translation_languages
+
+    success = orchestrate_index_building(**orchestrate_kwargs)
 
     if success:
         typer.secho("Index building completed successfully!", fg=typer.colors.GREEN)

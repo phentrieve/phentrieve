@@ -326,3 +326,34 @@ class TestBuildIndex:
         # Assert
         # When cpu=False, device_override should be None (not "cpu")
         assert mock_orchestrate.call_args.kwargs["device_override"] is None
+
+    def test_builds_index_forwards_babelon_translations_when_provided(self, mocker):
+        """Test --translations-dir and --translation-languages forwarding."""
+        from phentrieve.cli.index_commands import build_index
+
+        mocker.patch("phentrieve.utils.setup_logging_cli")
+        mock_orchestrate = mocker.patch(
+            "phentrieve.indexing.chromadb_orchestrator.orchestrate_index_building",
+            return_value=True,
+        )
+        mocker.patch("typer.echo")
+        mocker.patch("typer.secho")
+
+        build_index(
+            multi_vector=True,
+            translations_dir="/tmp/babelon",  # noqa: S108
+            translation_languages="de, ES, de, fr",
+        )
+
+        mock_orchestrate.assert_called_once()
+        kwargs = mock_orchestrate.call_args.kwargs
+        assert kwargs["translations_dir"] == "/tmp/babelon"  # noqa: S108
+        assert kwargs["translation_languages"] == ["de", "es", "fr"]
+
+    def test_invalid_translation_languages_raises_bad_parameter(self, mocker):
+        """Invalid ISO 639 codes fail fast via typer.BadParameter."""
+        from phentrieve.cli.index_commands import build_index
+
+        mocker.patch("phentrieve.utils.setup_logging_cli")
+        with pytest.raises(typer.BadParameter, match="Invalid language code"):
+            build_index(translation_languages="../evil")

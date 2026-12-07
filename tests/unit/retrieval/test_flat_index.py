@@ -968,6 +968,7 @@ class TestDenseRetrieverFlatAndCache:
             for strategy in (
                 AggregationStrategy.LABEL_SYNONYMS_MAX,
                 AggregationStrategy.LABEL_SYNONYMS_MIN,
+                AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
             ):
                 mv = retriever.query_multi_vector(
                     "query",
@@ -1027,6 +1028,7 @@ class TestDenseRetrieverFlatAndCache:
             AggregationStrategy.LABEL_ONLY,
             AggregationStrategy.LABEL_SYNONYMS_MAX,
             AggregationStrategy.LABEL_SYNONYMS_MIN,
+            AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
         ):
             chroma_retriever.query_multi_vector(
                 "query", n_results=2, aggregation_strategy=strategy
@@ -1034,7 +1036,7 @@ class TestDenseRetrieverFlatAndCache:
             chroma_retriever.query_batch_multi_vector(
                 ["q1", "q2"], n_results=2, aggregation_strategy=strategy
             )
-        assert chroma_wheres == [None] * 6
+        assert chroma_wheres == [None] * 8
 
     def test_direct_flat_allowed_term_ids_over_2000_without_get_or_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1296,3 +1298,332 @@ class TestIndexerWritesFlatSidecar:
         assert ok_fail is False
         vec_path, meta_path = flat_index_paths(tmp_path, col_name)
         assert not vec_path.exists() and not meta_path.exists()
+
+
+class TestExactAliasLookupAndCharRescoring:
+    def test_flat_exact_alias_matches_filtering_dedup_and_close(
+        self, tmp_path: Path
+    ) -> None:
+        embeddings = np.array(
+            [
+                [1.0, 0.0, 0.0],  # HP:0001508 synonym (Babelon Spanish)
+                [0.0, 1.0, 0.0],  # HP:0001508 label
+                [0.0, 0.0, 1.0],  # HP:0001250 synonym (same text as label below)
+                [0.6, 0.8, 0.0],  # HP:0001250 label
+                [0.8, 0.6, 0.0],  # HP:0001250 definition (must not be indexed)
+                [0.5, 0.5, 0.7],  # HP:0001631 synonym "ASD"
+                [0.7, 0.5, 0.5],  # HP:0000729 synonym "ASD"
+            ],
+            dtype=np.float32,
+        )
+        ids = [
+            "HP:0001508__synonym_es__0",
+            "HP:0001508__label__0",
+            "HP:0001250__synonym__0",
+            "HP:0001250__label__0",
+            "HP:0001250__definition__0",
+            "HP:0001631__synonym__0",
+            "HP:0000729__synonym__0",
+        ]
+        metadatas = [
+            {
+                "hpo_id": "HP:0001508",
+                "component": "synonym",
+                "label": "Failure to thrive",
+                "synonym_text": "Fallo de medro",
+                "lang": "es",
+            },
+            {
+                "hpo_id": "HP:0001508",
+                "component": "label",
+                "label": "Failure to thrive",
+            },
+            {
+                "hpo_id": "HP:0001250",
+                "component": "synonym",
+                "label": "Seizure",
+                "synonym_text": "seizure",
+            },
+            {
+                "hpo_id": "HP:0001250",
+                "component": "label",
+                "label": "Seizure",
+            },
+            {
+                "hpo_id": "HP:0001250",
+                "component": "definition",
+                "label": "Seizure",
+            },
+            {
+                "hpo_id": "HP:0001631",
+                "component": "synonym",
+                "label": "Atrial septal defect",
+                "synonym_text": "ASD",
+            },
+            {
+                "hpo_id": "HP:0000729",
+                "component": "synonym",
+                "label": "Autistic behavior",
+                "synonym_text": "ASD",
+            },
+        ]
+        documents = [
+            "Fallo de medro",
+            "Failure to thrive",
+            "seizure",
+            "Seizure",
+            "Definition-only text",
+            "ASD",
+            "ASD",
+        ]
+        # Construct directly with synonym before label to verify dedup prefers label
+        col = FlatVectorCollection(
+            name="alias_col",
+            metadata={"hnsw:space": "cosine", "index_type": "multi_vector"},
+            vectors=flat_index._l2_normalize(embeddings),
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+        )
+
+        # Case-insensitive OOV recovery
+        es_hits = col.exact_alias_matches("fallo de medro")
+        assert es_hits == [
+            {
+                "hpo_id": "HP:0001508",
+                "label": "Failure to thrive",
+                "component": "synonym",
+                "matched_text": "Fallo de medro",
+            }
+        ]
+
+        # Deduplicates same hpo_id preferring "label" over "synonym"
+        seizure_hits = col.exact_alias_matches("  SEIZURE! ")
+        assert seizure_hits == [
+            {
+                "hpo_id": "HP:0001250",
+                "label": "Seizure",
+                "component": "label",
+                "matched_text": "Seizure",
+            }
+        ]
+
+        # Definitions are not indexed in exact alias table
+        assert col.exact_alias_matches("Definition-only text") == []
+        assert col.exact_alias_matches("   ...  ") == []
+
+        # allowed_components & allowed_term_ids filtering
+        assert (
+            col.exact_alias_matches("fallo de medro", allowed_components={"label"})
+            == []
+        )
+        asd_all = col.exact_alias_matches("asd")
+        assert {h["hpo_id"] for h in asd_all} == {"HP:0001631", "HP:0000729"}
+        asd_filtered = col.exact_alias_matches("asd", allowed_term_ids={"HP:0001631"})
+        assert [h["hpo_id"] for h in asd_filtered] == ["HP:0001631"]
+
+        # close() clears normalized alias table cleanly
+        col.close()
+        assert col._normalized_alias_rows == {}
+        assert col.exact_alias_matches("fallo de medro") == []
+
+    def test_oov_exact_alias_recovery_and_tie_preservation(
+        self, tmp_path: Path
+    ) -> None:
+        # Three terms:
+        # - HP:0001508 ("Failure to thrive" / "Fallo de medro") has low dense cosine (0.42)
+        #   simulating OOV lowercase fragmentation on BioLORD.
+        # - HP:0001631 & HP:0000729 both have exact alias "ASD" with dense >= 0.99
+        #   so their dense tie-breaking order must stay intact.
+        embeddings = np.array(
+            [
+                [0.85, 0.5268, 0.0],  # Distractor label (dense 0.85)
+                [
+                    0.42,
+                    0.9075,
+                    0.0,
+                ],  # HP:0001508 Babelon synonym "Fallo de medro" (dense 0.42)
+                [0.996, 0.08935, 0.0],  # HP:0001631 synonym "ASD" (dense 0.996)
+                [0.992, 0.12624, 0.0],  # HP:0000729 synonym "ASD" (dense 0.992)
+            ],
+            dtype=np.float32,
+        )
+        ids = [
+            "HP:9999999__label__0",
+            "HP:0001508__synonym_es__0",
+            "HP:0001631__synonym__0",
+            "HP:0000729__synonym__0",
+        ]
+        metadatas = [
+            {"hpo_id": "HP:9999999", "component": "label", "label": "Distractor"},
+            {
+                "hpo_id": "HP:0001508",
+                "component": "synonym",
+                "label": "Failure to thrive",
+                "synonym_text": "Fallo de medro",
+                "lang": "es",
+            },
+            {
+                "hpo_id": "HP:0001631",
+                "component": "synonym",
+                "label": "Atrial septal defect",
+                "synonym_text": "ASD",
+            },
+            {
+                "hpo_id": "HP:0000729",
+                "component": "synonym",
+                "label": "Autistic behavior",
+                "synonym_text": "ASD",
+            },
+        ]
+        documents = ["Distractor", "Fallo de medro", "ASD", "ASD"]
+        write_flat_index(
+            tmp_path,
+            "oov_alias_col",
+            embeddings=embeddings,
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+            collection_metadata={
+                "hnsw:space": "cosine",
+                "index_type": "multi_vector",
+                "expected_document_count": len(ids),
+            },
+        )
+        col = load_flat_index(tmp_path, "oov_alias_col")
+        assert col is not None
+        fake_model = SimpleNamespace(
+            device="cpu",
+            encode=lambda texts, device="cpu": np.tile(
+                np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
+            ),
+        )
+        retriever = DenseRetriever(fake_model, col)  # type: ignore[arg-type]
+        try:
+            # Lowercase OOV query recovers "Fallo de medro" to rank 1
+            mv = retriever.query_multi_vector(
+                "fallo de medro",
+                n_results=2,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            assert mv[0]["hpo_id"] == "HP:0001508"
+            assert mv[0]["similarity"] == pytest.approx(0.9999)
+            assert mv[0]["matched_text"] == "Fallo de medro"
+
+            # Same recovery in query_batch_multi_vector
+            batch_mv = retriever.query_batch_multi_vector(
+                ["fallo de medro"],
+                n_results=2,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            assert batch_mv[0]["ids"][0][0] == "HP:0001508"
+            assert batch_mv[0]["similarities"][0][0] == pytest.approx(0.9999)
+
+            # Min strategy does NOT override min math with exact alias boost
+            min_mv = retriever.query_multi_vector(
+                "fallo de medro",
+                n_results=4,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MIN,
+            )
+            hp1508_min = next(r for r in min_mv if r["hpo_id"] == "HP:0001508")
+            assert hp1508_min["similarity"] == pytest.approx(0.42, abs=1e-4)
+
+            # Exact aliases already scoring >= 0.99 keep their exact dense tie order
+            asd_mv = retriever.query_multi_vector(
+                "ASD",
+                n_results=2,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            assert [r["hpo_id"] for r in asd_mv] == ["HP:0001631", "HP:0000729"]
+            assert asd_mv[0]["similarity"] == pytest.approx(0.996, abs=1e-4)
+            assert asd_mv[1]["similarity"] == pytest.approx(0.992, abs=1e-4)
+        finally:
+            retriever.close()
+
+    def test_char_rescore_promotes_cognate_preserves_dense_and_splits_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        embeddings = np.array(
+            [
+                [0.84, 0.54259, 0.0],  # HP:0008064 "Ichthyosis" (dense 0.84)
+                [
+                    0.83,
+                    0.55776,
+                    0.0,
+                ],  # HP:0000958 "Dry skin" / syn "Xeroderma" (dense 0.83)
+            ],
+            dtype=np.float32,
+        )
+        ids = ["HP:0008064__label__0", "HP:0000958__synonym__0"]
+        metadatas = [
+            {"hpo_id": "HP:0008064", "component": "label", "label": "Ichthyosis"},
+            {
+                "hpo_id": "HP:0000958",
+                "component": "synonym",
+                "label": "Dry skin",
+                "synonym_text": "Xeroderma",
+            },
+        ]
+        documents = ["Ichthyosis", "Xeroderma"]
+        write_flat_index(
+            tmp_path,
+            "rescore_col",
+            embeddings=embeddings,
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+            collection_metadata={
+                "hnsw:space": "cosine",
+                "index_type": "multi_vector",
+                "expected_document_count": len(ids),
+            },
+        )
+        col = load_flat_index(tmp_path, "rescore_col")
+        assert col is not None
+        fake_model = SimpleNamespace(
+            device="cpu",
+            encode=lambda texts, device="cpu": np.tile(
+                np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
+            ),
+        )
+        retriever = DenseRetriever(fake_model, col)  # type: ignore[arg-type]
+        try:
+            # Default alpha=0.0 keeps pure dense ranking
+            base = retriever.query_multi_vector("Xerodermie", n_results=2)
+            assert [r["hpo_id"] for r in base] == ["HP:0008064", "HP:0000958"]
+
+            # alpha=0.05 promotes cognate HP:0000958 ("Xeroderma"), preserves dense similarity,
+            # and uses a distinct cache key from alpha=0.0
+            rescored = retriever.query_multi_vector(
+                "Xerodermie", n_results=2, char_rescore_alpha=0.05
+            )
+            assert [r["hpo_id"] for r in rescored] == ["HP:0000958", "HP:0008064"]
+            assert rescored[0]["similarity"] == pytest.approx(0.83, abs=1e-4)
+            assert rescored[1]["similarity"] == pytest.approx(0.84, abs=1e-4)
+            assert len(retriever._query_cache) == 2
+
+            # Works identically in query_batch_multi_vector
+            batch_rescored = retriever.query_batch_multi_vector(
+                ["Xerodermie"], n_results=2, char_rescore_alpha=0.05
+            )
+            assert batch_rescored[0]["ids"] == [["HP:0000958", "HP:0008064"]]
+            assert batch_rescored[0]["similarities"][0][0] == pytest.approx(
+                0.83, abs=1e-4
+            )
+
+            # Env var fallback works and invalid env var warns and falls back to 0.0
+            monkeypatch.setenv("PHENTRIEVE_CHAR_RESCORE_ALPHA", "0.05")
+            env_res = retriever.query_multi_vector("Xerodermie", n_results=2)
+            assert env_res[0]["hpo_id"] == "HP:0000958"
+
+            monkeypatch.setenv("PHENTRIEVE_CHAR_RESCORE_ALPHA", "not-a-float")
+            bad_env_res = retriever.query_multi_vector("Xerodermie", n_results=2)
+            assert bad_env_res[0]["hpo_id"] == "HP:0008064"
+
+            # Explicit invalid alpha raises ValueError
+            with pytest.raises(ValueError, match="char_rescore_alpha"):
+                retriever.query_multi_vector(
+                    "Xerodermie", n_results=2, char_rescore_alpha=1.5
+                )
+        finally:
+            retriever.close()
