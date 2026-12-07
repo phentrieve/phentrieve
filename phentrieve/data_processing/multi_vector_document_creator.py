@@ -11,7 +11,10 @@ See issue #136 for design details.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+
+from phentrieve.retrieval.lexical_rescore import normalize_alias_text
 
 if TYPE_CHECKING:
     from chromadb.api.types import Metadatas
@@ -22,6 +25,7 @@ def create_multi_vector_documents(
     include_label: bool = True,
     include_synonyms: bool = True,
     include_definition: bool = True,
+    localized_synonyms: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> tuple[list[str], Metadatas, list[str]]:
     """
     Create per-component documents for multi-vector HPO term indexing.
@@ -85,7 +89,13 @@ def create_multi_vector_documents(
             label_count += 1
 
         # Create individual synonym documents
-        if include_synonyms and synonyms:
+        if include_synonyms:
+            seen_texts: set[str] = set()
+            if label:
+                norm_label = normalize_alias_text(label)
+                if norm_label:
+                    seen_texts.add(norm_label)
+
             for idx, synonym in enumerate(synonyms):
                 if synonym:  # Skip empty synonyms
                     documents.append(synonym)
@@ -99,6 +109,37 @@ def create_multi_vector_documents(
                         }
                     )
                     ids.append(f"{term_id}__synonym__{idx}")
+                    synonym_count += 1
+                    norm_syn = normalize_alias_text(synonym)
+                    if norm_syn:
+                        seen_texts.add(norm_syn)
+
+            if localized_synonyms is not None:
+                next_idx = len(synonyms)
+                lang_counts: dict[str, int] = {}
+                for lang, loc_text in localized_synonyms.get(term_id, ()):
+                    cleaned = loc_text.strip() if loc_text else ""
+                    if not cleaned:
+                        continue
+                    norm_loc = normalize_alias_text(cleaned)
+                    if not norm_loc or norm_loc in seen_texts:
+                        continue
+                    seen_texts.add(norm_loc)
+                    lang_idx = lang_counts.get(lang, 0)
+                    lang_counts[lang] = lang_idx + 1
+                    documents.append(cleaned)
+                    metadatas.append(
+                        {
+                            "hpo_id": term_id,
+                            "component": "synonym",
+                            "component_index": next_idx,
+                            "label": label,
+                            "synonym_text": cleaned,
+                            "lang": lang,
+                        }
+                    )
+                    ids.append(f"{term_id}__synonym_{lang}__{lang_idx}")
+                    next_idx += 1
                     synonym_count += 1
 
         # Create definition document
