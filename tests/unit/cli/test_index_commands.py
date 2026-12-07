@@ -357,3 +357,16 @@ class TestBuildIndex:
         mocker.patch("phentrieve.utils.setup_logging_cli")
         with pytest.raises(typer.BadParameter, match="Invalid language code"):
             build_index(translation_languages="../evil")
+
+    def test_translation_languages_without_translations_dir_raises_bad_parameter(
+        self, mocker
+    ):
+        """--translation-languages without --translations-dir fails fast via typer.BadParameter."""
+        from phentrieve.cli.index_commands import build_index
+
+        mocker.patch("phentrieve.utils.setup_logging_cli")
+        with pytest.raises(
+            typer.BadParameter,
+            match="--translation-languages requires --translations-dir",
+        ):
+            build_index(translation_languages="de,fr")

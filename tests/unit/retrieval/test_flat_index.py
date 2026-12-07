@@ -1313,6 +1313,8 @@ class TestExactAliasLookupAndCharRescoring:
                 [0.8, 0.6, 0.0],  # HP:0001250 definition (must not be indexed)
                 [0.5, 0.5, 0.7],  # HP:0001631 synonym "ASD"
                 [0.7, 0.5, 0.5],  # HP:0000729 synonym "ASD"
+                [0.3, 0.7, 0.5],  # HP:0001658 synonym "MI"
+                [0.4, 0.6, 0.6],  # HP:0012075 synonym "ODD"
             ],
             dtype=np.float32,
         )
@@ -1324,6 +1326,8 @@ class TestExactAliasLookupAndCharRescoring:
             "HP:0001250__definition__0",
             "HP:0001631__synonym__0",
             "HP:0000729__synonym__0",
+            "HP:0001658__synonym__0",
+            "HP:0012075__synonym__0",
         ]
         metadatas = [
             {
@@ -1366,6 +1370,18 @@ class TestExactAliasLookupAndCharRescoring:
                 "label": "Autistic behavior",
                 "synonym_text": "ASD",
             },
+            {
+                "hpo_id": "HP:0001658",
+                "component": "synonym",
+                "label": "Myocardial infarction",
+                "synonym_text": "MI",
+            },
+            {
+                "hpo_id": "HP:0012075",
+                "component": "synonym",
+                "label": "Oppositional defiant disorder",
+                "synonym_text": "ODD",
+            },
         ]
         documents = [
             "Fallo de medro",
@@ -1375,6 +1391,8 @@ class TestExactAliasLookupAndCharRescoring:
             "Definition-only text",
             "ASD",
             "ASD",
+            "MI",
+            "ODD",
         ]
         # Construct directly with synonym before label to verify dedup prefers label
         col = FlatVectorCollection(
@@ -1412,15 +1430,22 @@ class TestExactAliasLookupAndCharRescoring:
         assert col.exact_alias_matches("Definition-only text") == []
         assert col.exact_alias_matches("   ...  ") == []
 
-        # allowed_components & allowed_term_ids filtering
+        # allowed_components & allowed_term_ids filtering + short-acronym case guard
         assert (
             col.exact_alias_matches("fallo de medro", allowed_components={"label"})
             == []
         )
-        asd_all = col.exact_alias_matches("asd")
+        assert col.exact_alias_matches("asd") == []
+        assert col.exact_alias_matches("mi") == []
+        assert col.exact_alias_matches("odd") == []
+        asd_all = col.exact_alias_matches("ASD")
         assert {h["hpo_id"] for h in asd_all} == {"HP:0001631", "HP:0000729"}
-        asd_filtered = col.exact_alias_matches("asd", allowed_term_ids={"HP:0001631"})
+        asd_filtered = col.exact_alias_matches("ASD", allowed_term_ids={"HP:0001631"})
         assert [h["hpo_id"] for h in asd_filtered] == ["HP:0001631"]
+        mi_hits = col.exact_alias_matches("MI")
+        assert [h["hpo_id"] for h in mi_hits] == ["HP:0001658"]
+        odd_hits = col.exact_alias_matches(" ODD ")
+        assert [h["hpo_id"] for h in odd_hits] == ["HP:0012075"]
 
         # close() clears normalized alias table cleanly
         col.close()
@@ -1444,7 +1469,9 @@ class TestExactAliasLookupAndCharRescoring:
                     0.0,
                 ],  # HP:0001508 Babelon synonym "Fallo de medro" (dense 0.42)
                 [0.996, 0.08935, 0.0],  # HP:0001631 synonym "ASD" (dense 0.996)
-                [0.992, 0.12624, 0.0],  # HP:0000729 synonym "ASD" (dense 0.992)
+                [0.985, 0.17255, 0.0],  # HP:0000729 synonym "ASD" (dense 0.985)
+                [0.40, 0.91652, 0.0],  # HP:0001658 synonym "MI" (dense 0.40)
+                [0.35, 0.93675, 0.0],  # HP:0012075 synonym "ODD" (dense 0.35)
             ],
             dtype=np.float32,
         )
@@ -1453,6 +1480,8 @@ class TestExactAliasLookupAndCharRescoring:
             "HP:0001508__synonym_es__0",
             "HP:0001631__synonym__0",
             "HP:0000729__synonym__0",
+            "HP:0001658__synonym__0",
+            "HP:0012075__synonym__0",
         ]
         metadatas = [
             {"hpo_id": "HP:9999999", "component": "label", "label": "Distractor"},
@@ -1475,8 +1504,20 @@ class TestExactAliasLookupAndCharRescoring:
                 "label": "Autistic behavior",
                 "synonym_text": "ASD",
             },
+            {
+                "hpo_id": "HP:0001658",
+                "component": "synonym",
+                "label": "Myocardial infarction",
+                "synonym_text": "MI",
+            },
+            {
+                "hpo_id": "HP:0012075",
+                "component": "synonym",
+                "label": "Oppositional defiant disorder",
+                "synonym_text": "ODD",
+            },
         ]
-        documents = ["Distractor", "Fallo de medro", "ASD", "ASD"]
+        documents = ["Distractor", "Fallo de medro", "ASD", "ASD", "MI", "ODD"]
         write_flat_index(
             tmp_path,
             "oov_alias_col",
@@ -1506,9 +1547,12 @@ class TestExactAliasLookupAndCharRescoring:
                 n_results=2,
                 aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
             )
-            assert mv[0]["hpo_id"] == "HP:0001508"
-            assert mv[0]["similarity"] == pytest.approx(0.9999)
-            assert mv[0]["matched_text"] == "Fallo de medro"
+            assert (
+                mv[0]["hpo_id"] == "HP:0001631"
+            )  # dense 0.996 stays above 0.9899 boost
+            assert mv[1]["hpo_id"] == "HP:0001508"
+            assert mv[1]["similarity"] == pytest.approx(0.9899)
+            assert mv[1]["matched_text"] == "Fallo de medro"
 
             # Same recovery in query_batch_multi_vector
             batch_mv = retriever.query_batch_multi_vector(
@@ -1516,19 +1560,19 @@ class TestExactAliasLookupAndCharRescoring:
                 n_results=2,
                 aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
             )
-            assert batch_mv[0]["ids"][0][0] == "HP:0001508"
-            assert batch_mv[0]["similarities"][0][0] == pytest.approx(0.9999)
+            assert batch_mv[0]["ids"][0][1] == "HP:0001508"
+            assert batch_mv[0]["similarities"][0][1] == pytest.approx(0.9899)
 
             # Min strategy does NOT override min math with exact alias boost
             min_mv = retriever.query_multi_vector(
                 "fallo de medro",
-                n_results=4,
+                n_results=6,
                 aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MIN,
             )
             hp1508_min = next(r for r in min_mv if r["hpo_id"] == "HP:0001508")
             assert hp1508_min["similarity"] == pytest.approx(0.42, abs=1e-4)
 
-            # Exact aliases already scoring >= 0.99 keep their exact dense tie order
+            # Boosted term (0.985 -> 0.9899) NEVER outranks a >= 0.99 dense match (0.996)
             asd_mv = retriever.query_multi_vector(
                 "ASD",
                 n_results=2,
@@ -1536,7 +1580,33 @@ class TestExactAliasLookupAndCharRescoring:
             )
             assert [r["hpo_id"] for r in asd_mv] == ["HP:0001631", "HP:0000729"]
             assert asd_mv[0]["similarity"] == pytest.approx(0.996, abs=1e-4)
-            assert asd_mv[1]["similarity"] == pytest.approx(0.992, abs=1e-4)
+            assert asd_mv[1]["similarity"] == pytest.approx(0.9899, abs=1e-4)
+
+            # Lowercase "mi" and "odd" do NOT trigger boost against uppercase "MI"/"ODD"
+            mi_lower = retriever.query_multi_vector(
+                "mi",
+                n_results=6,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            hp1658_lower = next(r for r in mi_lower if r["hpo_id"] == "HP:0001658")
+            assert hp1658_lower["similarity"] == pytest.approx(0.40, abs=1e-4)
+
+            odd_lower = retriever.query_multi_vector(
+                "odd",
+                n_results=6,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            hp12075_lower = next(r for r in odd_lower if r["hpo_id"] == "HP:0012075")
+            assert hp12075_lower["similarity"] == pytest.approx(0.35, abs=1e-4)
+
+            # Uppercase "MI" DOES trigger exact-alias boost
+            mi_upper = retriever.query_multi_vector(
+                "MI",
+                n_results=6,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+            )
+            hp1658_upper = next(r for r in mi_upper if r["hpo_id"] == "HP:0001658")
+            assert hp1658_upper["similarity"] == pytest.approx(0.9899, abs=1e-4)
         finally:
             retriever.close()
 

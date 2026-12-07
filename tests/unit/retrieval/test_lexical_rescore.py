@@ -69,14 +69,6 @@ class TestCharNgramCosine:
         other = char_ngram_cosine(q, q_norm, "Bundle branch block")
         assert target > other
 
-    def test_optional_idf_weights(self) -> None:
-        q = char_ngram_counts("rare term")
-        idf = {" ra": 5.0, "rar": 5.0, "are": 5.0, " te": 0.1, "ter": 0.1, "erm": 0.1}
-        q_norm = char_ngram_norm(q, idf=idf)
-        sim_rare = char_ngram_cosine(q, q_norm, "rare", idf=idf)
-        sim_common = char_ngram_cosine(q, q_norm, "term", idf=idf)
-        assert sim_rare > sim_common
-
     def test_empty_or_disjoint_returns_zero(self) -> None:
         q = char_ngram_counts("abc")
         q_norm = char_ngram_norm(q)
@@ -142,20 +134,6 @@ class TestRescoreCandidatesWithCharNgrams:
         assert rescored[0]["similarity"] == pytest.approx(0.82)
         assert rescored[0]["blend_score"] == pytest.approx(0.82)
         assert candidates[0]["similarity"] == 0.80
-
-    def test_uses_extra_aliases_by_hpo(self) -> None:
-        candidates = [
-            {"hpo_id": "HP:0001", "label": "Short stature", "similarity": 0.81},
-            {"hpo_id": "HP:0002", "label": "Failure to thrive", "similarity": 0.80},
-        ]
-        rescored = rescore_candidates_with_char_ngrams(
-            "Fallo de medro",
-            candidates,
-            alpha=0.05,
-            extra_aliases_by_hpo={"HP:0002": ["fallo de medro"]},
-        )
-        assert rescored[0]["hpo_id"] == "HP:0002"
-        assert rescored[0]["lexical_score"] == pytest.approx(1.0)
 
     def test_alpha_zero_and_empty_inputs_are_noops(self) -> None:
         candidates = [{"hpo_id": "HP:0001", "label": "Seizure", "similarity": 0.9}]

@@ -78,7 +78,7 @@ _EXACT_ALIAS_STRATEGIES = frozenset(
     }
 )
 _EXACT_ALIAS_FLOOR = 0.99
-_EXACT_ALIAS_BOOST = 0.9999
+_EXACT_ALIAS_BOOST = 0.9899
 _UNCACHEABLE = object()
 _FLAT_EXPORT_LOCKS_GUARD = threading.Lock()
 _FLAT_EXPORT_LOCKS: dict[tuple[str, str], threading.Lock] = {}

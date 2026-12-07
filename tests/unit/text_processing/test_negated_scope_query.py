@@ -63,3 +63,27 @@ def test_affirmed_chunk_is_queried_once():
 
     assert retriever.queries == ["Seizures were ruled out."]
     assert [m["id"] for m in result.chunk_results[0]["matches"]] == ["HP:0002121"]
+
+
+def test_merge_query_results_preserves_blend_score_ordering():
+    from phentrieve.text_processing.hpo_extraction_orchestrator import (
+        _merge_query_results,
+    )
+
+    first = {
+        "ids": [["HP:0008064"]],
+        "metadatas": [
+            [{"hpo_id": "HP:0008064", "label": "Ichthyosis", "blend_score": 0.80}]
+        ],
+        "similarities": [[0.84]],
+    }
+    second = {
+        "ids": [["HP:0000958"]],
+        "metadatas": [
+            [{"hpo_id": "HP:0000958", "label": "Dry skin", "blend_score": 0.82}]
+        ],
+        "similarities": [[0.83]],
+    }
+    merged = _merge_query_results(first, second, n_results=2)
+    assert merged["ids"] == [["HP:0000958", "HP:0008064"]]
+    assert merged["similarities"] == [[0.83, 0.84]]

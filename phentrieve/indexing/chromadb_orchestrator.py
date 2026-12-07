@@ -12,6 +12,7 @@ import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from phentrieve.config import BENCHMARK_MODELS, DEFAULT_HPO_DB_FILENAME, DEFAULT_MODEL
 from phentrieve.data_processing.babelon_loader import load_babelon_translations
@@ -81,6 +82,15 @@ def orchestrate_index_building(
         raise TypeError(
             "translation_languages must be a sequence of language codes, not a bare string."
         )
+    if translation_languages and not translations_dir:
+        logging.error("translation_languages requires translations_dir to be provided.")
+        return False
+    if translations_dir and not Path(translations_dir).is_dir():
+        logging.error(
+            "Translations directory not found or not a directory: %s",
+            translations_dir,
+        )
+        return False
     if index_roots is None:
         from phentrieve.ontology_profiles import get_default_ontology_profile
 
@@ -159,6 +169,7 @@ def orchestrate_index_building(
             return False
 
     # Create documents based on index type
+    loaded_translation_languages: tuple[str, ...] = ()
     if multi_vector:
         logging.info("Creating multi-vector HPO documents for indexing...")
         # Show component statistics
@@ -180,9 +191,22 @@ def orchestrate_index_building(
                 languages=translation_languages,
                 english_labels=english_labels,
             )
+            if not localized_synonyms:
+                logging.error(
+                    "No Babelon translations loaded from %s (languages=%s).",
+                    translations_dir,
+                    translation_languages,
+                )
+                return False
+            loaded_translation_languages = tuple(
+                sorted(
+                    {lang for pairs in localized_synonyms.values() for lang, _ in pairs}
+                )
+            )
             logging.info(
-                "Loaded Babelon localized synonyms for %d HPO terms from %s",
+                "Loaded Babelon localized synonyms for %d HPO terms (%s) from %s",
                 len(localized_synonyms),
+                ",".join(loaded_translation_languages),
                 translations_dir,
             )
             documents, metadatas, ids = create_multi_vector_documents(
@@ -238,21 +262,24 @@ def orchestrate_index_building(
             if not model:
                 raise ValueError(f"Failed to load model {model_name}")
 
-            result = build_chromadb_index(
-                documents=documents,
-                metadatas=metadatas,
-                ids=ids,
-                model=model,
-                model_name=model_name,
-                batch_size=batch_size,
-                recreate=recreate,
-                index_dir=index_dir,
-                index_type=index_type,
-                hpo_version=hpo_version,
-                hpo_source_sha256=hpo_source_sha256,
-                model_revision=model_revision,
-                index_roots=normalized_index_roots or None,
-            )
+            build_kwargs: dict[str, Any] = {
+                "documents": documents,
+                "metadatas": metadatas,
+                "ids": ids,
+                "model": model,
+                "model_name": model_name,
+                "batch_size": batch_size,
+                "recreate": recreate,
+                "index_dir": index_dir,
+                "index_type": index_type,
+                "hpo_version": hpo_version,
+                "hpo_source_sha256": hpo_source_sha256,
+                "model_revision": model_revision,
+                "index_roots": normalized_index_roots or None,
+            }
+            if loaded_translation_languages:
+                build_kwargs["translation_languages"] = loaded_translation_languages
+            result = build_chromadb_index(**build_kwargs)
             if result:
                 logging.info(f"✓ Index built successfully for model: {model_name}")
                 success_count += 1

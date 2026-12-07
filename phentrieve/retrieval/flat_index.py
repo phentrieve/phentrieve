@@ -208,6 +208,8 @@ class FlatVectorCollection:
         by_hpo: dict[str, dict[str, Any]] = {}
         n_metas = len(metadatas)
         n_docs = len(documents)
+        query_stripped = query.strip()
+        is_short_query = len(norm_query) <= 3
         for idx in row_indices:
             if idx >= n_metas:
                 continue
@@ -223,12 +225,6 @@ class FlatVectorCollection:
             if allowed_components is not None and comp not in allowed_components:
                 continue
 
-            existing = by_hpo.get(hpo_id)
-            if existing is not None and (
-                existing["component"] == "label" or comp != "label"
-            ):
-                continue
-
             raw_label = meta.get("label")
             label = raw_label if isinstance(raw_label, str) else ""
             raw_doc = documents[idx] if idx < n_docs else ""
@@ -238,6 +234,20 @@ class FlatVectorCollection:
                 if isinstance(raw_doc, str) and raw_doc
                 else (raw_syn if isinstance(raw_syn, str) and raw_syn else label)
             )
+            matched_stripped = matched_text.strip()
+            if (
+                is_short_query
+                and matched_stripped.isupper()
+                and query_stripped != matched_stripped
+            ):
+                continue
+
+            existing = by_hpo.get(hpo_id)
+            if existing is not None and (
+                existing["component"] == "label" or comp != "label"
+            ):
+                continue
+
             by_hpo[hpo_id] = {
                 "hpo_id": hpo_id,
                 "label": label,

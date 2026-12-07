@@ -151,6 +151,63 @@ def test_orchestrator_passes_babelon_localized_synonyms_to_multi_vector_docs(
     }
     assert "Fallo de medro" in build_index.call_args.kwargs["documents"]
     assert "HP:0001508__synonym_es__0" in build_index.call_args.kwargs["ids"]
+    assert build_index.call_args.kwargs["translation_languages"] == ("es",)
+
+
+def test_orchestrator_fails_fast_when_translation_languages_without_dir(tmp_path):
+    success = orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+        multi_vector=True,
+        translation_languages=["de"],
+    )
+    assert success is False
+
+
+def test_orchestrator_fails_fast_when_translations_dir_missing(tmp_path):
+    success = orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+        multi_vector=True,
+        translations_dir=str(tmp_path / "does_not_exist"),
+    )
+    assert success is False
+
+
+def test_orchestrator_fails_fast_when_translations_dir_yields_zero_translations(
+    mocker, tmp_path
+):
+    db_path = tmp_path / "hpo_data.db"
+    db = HPODatabase(db_path)
+    db.initialize_schema()
+    db.set_metadata("hpo_version", "v2026-06-23")
+    db.set_metadata("hpo_source_sha256", "a" * 64)
+    db.close()
+
+    empty_translations_dir = tmp_path / "empty_babelon"
+    empty_translations_dir.mkdir()
+
+    mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.load_hpo_terms",
+        return_value=[{"id": "HP:0001508", "label": "Failure to thrive"}],
+    )
+    build_index = mocker.patch(
+        "phentrieve.indexing.chromadb_orchestrator.build_chromadb_index",
+        return_value=True,
+    )
+
+    success = orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+        multi_vector=True,
+        translations_dir=str(empty_translations_dir),
+    )
+
+    assert success is False
+    build_index.assert_not_called()
 
 
 def test_orchestrator_without_translations_keeps_legacy_multi_vector_call(

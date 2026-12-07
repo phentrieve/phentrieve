@@ -51,6 +51,7 @@ class TestLoadBabelonTranslations:
                 ],
                 ["HP:0001252", "rdfs:label", "de", "Muskelhypotonie", "CANDIDATE"],
                 ["HP:0001253", "rdfs:label", "de", "Ignoriert", "NOT_TRANSLATED"],
+                ["HP:0001255", "rdfs:label", "de", "Veraltet", "OBSOLETE"],
                 ["BAD_ID", "rdfs:label", "de", "Ungueltig", "OFFICIAL"],
                 ["HP:0001254", "rdfs:label", "de", "   ", "OFFICIAL"],
             ],
@@ -84,10 +85,87 @@ class TestLoadBabelonTranslations:
             ],
         )
 
-        loaded = load_babelon_translations(tmp_path, languages=["es"])
+        # Default include_synonyms=False ignores .synonyms.tsv
+        assert load_babelon_translations(tmp_path, languages=["es"]) == {}
+
+        loaded = load_babelon_translations(
+            tmp_path, languages=["es"], include_synonyms=True
+        )
         assert loaded == {
             "HP:0001508": [("es", "Fallo de medro"), ("es", "Retraso ponderal")],
             "HP:0001250": [("es", "Convulsiones"), ("es", "Crisis epilépticas")],
+        }
+
+    def test_synonyms_filter_capitalized_status_and_comment_columns(
+        self, tmp_path: Path
+    ) -> None:
+        # Real upstream hp-fr.synonyms.tsv uses capitalized "Status" column
+        _write_tsv(
+            tmp_path / "hp-fr.synonyms.tsv",
+            [
+                ["subject_id", "translation_value", "Status"],
+                ["ID", "AL oboInOwl:hasExactSynonym@fr", ""],
+                ["HP:0001250", "Crise officielle", "OFFICIAL"],
+                ["HP:0001251", "Ataxie candidate", "CANDIDATE"],
+                ["HP:0001252", "Hypotonie non traduite", "NOT_TRANSLATED"],
+                ["HP:0001253", "Terme obsolet", "OBSOLETE"],
+                ["HP:0001254", "Sans statut", ""],
+            ],
+        )
+        # Real upstream hp-nl.synonyms.tsv carries NOT_TRANSLATED in "comment"
+        _write_tsv(
+            tmp_path / "hp-nl.synonyms.tsv",
+            [
+                ["subject_id", "translation_value", "comment", "synonym_type"],
+                ["ID", "AL oboInOwl:hasExactSynonym@nl", "", ""],
+                ["HP:0001250", "Aanval", "", "EXACT"],
+                ["HP:0001251", "Niet vertaald", "NOT_TRANSLATED", "EXACT"],
+                ["HP:0001252", "Verouderd", "", "OBSOLETE"],
+                ["HP:0001253", "Kandidaat synoniem", "CANDIDATE", "EXACT"],
+            ],
+        )
+
+        fr_with_cand = load_babelon_translations(
+            tmp_path,
+            languages=["fr"],
+            include_candidates=True,
+            include_synonyms=True,
+        )
+        assert fr_with_cand == {
+            "HP:0001250": [("fr", "Crise officielle")],
+            "HP:0001251": [("fr", "Ataxie candidate")],
+            "HP:0001254": [("fr", "Sans statut")],
+        }
+
+        fr_official_only = load_babelon_translations(
+            tmp_path,
+            languages=["fr"],
+            include_candidates=False,
+            include_synonyms=True,
+        )
+        assert fr_official_only == {
+            "HP:0001250": [("fr", "Crise officielle")],
+        }
+
+        nl_with_cand = load_babelon_translations(
+            tmp_path,
+            languages=["nl"],
+            include_candidates=True,
+            include_synonyms=True,
+        )
+        assert nl_with_cand == {
+            "HP:0001250": [("nl", "Aanval")],
+            "HP:0001253": [("nl", "Kandidaat synoniem")],
+        }
+
+        nl_official_only = load_babelon_translations(
+            tmp_path,
+            languages=["nl"],
+            include_candidates=False,
+            include_synonyms=True,
+        )
+        assert nl_official_only == {
+            "HP:0001250": [("nl", "Aanval")],
         }
 
     def test_deduplicates_across_files_and_skips_english_label(
@@ -116,9 +194,20 @@ class TestLoadBabelonTranslations:
             ],
         )
 
+        # Default loads rdfs:label only
+        labels_only = load_babelon_translations(
+            tmp_path,
+            languages=["de"],
+            english_labels={"HP:0001250": "seizure"},
+        )
+        assert labels_only == {
+            "HP:0001250": [("de", "Krampfanfall")],
+        }
+
         loaded = load_babelon_translations(
             tmp_path,
             languages=["de"],
+            include_synonyms=True,
             english_labels={"HP:0001250": "seizure"},
         )
         assert loaded == {
@@ -190,6 +279,26 @@ class TestDownloadBabelonTranslations:
             download_babelon_translations(tmp_path, ["de"], revision="../evil")
         with pytest.raises(ValueError, match="Invalid language code"):
             download_babelon_translations(tmp_path, ["../de"])
+
+    def test_rejects_unexpected_http_redirect_302(self, tmp_path: Path) -> None:
+        import requests
+
+        redirect_resp = MagicMock()
+        redirect_resp.status_code = 302
+        redirect_resp.raise_for_status.return_value = None
+
+        with patch(
+            "phentrieve.data_processing.babelon_loader.requests.get",
+            return_value=redirect_resp,
+        ):
+            with pytest.raises(requests.HTTPError, match="Unexpected HTTP 302"):
+                download_babelon_translations(
+                    tmp_path, languages=["de"], revision="main", timeout=10.0
+                )
+
+        assert not (tmp_path / "hp-de.babelon.tsv").exists()
+        assert not (tmp_path / "hp-de.babelon.tsv.part").exists()
+        redirect_resp.close.assert_called_once()
 
 
 class TestMultiVectorLocalizedSynonyms:

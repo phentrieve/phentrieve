@@ -153,6 +153,11 @@ def build_index(
     normalized_translation_languages = _normalize_translation_languages(
         translation_languages
     )
+    if normalized_translation_languages is not None and not translations_dir:
+        raise typer.BadParameter(
+            "--translation-languages requires --translations-dir",
+            param_hint="'--translation-languages'",
+        )
 
     index_type_str = "multi-vector" if multi_vector else "single-vector"
     typer.echo(f"Starting {index_type_str} index building process")

@@ -187,3 +187,99 @@ def test_build_rejects_an_unpinned_hpo_version(
     )
 
     assert not success
+
+
+def test_build_stores_and_validates_translation_languages_metadata(
+    monkeypatch, tmp_path, documents, metadatas, ids
+):
+    client = _install_client(monkeypatch)
+
+    # Create collection with translation_languages=["fr", "de"] -> stored canonically as "de,fr"
+    ok_create = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=True,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+        translation_languages=["FR", "de", "fr"],
+    )
+    assert ok_create is True
+    assert client.collection is not None
+    assert client.collection.metadata["translation_languages"] == "de,fr"
+
+    # Re-run without recreate with same languages in different order -> match and reuse
+    ok_reuse = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=False,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+        translation_languages=["de", "fr"],
+    )
+    assert ok_reuse is True
+
+    # Re-run without recreate with different languages -> reject mismatch
+    ok_mismatch = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=False,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+        translation_languages=["de"],
+    )
+    assert ok_mismatch is False
+
+    # Re-run without recreate with no languages -> reject mismatch against "de,fr"
+    ok_empty_mismatch = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=False,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+    )
+    assert ok_empty_mismatch is False
+
+    # Legacy collection missing "translation_languages" key treated as ""
+    del client.collection.metadata["translation_languages"]
+    ok_legacy_match = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=False,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+    )
+    assert ok_legacy_match is True
+
+    ok_legacy_mismatch = chromadb_indexer.build_chromadb_index(
+        documents=documents,
+        metadatas=metadatas,
+        ids=ids,
+        model=_Model(),
+        model_name="unit/model",
+        recreate=False,
+        index_dir=tmp_path,
+        hpo_version="v2026-06-23",
+        hpo_source_sha256="a" * 64,
+        translation_languages=["de"],
+    )
+    assert ok_legacy_mismatch is False

@@ -202,10 +202,16 @@ def format_results(
         # Get HPO ID and label from metadata
         hpo_id = metadata.get("hpo_id", "Unknown")
         label = metadata.get("label", "Unknown")
+        raw_blend = metadata.get("blend_score")
+        sort_score = (
+            float(raw_blend)
+            if isinstance(raw_blend, (int, float)) and not isinstance(raw_blend, bool)
+            else bi_encoder_similarity
+        )
 
-        result_tuples.append((hpo_id, label, bi_encoder_similarity))
+        result_tuples.append((hpo_id, label, bi_encoder_similarity, sort_score))
 
-    result_tuples.sort(key=lambda x: x[2], reverse=True)
+    result_tuples.sort(key=lambda x: (x[3], x[2]), reverse=True)
     threshold_filtered = [res for res in result_tuples if res[2] >= threshold]
 
     filtered_results = threshold_filtered[:max_results]
@@ -227,6 +233,7 @@ def format_results(
         hpo_id,
         label,
         bi_encoder_similarity,
+        _sort_score,
     ) in enumerate(filtered_results):
         # For each result, create a dictionary with relevant information
         entry = {

@@ -57,6 +57,42 @@ def parse_index_roots_metadata(raw: str | None) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def format_translation_languages_metadata(
+    translation_languages: Sequence[str] | None,
+) -> str:
+    """Format Babelon translation languages as a canonical ChromaDB metadata string.
+
+    Empty or ``None`` returns ``""``, representing no localized Babelon translations.
+    Non-empty sequences return comma-separated, deduplicated, sorted lowercase
+    ISO 639 codes (e.g. ``"de,fr"``).
+    """
+    if isinstance(translation_languages, (str, bytes)):
+        raise TypeError(
+            "translation_languages must be a sequence of language codes, not a bare string."
+        )
+    if not translation_languages:
+        return ""
+    cleaned = sorted(
+        {
+            lang.strip().lower()
+            for lang in translation_languages
+            if lang and lang.strip()
+        }
+    )
+    return ",".join(cleaned)
+
+
+def parse_translation_languages_metadata(raw: str | None) -> tuple[str, ...]:
+    """Parse ChromaDB ``translation_languages`` metadata into a canonical sorted tuple.
+
+    Missing or empty metadata returns ``()``.
+    """
+    if not raw:
+        return ()
+    cleaned = sorted({part.strip().lower() for part in raw.split(",") if part.strip()})
+    return tuple(cleaned)
+
+
 def _resolve_model_dimension(model: Any, model_name: str) -> int:
     """Resolve embedding dimension from the loaded model before name-based fallback."""
     for method_name in ("get_embedding_dimension", "get_sentence_embedding_dimension"):
@@ -82,6 +118,7 @@ def build_chromadb_index(
     hpo_source_sha256: str | None = None,
     model_revision: str | None = None,
     index_roots: Sequence[str] | None = None,
+    translation_languages: Sequence[str] | None = None,
 ) -> bool:
     """
     Build a ChromaDB index for the given documents using the specified embedding model.
@@ -101,6 +138,8 @@ def build_chromadb_index(
         model_revision: Optional immutable Hugging Face revision for the model.
         index_roots: Optional sequence of HPO root CURIEs restricting the index.
             Empty or None represents an unrestricted index over all active terms.
+        translation_languages: Optional sequence of ISO 639 language codes
+            indexed from Babelon translations. Empty or None represents none.
 
     Returns:
         bool: True if indexing was successful, False otherwise
@@ -176,6 +215,9 @@ def build_chromadb_index(
                     f"Collection {vector_store_config.collection_name} already exists with {existing_count} documents"
                 )
                 formatted_index_roots = format_index_roots_metadata(index_roots)
+                formatted_translation_languages = format_translation_languages_metadata(
+                    translation_languages
+                )
                 expected_metadata = {
                     "hpo_version": hpo_version,
                     "hpo_source_sha256": hpo_source_sha256 or "",
@@ -184,16 +226,24 @@ def build_chromadb_index(
                     "index_type": index_type,
                     "expected_document_count": len(documents),
                     "index_roots": formatted_index_roots,
+                    "translation_languages": formatted_translation_languages,
                 }
                 existing_metadata = existing_collection.metadata or {}
                 mismatched_metadata = {}
                 for key, value in expected_metadata.items():
-                    # Legacy collections without an "index_roots" key are
-                    # treated as unrestricted ("").
+                    # Legacy collections without "index_roots" or
+                    # "translation_languages" keys are treated as empty ("").
                     if key == "index_roots":
                         raw_existing = existing_metadata.get(key)
                         actual: Any = format_index_roots_metadata(
                             parse_index_roots_metadata(
+                                raw_existing if isinstance(raw_existing, str) else None
+                            )
+                        )
+                    elif key == "translation_languages":
+                        raw_existing = existing_metadata.get(key)
+                        actual = format_translation_languages_metadata(
+                            parse_translation_languages_metadata(
                                 raw_existing if isinstance(raw_existing, str) else None
                             )
                         )
@@ -243,6 +293,9 @@ def build_chromadb_index(
         )
 
         formatted_index_roots = format_index_roots_metadata(index_roots)
+        formatted_translation_languages = format_translation_languages_metadata(
+            translation_languages
+        )
         collection_metadata: dict[str, Any] = {
             "hpo_version": hpo_version,
             "hpo_source_sha256": hpo_source_sha256 or "",
@@ -254,6 +307,7 @@ def build_chromadb_index(
             "hnsw:space": vector_store_config.distance_metric,
             "index_type": index_type,
             "index_roots": formatted_index_roots,
+            "translation_languages": formatted_translation_languages,
         }
         collection = client.create_collection(
             name=vector_store_config.collection_name,

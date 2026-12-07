@@ -29,6 +29,56 @@ _REVISION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _BABELON_FILE_RE = re.compile(r"^hp-([a-z]{2,3})\.(?:babelon|synonyms)\.tsv$")
 _LABEL_PREDICATE = "rdfs:label"
 _DOWNLOAD_CHUNK_SIZE = 16384
+_STATUS_COLUMN_NAMES = frozenset({"translation_status", "status"})
+_NOTE_COLUMN_NAMES = frozenset({"comment", "synonym_type"})
+_EXCLUDED_STATUS_MARKERS = ("NOT_TRANSLATED", "OBSOLETE")
+
+
+def _find_columns(
+    fieldnames: Sequence[str] | None, target_names: frozenset[str]
+) -> list[str]:
+    """Return fieldnames whose lowercased stripped names match ``target_names``."""
+    if not fieldnames:
+        return []
+    return [col for col in fieldnames if col and col.strip().lower() in target_names]
+
+
+def _is_row_status_allowed(
+    row: Mapping[str | None, str | None],
+    *,
+    status_cols: Sequence[str],
+    note_cols: Sequence[str],
+    allowed_statuses: frozenset[str],
+    require_explicit_status: bool,
+) -> bool:
+    """Validate row status across ``translation_status``/``Status`` and notes."""
+    status_values = [
+        (row.get(col) or "").strip().upper()
+        for col in status_cols
+        if (row.get(col) or "").strip()
+    ]
+    note_values = [
+        (row.get(col) or "").strip().upper()
+        for col in note_cols
+        if (row.get(col) or "").strip()
+    ]
+    all_markers = (*status_values, *note_values)
+
+    if any(
+        marker in value for value in all_markers for marker in _EXCLUDED_STATUS_MARKERS
+    ):
+        return False
+
+    include_candidates = "CANDIDATE" in allowed_statuses
+    if not include_candidates and any("CANDIDATE" in value for value in all_markers):
+        return False
+
+    if status_values:
+        return all(val in allowed_statuses for val in status_values)
+
+    if require_explicit_status:
+        return False
+    return not (status_cols and not include_candidates)
 
 
 def _validate_language(lang: str) -> str:
@@ -73,12 +123,19 @@ def _iter_babelon_labels(
     rows: list[tuple[str, str]] = []
     with path.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
+        status_cols = _find_columns(reader.fieldnames, _STATUS_COLUMN_NAMES)
+        note_cols = _find_columns(reader.fieldnames, _NOTE_COLUMN_NAMES)
         for row in reader:
             predicate = (row.get("predicate_id") or "").strip()
             if predicate != _LABEL_PREDICATE:
                 continue
-            status = (row.get("translation_status") or "").strip().upper()
-            if status not in allowed_statuses:
+            if not _is_row_status_allowed(
+                row,
+                status_cols=status_cols,
+                note_cols=note_cols,
+                allowed_statuses=allowed_statuses,
+                require_explicit_status=True,
+            ):
                 continue
             subject_id = (row.get("subject_id") or "").strip()
             if not _HPO_ID_RE.match(subject_id):
@@ -97,6 +154,8 @@ def _iter_babelon_synonyms(
     rows: list[tuple[str, str]] = []
     with path.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
+        status_cols = _find_columns(reader.fieldnames, _STATUS_COLUMN_NAMES)
+        note_cols = _find_columns(reader.fieldnames, _NOTE_COLUMN_NAMES)
         for row in reader:
             subject_id = (row.get("subject_id") or "").strip()
             raw_value = (row.get("translation_value") or "").strip()
@@ -107,8 +166,13 @@ def _iter_babelon_synonyms(
                 or not _HPO_ID_RE.match(subject_id)
             ):
                 continue
-            status = (row.get("translation_status") or "").strip().upper()
-            if status and status not in allowed_statuses:
+            if not _is_row_status_allowed(
+                row,
+                status_cols=status_cols,
+                note_cols=note_cols,
+                allowed_statuses=allowed_statuses,
+                require_explicit_status=False,
+            ):
                 continue
             for part in raw_value.split("|"):
                 cleaned = part.strip()
@@ -122,13 +186,16 @@ def load_babelon_translations(
     languages: Sequence[str] | None = None,
     *,
     include_candidates: bool = True,
+    include_synonyms: bool = False,
     english_labels: Mapping[str, str] | None = None,
 ) -> dict[str, list[tuple[str, str]]]:
-    """Load localized HPO labels and synonyms from official Babelon TSV files.
+    """Load localized HPO labels (and optionally synonyms) from Babelon TSV files.
 
     Returns ``{hpo_id: [(lang, translated_text), ...]}`` deduplicated per
     ``(hpo_id, normalize_alias_text(text))``, optionally skipping strings that
-    match the English label case-insensitively.
+    match the English label case-insensitively. By default only ``rdfs:label``
+    translations from ``hp-<lang>.babelon.tsv`` are loaded; pass
+    ``include_synonyms=True`` to also include ``hp-<lang>.synonyms.tsv``.
     """
     target_dir = Path(translations_dir)
     if languages is None:
@@ -173,10 +240,13 @@ def load_babelon_translations(
             for hpo_id, text in _iter_babelon_labels(babelon_path, allowed_statuses):
                 _add(hpo_id, lang, text)
 
-        synonyms_path = target_dir / f"hp-{lang}.synonyms.tsv"
-        if synonyms_path.is_file():
-            for hpo_id, text in _iter_babelon_synonyms(synonyms_path, allowed_statuses):
-                _add(hpo_id, lang, text)
+        if include_synonyms:
+            synonyms_path = target_dir / f"hp-{lang}.synonyms.tsv"
+            if synonyms_path.is_file():
+                for hpo_id, text in _iter_babelon_synonyms(
+                    synonyms_path, allowed_statuses
+                ):
+                    _add(hpo_id, lang, text)
 
     return translations
 
@@ -211,7 +281,12 @@ def _download_file_atomic(
         if optional and response.status_code == 404:
             logger.debug("Optional Babelon file not found (404): %s", url)
             return None
-        response.raise_for_status()
+        if response.status_code != 200:
+            response.raise_for_status()
+            raise requests.HTTPError(
+                f"Unexpected HTTP {response.status_code} for {url}",
+                response=response,
+            )
 
         part_path = dest_path.with_name(f"{dest_path.name}.part")
         try:
