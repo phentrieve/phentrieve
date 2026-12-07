@@ -60,18 +60,17 @@ _VALID_EMBEDDING_BACKENDS = frozenset({"torch", "onnx", "openvino"})
 _MODEL_REGISTRY: dict[str, Any] = {}
 _MODEL_KEY_NAMES: dict[str, str] = {}
 _REGISTRY_LOCK = threading.RLock()
-_NVML_CHECKED = False
+_NVML_CHECK_DONE = threading.Event()
 
 
 def __getattr__(name: str) -> Any:
     """Lazy-load torch and SentenceTransformer so standalone ONNX skips them."""
-    global _NVML_CHECKED
     if name == "torch":
         import torch as _torch
 
         with _REGISTRY_LOCK:
-            if not _NVML_CHECKED:
-                _NVML_CHECKED = True
+            if not _NVML_CHECK_DONE.is_set():
+                _NVML_CHECK_DONE.set()
                 with warnings.catch_warnings(record=True) as caught_warnings:
                     warnings.simplefilter("always")
                     _ = _torch.cuda.is_available() if hasattr(_torch, "cuda") else False

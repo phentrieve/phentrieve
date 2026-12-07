@@ -11,12 +11,12 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-import phentrieve.onnx_embeddings as onnx_embeddings
 from phentrieve.embeddings import (
     _MODEL_REGISTRY,
     clear_model_registry,
@@ -169,7 +169,7 @@ def test_single_string_list_and_empty_inputs(
     )
     calls: list[dict[str, np.ndarray]] = []
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _FakeSession(path, calls=calls, **kw),
     )
@@ -205,7 +205,7 @@ def test_length_sorted_batching_restores_original_order(
     )
     calls: list[dict[str, np.ndarray]] = []
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _FakeSession(path, calls=calls, **kw),
     )
@@ -244,7 +244,7 @@ def test_optional_token_type_ids_handling(
     )
     calls: list[dict[str, np.ndarray]] = []
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _FakeSession(
             path,
@@ -275,7 +275,7 @@ def test_3d_output_mean_pooling_and_normalization(
         meta={"embedding_dimension": 4, "max_seq_length": 16, "normalized": False},
     )
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _FakeSession(path, output_3d=True, **kw),
     )
@@ -298,7 +298,7 @@ def test_metadata_fallback_and_thread_env_config(
     monkeypatch.setenv("PHENTRIEVE_ONNX_INTRA_THREADS", "3")
     created_options: list[Any] = []
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _FakeSession(path, created_options=created_options, **kw),
     )
@@ -327,7 +327,7 @@ def test_load_embedding_model_uses_standalone_onnx_caches_and_closes(
         session_creations += 1
         return _FakeSession(path, **kw)
 
-    monkeypatch.setattr(onnx_embeddings.ort, "InferenceSession", _make_session)
+    monkeypatch.setattr(ort, "InferenceSession", _make_session)
 
     m1 = load_embedding_model(
         "FremyCompany/BioLORD-2023-M",
@@ -358,11 +358,7 @@ def test_load_embedding_model_env_var_and_fallback_when_dir_missing(
         tmp_path / "onnx_env",
         meta={"embedding_dimension": 4, "max_seq_length": 32, "normalized": True},
     )
-    monkeypatch.setattr(
-        onnx_embeddings.ort,
-        "InferenceSession",
-        lambda path, **kw: _FakeSession(path, **kw),
-    )
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
 
     monkeypatch.setenv("PHENTRIEVE_ONNX_MODEL_DIR", str(model_dir))
     loaded = load_embedding_model("example/model", backend="onnx")
@@ -478,11 +474,7 @@ def test_model_name_guard_env_fallback_and_explicit_mismatch_error(
     assert read_onnx_model_name(model_dir) == "FremyCompany/BioLORD-2023-M"
     assert read_onnx_model_name(tmp_path / "missing") is None
 
-    monkeypatch.setattr(
-        onnx_embeddings.ort,
-        "InferenceSession",
-        lambda path, **kw: _FakeSession(path, **kw),
-    )
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
 
     # Matching model via env var uses standalone ONNX
     monkeypatch.setenv("PHENTRIEVE_ONNX_MODEL_DIR", str(model_dir))
@@ -515,11 +507,7 @@ def test_roberta_family_max_position_embeddings_and_bert_pad_fallback(
     monkeypatch: pytest.MonkeyPatch,
     model_type: str,
 ) -> None:
-    monkeypatch.setattr(
-        onnx_embeddings.ort,
-        "InferenceSession",
-        lambda path, **kw: _FakeSession(path, **kw),
-    )
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
 
     # RoBERTa / XLM-R / CamemBERT: max_position_embeddings=514 with pad_token_id=1 -> 512
     rob_dir = _create_onnx_dir(
@@ -577,11 +565,7 @@ def test_path_containment_rejects_traversal_and_empty_filenames(
     bad_meta: dict[str, Any],
 ) -> None:
     model_dir = _create_onnx_dir(tmp_path / "onnx_bad_meta", meta=bad_meta)
-    monkeypatch.setattr(
-        onnx_embeddings.ort,
-        "InferenceSession",
-        lambda path, **kw: _FakeSession(path, **kw),
-    )
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
 
     assert is_standalone_onnx_dir(model_dir) is False
     with pytest.raises(ValueError):
@@ -611,7 +595,7 @@ def test_empty_tokens_readonly_zero_norm_and_invalid_batch_size(
             return [arr]
 
     monkeypatch.setattr(
-        onnx_embeddings.ort,
+        ort,
         "InferenceSession",
         lambda path, **kw: _ReadOnlyZeroSession(path, calls=calls, **kw),
     )

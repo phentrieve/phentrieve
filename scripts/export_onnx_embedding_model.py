@@ -305,9 +305,6 @@ def _save_external_data(model_proto: Any, output_dir: Path) -> Path:
         location=EXTERNAL_DATA_FILE,
         size_threshold=1024,
     )
-    for artifact_path in (final_onnx, final_data):
-        if artifact_path.is_file():
-            os.chmod(artifact_path, 0o644)
     return final_onnx
 
 
@@ -323,7 +320,6 @@ def _save_tokenizer_json(st_model: Any, output_dir: Path) -> Path:
         raise FileNotFoundError(
             f"Failed to export Rust tokenizer.json into {output_dir}"
         )
-    os.chmod(tokenizer_path, 0o644)
     return tokenizer_path
 
 
@@ -549,7 +545,6 @@ def export_onnx_model(
     tmp_meta.write_text(
         json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    os.chmod(tmp_meta, 0o644)
     os.replace(tmp_meta, meta_path)
     logger.info("Wrote standalone ONNX artifact metadata to %s", meta_path)
 
