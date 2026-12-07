@@ -237,8 +237,8 @@ def _get_strategy_config(strategy_name: str) -> list[dict[str, Any]]:
     Returns:
         Strategy configuration list
 
-    Note:
-        Returns default config for unknown strategy names (with warning).
+    Raises:
+        ChunkingConfigError: If strategy_name is not recognized
     """
     strategy_name = strategy_name.lower()
 
@@ -256,12 +256,10 @@ def _get_strategy_config(strategy_name: str) -> list[dict[str, Any]]:
     if strategy_name in strategy_map:
         config_func = strategy_map[strategy_name]
         return list(config_func())
-    else:
-        logger.warning(
-            "Unknown strategy '%s', using sliding_window_punct_conj_cleaned",
-            _sanitize(strategy_name),
-        )
-        return list(get_sliding_window_punct_conj_cleaned_config())
+    raise ChunkingConfigError(
+        f"Unknown chunking strategy '{_sanitize(strategy_name)}'. "
+        f"Valid: {', '.join(KNOWN_CHUNK_STRATEGIES)}"
+    )
 
 
 def _apply_parameter_overrides(

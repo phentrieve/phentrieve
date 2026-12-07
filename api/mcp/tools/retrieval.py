@@ -277,7 +277,7 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             bool,
             Field(
                 description="Fall back to deterministic extraction when the LLM "
-                "quota is exhausted instead of returning an error."
+                "quota is exhausted or the LLM backend is unavailable."
             ),
         ] = False,
         include_details: IncludeDetails = False,

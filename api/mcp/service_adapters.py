@@ -9,7 +9,6 @@ adapters hold only the domain logic (including the LLM quota / fallback policy).
 from __future__ import annotations
 
 import json
-import os
 from contextlib import suppress
 from typing import Any
 
@@ -44,7 +43,10 @@ from phentrieve.evaluation.term_similarity import (
     TermSimilarityResult,
     compute_term_similarity,
 )
-from phentrieve.llm.security_policy import resolve_public_llm_target
+from phentrieve.llm.security_policy import (
+    public_llm_configured,
+    resolve_public_llm_target,
+)
 from phentrieve.retrieval.api_helpers import execute_hpo_retrieval_for_api
 from phentrieve.text_processing.config_resolver import resolve_chunking_config
 from phentrieve.text_processing.full_text_service import (
@@ -289,6 +291,24 @@ def extract_hpo_terms_llm_service(
         "retrieval_model_name": DEFAULT_MODEL,
         "cancel_event": active_cancel_event,
     }
+
+    # Typed, non-retryable error instead of the provider's opaque RuntimeError;
+    # injected services bypass the real provider, so only probe the real one.
+    if (
+        not allow_standard_fallback
+        and service is run_full_text_service
+        and _probe_llm_backend() == "unconfigured"
+    ):
+        raise McpToolError(
+            "upstream_unavailable",
+            "No LLM backend is configured on this server. Use extract_hpo_terms, "
+            "or retry with allow_standard_fallback=true.",
+            details={
+                "retryable": False,
+                "recovery_action": "reformulate_input",
+                "llm_backend": "unconfigured",
+            },
+        )
 
     quota_status: QuotaStatus | None = None
     if quota_enforced():
@@ -756,34 +776,10 @@ def _probe_embedding_model() -> str:
         return "error"
 
 
-_LLM_PROVIDER_KEY_ENV_VARS: dict[str, tuple[str, ...]] = {
-    "gemini": ("PHENTRIEVE_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "openai": ("PHENTRIEVE_OPENAI_API_KEY", "OPENAI_API_KEY", "CHATGPT_API_KEY"),
-    "anthropic": (
-        "PHENTRIEVE_ANTHROPIC_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "CLAUDE_API_KEY",
-    ),
-    "openrouter": (
-        "PHENTRIEVE_OPENROUTER_API_KEY",
-        "OPENROUTER_API_KEY",
-        "PHENTRIEVE_OPENAI_API_KEY",
-        "OPENAI_API_KEY",
-        "CHATGPT_API_KEY",
-    ),
-}
-
-
 def _probe_llm_backend() -> str:
     """Report configured | unconfigured | error for the public LLM provider."""
     try:
-        provider = resolve_public_llm_target().provider.strip().lower()
-        if provider == "ollama":
-            return "configured"
-        env_vars = _LLM_PROVIDER_KEY_ENV_VARS.get(provider, ())
-        if any(os.getenv(name, "").strip() for name in env_vars):
-            return "configured"
-        return "unconfigured"
+        return "configured" if public_llm_configured() else "unconfigured"
     except Exception:  # noqa: BLE001 - diagnostics must never raise
         return "error"
 

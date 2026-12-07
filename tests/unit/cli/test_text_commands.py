@@ -1331,3 +1331,21 @@ class TestProcessAdaptiveRechunkingFlags:
         # Explicit flags beat profile-supplied values.
         assert cfg.quality_threshold == 0.5
         assert cfg.max_depth == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["text", "process", "x", "-n", "0"],
+        ["text", "process", "x", "-n", "-5"],
+        ["text", "process", "x", "-crt", "-1.0"],
+        ["text", "process", "x", "-crt", "2.0"],
+        ["text", "process", "x", "-s", "bogus_strategy"],
+        ["similarity", "-f", "bogus", "HP:0000001", "HP:0000002"],
+        ["similarity", "HP:0000001", "HP:0000002", "-f", "bogus"],
+    ],
+)
+def test_cli_text_and_similarity_reject_invalid_input(args):
+    runner = CliRunner()
+    result = runner.invoke(app, args)
+    assert result.exit_code != 0, result.output

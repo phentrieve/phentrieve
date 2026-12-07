@@ -53,11 +53,10 @@ class SimilarityFormula(Enum):
         elif formula_str in ("hybrid", "complex"):
             return cls.HYBRID
         else:
-            logging.warning(
-                "Unknown similarity formula '%s', defaulting to HYBRID",
-                _sanitize(formula_str),
+            raise ValueError(
+                f"Unknown similarity formula '{formula_str}'. "
+                "Valid: simple_resnik_like, hybrid"
             )
-            return cls.HYBRID
 
 
 def _resolve_hpo_db_path(db_path: str | None = None) -> str:

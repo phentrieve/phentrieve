@@ -11,6 +11,11 @@ from rich.table import Table
 
 from phentrieve.benchmark.extraction_cli import app as extraction_app
 from phentrieve.benchmark.llm_cli import app as llm_app
+from phentrieve.retrieval.aggregation import AggregationStrategy
+
+_AGGREGATION_STRATEGY_CHOICES = ", ".join(
+    s.value for s in AggregationStrategy if s is not AggregationStrategy.CUSTOM
+)
 
 console = Console()
 
@@ -108,7 +113,7 @@ def run_benchmarks(
         typer.Option(
             "--aggregation-strategy",
             "-A",
-            help="Multi-vector aggregation strategy: label_only, label_synonyms_max, all_max, all_weighted",
+            help=f"Multi-vector aggregation strategy: {_AGGREGATION_STRATEGY_CHOICES}",
         ),
     ] = "label_synonyms_max",
     debug: Annotated[
@@ -122,9 +127,16 @@ def run_benchmarks(
     benchmarking single models or multiple models for comparison.
     """
     from phentrieve.evaluation.benchmark_orchestrator import orchestrate_benchmark
+    from phentrieve.evaluation.metrics import SimilarityFormula
     from phentrieve.utils import setup_logging_cli
 
     setup_logging_cli(debug=debug)
+
+    try:
+        SimilarityFormula.from_string(similarity_formula)
+    except ValueError as e:
+        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
 
     typer.echo("Starting benchmark evaluation...")
 
@@ -347,6 +359,7 @@ def compare_vector_modes(
     - label_only: Only use label similarity
     - label_synonyms_max: Best match between label and synonyms (default)
     - label_synonyms_min: Minimum of label and synonym scores (conservative)
+    - label_synonyms_consensus: Consensus score across label and synonyms
     - all_max: Maximum across all components (label, synonyms, definition)
     - all_min: Minimum across all components
     - all_weighted: Weighted combination of all components
@@ -358,7 +371,6 @@ def compare_vector_modes(
         phentrieve benchmark compare-vectors --no-single  # Only compare multi-vector strategies
     """
     from phentrieve.evaluation.benchmark_orchestrator import orchestrate_benchmark
-    from phentrieve.retrieval.aggregation import AggregationStrategy
     from phentrieve.utils import setup_logging_cli
 
     setup_logging_cli(debug=debug)

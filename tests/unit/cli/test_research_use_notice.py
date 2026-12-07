@@ -1,5 +1,7 @@
 """CLI tests for research-use notices and text privacy."""
 
+import json
+
 from typer.testing import CliRunner
 
 from phentrieve.cli import app
@@ -74,3 +76,46 @@ def test_text_group_interactive_option_shows_research_notice(monkeypatch):
 
     assert result.exit_code == 0
     assert "Research use only" in result.stderr
+
+
+def test_query_json_stdout_is_pure_json(monkeypatch):
+    runner = CliRunner()
+
+    def fake_orchestrate_query(**kwargs):
+        output_func = kwargs["output_func"]
+        output_func("Model: FremyCompany/BioLORD-2023-M")
+        output_func("Collection: phentrieve_biolord_multi")
+        output_func("Index entries: 100")
+        output_func("Similarity threshold: 0.3")
+        return [
+            {
+                "query_text_processed": "recurrent seizures",
+                "header_info": "Found 1 matching HPO terms:",
+                "results": [
+                    {
+                        "rank": 1,
+                        "hpo_id": "HP:0001250",
+                        "label": "Seizure",
+                        "similarity": 0.92,
+                    }
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(
+        "phentrieve.retrieval.query_orchestrator.orchestrate_query",
+        fake_orchestrate_query,
+    )
+
+    result = runner.invoke(
+        app,
+        ["query", "recurrent seizures", "-F", "json"],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    parsed = json.loads(result.stdout)
+    assert parsed["hpo_terms"][0]["hpo_id"] == "HP:0001250"
+    assert "Model: FremyCompany/BioLORD-2023-M" in result.stderr
+    assert "Collection: phentrieve_biolord_multi" in result.stderr
+    assert "completed successfully" in result.stderr
+    assert "completed successfully" not in result.stdout

@@ -29,6 +29,7 @@ from api.schemas.text_processing_schemas import (
     TextProcessingResponseAPI,
 )
 from api.services import text_processing_execution
+from phentrieve.llm.security_policy import public_llm_configured
 from phentrieve.text_processing.full_text_service import LLMCancelToken
 from phentrieve.utils import sanitize_log_value as _sanitize
 
@@ -203,6 +204,18 @@ async def process_text_extract_hpo(
         http_request.headers.get("x-phentrieve-allow-standard-fallback", "").lower()
         == "true"
     )
+    if (
+        request.extraction_backend == "llm"
+        and not allow_standard_fallback
+        and not public_llm_configured()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "LLM extraction is not configured on this server; "
+                "use extraction_backend='standard'."
+            ),
+        )
     if request.extraction_backend == "llm" and quota_enforced():
         try:
             quota_status = await run_in_threadpool(

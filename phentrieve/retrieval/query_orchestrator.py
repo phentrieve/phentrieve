@@ -29,7 +29,6 @@ from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
 
 # Note: CombinedAssertionDetector is imported lazily when needed
 # to avoid requiring spacy (optional dependency) for basic query operations
-from phentrieve.utils import generate_collection_name
 
 
 class _AutoLanguageQueryAssertionDetector:
@@ -580,148 +579,127 @@ def orchestrate_query(
     # Log the device being used
     logging.info(f"Using device: {device}")
 
-    try:
-        # Load embedding model
-        release_spec = lookup_release_model_spec(model_name)
-        model = load_embedding_model(
-            model_name=model_name,
-            trust_remote_code=(
-                trust_remote_code
-                or (
-                    release_spec.trust_remote_code
-                    if release_spec is not None
-                    else False
-                )
-            ),
-            device=device,
-            revision=release_spec.revision if release_spec is not None else None,
-            code_revision=(
-                release_spec.code_revision if release_spec is not None else None
-            ),
-        )
+    # Load embedding model
+    release_spec = lookup_release_model_spec(model_name)
+    model = load_embedding_model(
+        model_name=model_name,
+        trust_remote_code=(
+            trust_remote_code
+            or (release_spec.trust_remote_code if release_spec is not None else False)
+        ),
+        device=device,
+        revision=release_spec.revision if release_spec is not None else None,
+        code_revision=(
+            release_spec.code_revision if release_spec is not None else None
+        ),
+    )
 
-        # Initialize retriever (use multi-vector index if requested)
-        retriever = DenseRetriever.from_model_name(
-            model=model,
-            model_name=model_name,
-            min_similarity=similarity_threshold,
-            multi_vector=multi_vector,
-        )
+    # Initialize retriever (use multi-vector index if requested)
+    retriever = DenseRetriever.from_model_name(
+        model=model,
+        model_name=model_name,
+        min_similarity=similarity_threshold,
+        multi_vector=multi_vector,
+    )
 
-        if not retriever:
-            error_msg = f"Failed to initialize retriever. Make sure you have built an index for {model_name}"
-            logging.error(error_msg)
-            output_func(error_msg)
-            return [] if not interactive_setup else False
-
-        # Get collection information
-        collection_name = generate_collection_name(model_name)
-        collection_count = retriever.collection.count()
-
-        output_func(f"Model: {model_name}")
-        output_func(f"Collection: {collection_name}")
-        output_func(f"Index entries: {collection_count}")
-        output_func(f"Similarity threshold: {similarity_threshold}")
-
-        # Initialize assertion detector for the query if requested
-        query_assertion_detector_to_use: Any = None
-
-        if detect_query_assertion:
-            normalized_lang = (
-                query_assertion_language.strip().lower()
-                if isinstance(query_assertion_language, str)
-                else ""
-            )
-            if not normalized_lang or normalized_lang == "auto":
-                actual_query_assertion_lang = "auto"
-                query_assertion_detector_to_use = _AutoLanguageQueryAssertionDetector(
-                    preference=str(query_assertion_preference),
-                )
-            else:
-                # Lazy import to avoid requiring spacy for basic queries
-                from phentrieve.text_processing.assertion_detection import (
-                    CombinedAssertionDetector,
-                )
-
-                actual_query_assertion_lang = normalized_lang
-                query_assertion_detector_to_use = CombinedAssertionDetector(
-                    language=actual_query_assertion_lang,
-                    enable_keyword=True,
-                    enable_dependency=True,
-                    preference=str(query_assertion_preference),
-                )
-            if not interactive_setup:  # Avoid logging during mere setup
-                output_func(
-                    f"Query assertion detection enabled (lang: {actual_query_assertion_lang}, pref: {query_assertion_preference})"
-                )
-
-        # If this is just interactive setup, store models in state container and return
-        if interactive_setup:
-            _interactive_state.model = model
-            _interactive_state.retriever = retriever
-            _interactive_state.query_assertion_detector = (
-                query_assertion_detector_to_use  # Store for interactive use
-            )
-            # Store multi-vector settings (Issue #136)
-            _interactive_state.multi_vector = multi_vector
-            _interactive_state.aggregation_strategy = aggregation_strategy
-            _interactive_state.component_weights = component_weights
-            _interactive_state.custom_formula = custom_formula
-
-            # Log that assertion detection is ready if requested
-            if detect_query_assertion:
-                output_func(
-                    f"Query assertion detection enabled (lang: {actual_query_assertion_lang}, pref: {query_assertion_preference})"
-                )
-
-            # Log multi-vector status
-            if multi_vector:
-                output_func(
-                    f"Multi-vector mode enabled (strategy: {aggregation_strategy})"
-                )
-
-            return True
-
-        # For non-interactive mode, process the single query
-        if query_text is None and not interactive_setup:
-            error_msg = "Query text is required for non-interactive mode"
-            logging.error(error_msg)
-            output_func(error_msg)
-            return []
-
-        # Determine which assertion detector to use (cached for interactive, local for non-interactive)
-        active_query_assertion_detector = (
-            _interactive_state.query_assertion_detector
-            if interactive_mode
-            else query_assertion_detector_to_use
-        )
-
-        # Process the query
-        return process_query(
-            text=query_text,
-            retriever=retriever
-            if not interactive_mode
-            else _interactive_state.retriever,
-            num_results=num_results,
-            sentence_mode=sentence_mode,
-            similarity_threshold=similarity_threshold,
-            debug=debug,
-            output_func=output_func,
-            query_assertion_detector=active_query_assertion_detector,
-            # Multi-vector parameters (Issue #136)
-            multi_vector=multi_vector,
-            aggregation_strategy=aggregation_strategy,
-            component_weights=component_weights,
-            custom_formula=custom_formula,
-        )
-
-    except Exception as e:
-        error_msg = f"Error processing query: {str(e)}"
+    if not retriever:
+        error_msg = f"Failed to initialize retriever. Make sure you have built an index for {model_name}"
         logging.error(error_msg)
-        if debug:
-            import traceback
+        raise RuntimeError(error_msg)
 
-            traceback.print_exc()
+    # Get collection information
+    collection_name = retriever.collection.name
+    collection_count = retriever.collection.count()
 
+    output_func(f"Model: {model_name}")
+    output_func(f"Collection: {collection_name}")
+    output_func(f"Index entries: {collection_count}")
+    output_func(f"Similarity threshold: {similarity_threshold}")
+
+    # Initialize assertion detector for the query if requested
+    query_assertion_detector_to_use: Any = None
+
+    if detect_query_assertion:
+        normalized_lang = (
+            query_assertion_language.strip().lower()
+            if isinstance(query_assertion_language, str)
+            else ""
+        )
+        if not normalized_lang or normalized_lang == "auto":
+            actual_query_assertion_lang = "auto"
+            query_assertion_detector_to_use = _AutoLanguageQueryAssertionDetector(
+                preference=str(query_assertion_preference),
+            )
+        else:
+            # Lazy import to avoid requiring spacy for basic queries
+            from phentrieve.text_processing.assertion_detection import (
+                CombinedAssertionDetector,
+            )
+
+            actual_query_assertion_lang = normalized_lang
+            query_assertion_detector_to_use = CombinedAssertionDetector(
+                language=actual_query_assertion_lang,
+                enable_keyword=True,
+                enable_dependency=True,
+                preference=str(query_assertion_preference),
+            )
+        if not interactive_setup:  # Avoid logging during mere setup
+            output_func(
+                f"Query assertion detection enabled (lang: {actual_query_assertion_lang}, pref: {query_assertion_preference})"
+            )
+
+    # If this is just interactive setup, store models in state container and return
+    if interactive_setup:
+        _interactive_state.model = model
+        _interactive_state.retriever = retriever
+        _interactive_state.query_assertion_detector = (
+            query_assertion_detector_to_use  # Store for interactive use
+        )
+        # Store multi-vector settings (Issue #136)
+        _interactive_state.multi_vector = multi_vector
+        _interactive_state.aggregation_strategy = aggregation_strategy
+        _interactive_state.component_weights = component_weights
+        _interactive_state.custom_formula = custom_formula
+
+        # Log that assertion detection is ready if requested
+        if detect_query_assertion:
+            output_func(
+                f"Query assertion detection enabled (lang: {actual_query_assertion_lang}, pref: {query_assertion_preference})"
+            )
+
+        # Log multi-vector status
+        if multi_vector:
+            output_func(f"Multi-vector mode enabled (strategy: {aggregation_strategy})")
+
+        return True
+
+    # For non-interactive mode, process the single query
+    if query_text is None and not interactive_setup:
+        error_msg = "Query text is required for non-interactive mode"
+        logging.error(error_msg)
         output_func(error_msg)
         return []
+
+    # Determine which assertion detector to use (cached for interactive, local for non-interactive)
+    active_query_assertion_detector = (
+        _interactive_state.query_assertion_detector
+        if interactive_mode
+        else query_assertion_detector_to_use
+    )
+
+    # Process the query
+    return process_query(
+        text=query_text,
+        retriever=retriever if not interactive_mode else _interactive_state.retriever,
+        num_results=num_results,
+        sentence_mode=sentence_mode,
+        similarity_threshold=similarity_threshold,
+        debug=debug,
+        output_func=output_func,
+        query_assertion_detector=active_query_assertion_detector,
+        # Multi-vector parameters (Issue #136)
+        multi_vector=multi_vector,
+        aggregation_strategy=aggregation_strategy,
+        component_weights=component_weights,
+        custom_formula=custom_formula,
+    )

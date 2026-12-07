@@ -443,7 +443,7 @@ function onExportPhenopacket() {
 
 function handleAddToCollection(phenotype) {
   addToPhenotypeCollection(phenotype);
-  // No auto-open: the drawer would cover the results; the row check + FAB badge confirm the add
+  // The store opens the drawer only on the first add; later adds rely on the row check + FAB badge
 }
 
 function handleAddAllToCollection(phenotypes) {

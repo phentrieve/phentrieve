@@ -229,10 +229,11 @@ def get_config_file_path() -> Path | None:
 def get_default_data_dir() -> Path:
     """Gets the default path for storing HPO data.
 
-    Prioritizes environment variables in this order:
+    Prioritizes sources in this order:
     1. PHENTRIEVE_DATA_DIR - specific data directory
     2. PHENTRIEVE_DATA_ROOT_DIR - root data directory
-    3. User home directory fallback (~/.phentrieve/data)
+    3. data_dir in phentrieve.yaml config file
+    4. User home directory fallback (~/.phentrieve/data)
     """
     # Check for specific data directory environment variable
     env_specific = os.getenv("PHENTRIEVE_DATA_DIR")
@@ -243,6 +244,11 @@ def get_default_data_dir() -> Path:
     env_root = os.getenv("PHENTRIEVE_DATA_ROOT_DIR")
     if env_root:
         return Path(env_root)
+
+    # Check config file data_dir setting
+    configured = load_user_config().get("data_dir")
+    if isinstance(configured, str) and configured:
+        return Path(configured).expanduser().resolve()
 
     # Fallback to user config directory
     return get_user_config_dir() / "data"

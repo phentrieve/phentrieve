@@ -4,6 +4,7 @@
     location="right"
     temporary
     width="600"
+    style="z-index: 1600"
     aria-label="Log viewer"
   >
     <v-toolbar density="compact" color="primary">
@@ -66,6 +67,7 @@
 
         <v-select
           v-model="selectedLevels"
+          v-model:menu="levelMenuOpen"
           :items="logLevels"
           density="compact"
           variant="outlined"
@@ -188,7 +190,7 @@
 </template>
 
 <script>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useLogStore } from '../stores/log';
 import { LogLevel, logService } from '../services/logService';
 import { LOG_CONFIG } from '../config/logConfig';
@@ -204,8 +206,17 @@ export default {
 
     // Configuration dialog state
     const showConfigDialog = ref(false);
+    const levelMenuOpen = ref(false);
     const configMaxEntries = ref(logStore.maxEntries);
     const configLimits = LOG_CONFIG.UI_LIMITS;
+
+    // Capture phase: runs before Vuetify closes a nested dialog or menu, so Escape dismisses only that
+    const onKeydown = (e) => {
+      if (e.key !== 'Escape' || showConfigDialog.value || levelMenuOpen.value) return;
+      logStore.setViewerVisibility(false);
+    };
+    onMounted(() => window.addEventListener('keydown', onKeydown, true));
+    onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true));
 
     // Watch dialog open to sync configMaxEntries with current store value
     watch(showConfigDialog, (isOpen) => {
@@ -272,6 +283,7 @@ export default {
       logLevels,
       statistics,
       showConfigDialog,
+      levelMenuOpen,
       configMaxEntries,
       configLimits,
       filteredLogs,

@@ -402,24 +402,14 @@ class TestResolveChunkingPipelineConfig:
         assert config["splitting_threshold"] == 0.8
         assert config["min_split_segment_length_words"] == 4
 
-    def test_falls_back_to_default_on_unknown_strategy(self, mocker, caplog):
-        """Test falls back to default config for unknown strategy."""
-        # Arrange - mock the fallback config function
-        mock_get_fallback = mocker.patch(
-            "phentrieve.text_processing.config_resolver.get_sliding_window_punct_conj_cleaned_config",
-            return_value=[{"type": "fallback"}],
-        )
-
-        # Act
-        result = resolve_chunking_pipeline_config(
-            chunking_pipeline_config_file=None,
-            strategy_arg="unknown_strategy",
-        )
-
-        # Assert - should call fallback and log warning
-        mock_get_fallback.assert_called_once()
-        assert result[0]["type"] == "fallback"
-        assert any("Unknown strategy" in record.message for record in caplog.records)
+    def test_exits_on_unknown_strategy(self):
+        """Test exits with code 1 for unknown strategy."""
+        with pytest.raises(typer.Exit) as exc_info:
+            resolve_chunking_pipeline_config(
+                chunking_pipeline_config_file=None,
+                strategy_arg="unknown_strategy",
+            )
+        assert exc_info.value.exit_code == 1
 
     def test_config_file_takes_precedence_over_strategy(self, tmp_path, mocker):
         """Test config file takes precedence over strategy argument."""

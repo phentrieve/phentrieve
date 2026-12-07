@@ -19,6 +19,7 @@ from phentrieve.config import (
     DEFAULT_TOP_K,
     MIN_SIMILARITY_THRESHOLD,
 )
+from phentrieve.retrieval.aggregation import AggregationStrategy
 from phentrieve.retrieval.output_formatters import (
     format_results_as_json,
     format_results_as_jsonl,
@@ -151,7 +152,10 @@ def query_hpo(
     num_results: Annotated[
         int | None,
         typer.Option(
-            "--num-results", "-n", help="Number of results to display for each query"
+            "--num-results",
+            "-n",
+            min=1,
+            help="Number of results to display for each query",
         ),
     ] = None,
     similarity_threshold: Annotated[
@@ -159,6 +163,8 @@ def query_hpo(
         typer.Option(
             "--similarity-threshold",
             "-t",
+            min=0.0,
+            max=1.0,
             help="Minimum similarity threshold for results",
         ),
     ] = None,
@@ -245,7 +251,14 @@ def query_hpo(
         typer.Option(
             "--aggregation-strategy",
             "-A",
-            help="Multi-vector aggregation strategy: label_only, label_synonyms_min, label_synonyms_max, all_weighted, all_max",
+            help=(
+                "Multi-vector aggregation strategy: "
+                + ", ".join(
+                    s.value
+                    for s in AggregationStrategy
+                    if s is not AggregationStrategy.CUSTOM
+                )
+            ),
         ),
     ] = None,
 ):
@@ -303,9 +316,9 @@ def query_hpo(
     # Determine device based on CPU flag
     device_override = "cpu" if cpu else None
 
-    # Custom output function that uses typer.echo
+    # Custom output function that writes status banners to stderr
     def typer_echo(message):
-        typer.echo(message)
+        typer.echo(message, err=True)
 
     # Check for interactive mode
     if interactive:
@@ -315,24 +328,35 @@ def query_hpo(
         typer.echo("Type 'exit', 'quit', or 'q' to exit the program.\n")
 
         # Initialize the retriever once for all queries
-        success = orchestrate_query(
-            interactive_setup=True,
-            model_name=model_name,
-            trust_remote_code=trust_remote_code,
-            device_override=device_override,
-            debug=debug,
-            output_func=typer_echo,
-            detect_query_assertion=detect_query_assertion,
-            query_assertion_language=query_assertion_language,
-            query_assertion_preference=query_assertion_preference,
-            multi_vector=multi_vector,
-            aggregation_strategy=aggregation_strategy,
-        )
+        try:
+            success = orchestrate_query(
+                interactive_setup=True,
+                model_name=model_name,
+                trust_remote_code=trust_remote_code,
+                device_override=device_override,
+                debug=debug,
+                output_func=typer_echo,
+                detect_query_assertion=detect_query_assertion,
+                query_assertion_language=query_assertion_language,
+                query_assertion_preference=query_assertion_preference,
+                multi_vector=multi_vector,
+                aggregation_strategy=aggregation_strategy,
+            )
+        except Exception as e:
+            typer.secho(
+                f"Error initializing retriever: {e}",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            if debug:
+                traceback.print_exc()
+            raise typer.Exit(code=1) from e
 
         if not success:
             typer.secho(
                 "Failed to initialize retriever or models. Exiting.",
                 fg=typer.colors.RED,
+                err=True,
             )
             raise typer.Exit(code=1)
 
@@ -434,16 +458,17 @@ def query_hpo(
                 typer.echo("\nExiting.")
                 break
             except Exception as e:
-                typer.secho(f"Error: {str(e)}", fg=typer.colors.RED)
+                typer.secho(f"Error: {str(e)}", fg=typer.colors.RED, err=True)
                 if debug:
                     traceback.print_exc()
 
     # Single query mode
     else:
-        if text is None:
+        if text is None or not text.strip():
             typer.secho(
-                "Error: Text argument is required when not in interactive mode.",
+                "Error: Query text is required and must not be empty when not in interactive mode.",
                 fg=typer.colors.RED,
+                err=True,
             )
             raise typer.Exit(code=1)
 
@@ -452,6 +477,7 @@ def query_hpo(
             typer.secho(
                 f"Multi-vector mode enabled (strategy: {aggregation_strategy})",
                 fg=typer.colors.CYAN,
+                err=True,
             )
 
         # Validate output format
@@ -461,35 +487,48 @@ def query_hpo(
                 f"Error: Unsupported output format '{output_format}'. "
                 f"Supported formats: {', '.join(SUPPORTED_OUTPUT_FORMATS)}",
                 fg=typer.colors.RED,
+                err=True,
             )
             raise typer.Exit(code=1)
 
-        typer.echo(f"Querying for HPO terms with input length: {len(text)} characters")
+        typer.echo(
+            f"Querying for HPO terms with input length: {len(text)} characters",
+            err=True,
+        )
 
         # Call the orchestrator for a single query
-        all_query_results = orchestrate_query(
-            query_text=text,
-            model_name=model_name,
-            num_results=num_results,
-            similarity_threshold=similarity_threshold,
-            sentence_mode=sentence_mode,
-            trust_remote_code=trust_remote_code,
-            device_override=device_override,
-            debug=debug,
-            output_func=typer_echo,
-            detect_query_assertion=detect_query_assertion,
-            query_assertion_language=query_assertion_language,
-            query_assertion_preference=query_assertion_preference,
-            # Multi-vector parameters (Issue #136)
-            multi_vector=multi_vector,
-            aggregation_strategy=aggregation_strategy,
-        )
+        try:
+            all_query_results = orchestrate_query(
+                query_text=text,
+                model_name=model_name,
+                num_results=num_results,
+                similarity_threshold=similarity_threshold,
+                sentence_mode=sentence_mode,
+                trust_remote_code=trust_remote_code,
+                device_override=device_override,
+                debug=debug,
+                output_func=typer_echo,
+                detect_query_assertion=detect_query_assertion,
+                query_assertion_language=query_assertion_language,
+                query_assertion_preference=query_assertion_preference,
+                # Multi-vector parameters (Issue #136)
+                multi_vector=multi_vector,
+                aggregation_strategy=aggregation_strategy,
+            )
+        except Exception as e:
+            typer.secho(
+                f"Error processing query: {e}",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            if debug:
+                traceback.print_exc()
+            raise typer.Exit(code=1) from e
 
         # Check if we have results
         if not all_query_results:
-            message = "No results found or an error occurred during query processing."
             if output_file is None:
-                typer.secho(message, fg=typer.colors.RED)
+                typer.secho("No results found.", fg=typer.colors.YELLOW, err=True)
             return
 
         # Enrich with details if requested
@@ -552,9 +591,17 @@ def query_hpo(
                 with open(output_file, "w", encoding="utf-8") as f:
                     f.write(formatted_output)
 
-                typer.secho(f"Results saved to {output_file}", fg=typer.colors.GREEN)
+                typer.secho(
+                    f"Results saved to {output_file}",
+                    fg=typer.colors.GREEN,
+                    err=True,
+                )
             except Exception as e:
-                typer.secho(f"Error writing to file: {str(e)}", fg=typer.colors.RED)
+                typer.secho(
+                    f"Error writing to file: {str(e)}",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
                 raise typer.Exit(code=1)
         else:
             # Print to console
@@ -563,5 +610,7 @@ def query_hpo(
         # Display summary
         if all_query_results:
             typer.secho(
-                "\nQuery processing completed successfully!", fg=typer.colors.GREEN
+                "\nQuery processing completed successfully!",
+                fg=typer.colors.GREEN,
+                err=True,
             )

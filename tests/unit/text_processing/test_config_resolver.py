@@ -122,11 +122,10 @@ class TestStrategyResolution:
         assert isinstance(config, list)
         assert len(config) > 0
 
-    def test_unknown_strategy_uses_default(self, caplog):
-        """Test unknown strategy falls back to default with warning."""
-        config = resolve_chunking_config(strategy_name="unknown_strategy")
-        assert isinstance(config, list)
-        assert any("Unknown strategy" in record.message for record in caplog.records)
+    def test_unknown_strategy_raises_error(self):
+        """Test unknown strategy raises ChunkingConfigError."""
+        with pytest.raises(ChunkingConfigError, match="Unknown chunking strategy"):
+            resolve_chunking_config(strategy_name="unknown_strategy")
 
     def test_strategy_name_case_insensitive(self):
         """Test strategy names are case-insensitive."""

@@ -22,3 +22,7 @@ def _stub_lifespan_model_preload(request, monkeypatch):
         "api.main.get_dense_retriever_dependency",
         AsyncMock(return_value=MagicMock()),
     )
+    monkeypatch.setattr(
+        "api.routers.text_processing_router.public_llm_configured",
+        lambda: True,
+    )

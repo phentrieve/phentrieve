@@ -115,7 +115,7 @@ multi_vector:
 
   # Aggregation strategy for combining component scores
   # Options: label_only, label_synonyms_min, label_synonyms_max,
-  #          all_weighted, all_max, all_min, custom
+  #          label_synonyms_consensus, all_weighted, all_max, all_min, custom
   aggregation_strategy: "label_synonyms_max"
 
 # =============================================================================

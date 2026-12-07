@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
 from typing import Any
@@ -303,7 +304,11 @@ def create_app() -> FastAPI:
         body = ErrorResponse(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             error="unprocessable_entity",
-            detail=jsonable_encoder(exc.errors()),
+            # Starlette renders with allow_nan=False; an echoed NaN/Inf input would 500.
+            detail=jsonable_encoder(
+                exc.errors(),
+                custom_encoder={float: lambda v: v if math.isfinite(v) else str(v)},
+            ),
         )
         return JSONResponse(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,

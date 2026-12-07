@@ -194,6 +194,8 @@ def interactive(
         typer.Option(
             "--chunk-retrieval-threshold",
             "-crt",
+            min=0.0,
+            max=1.0,
             help="Minimum similarity score for HPO term matches per chunk (0.0-1.0)",
         ),
     ] = DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
@@ -202,6 +204,7 @@ def interactive(
         typer.Option(
             "--num-results",
             "-n",
+            min=1,
             help="Maximum number of HPO terms to return per chunk",
         ),
     ] = 5,
@@ -452,6 +455,8 @@ def process_text_for_hpo_command(
         typer.Option(
             "--chunk-retrieval-threshold",
             "-crt",
+            min=0.0,
+            max=1.0,
             help="Minimum similarity score for an HPO term to be considered a match for an individual text chunk (0.0-1.0)",
         ),
     ] = DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
@@ -460,6 +465,7 @@ def process_text_for_hpo_command(
         typer.Option(
             "--num-results",
             "-n",
+            min=1,
             help="Maximum number of HPO terms to return per query",
         ),
     ] = None,
