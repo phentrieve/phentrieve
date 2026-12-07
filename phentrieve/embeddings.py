@@ -34,14 +34,17 @@ Examples:
 
 import logging
 import os
+import sys
 import threading
 import warnings
-from typing import Any, Literal, cast
-
-import torch
-from sentence_transformers import SentenceTransformer
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from phentrieve.config import DEFAULT_BIOLORD_MODEL
+
+if TYPE_CHECKING:
+    import torch
+    from sentence_transformers import SentenceTransformer
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -52,25 +55,49 @@ logger = logging.getLogger(__name__)
 _FORCE_FLOAT32_MODELS = frozenset({"Alibaba-NLP/gte-multilingual-base"})
 _VALID_EMBEDDING_BACKENDS = frozenset({"torch", "onnx", "openvino"})
 
-# Catch and log NVML warning nicely
-with warnings.catch_warnings(record=True) as caught_warnings:
-    warnings.simplefilter("always")
-    # Trigger any torch.cuda initialization warnings
-    _ = torch.cuda.is_available() if hasattr(torch, "cuda") else False
-
-    # Log NVML warnings nicely
-    for warning in caught_warnings:
-        if "NVML" in str(warning.message):
-            logger.debug(
-                "PyTorch CUDA/NVML initialization: GPU monitoring unavailable. "
-                "Using CPU device."
-            )
-
 # Thread-safe model registry
-# Key: model_name (str), Value: SentenceTransformer instance
-_MODEL_REGISTRY: dict[str, SentenceTransformer] = {}
+# Key: registry_key (str), Value: SentenceTransformer or OnnxEmbeddingModel instance
+_MODEL_REGISTRY: dict[str, Any] = {}
 _MODEL_KEY_NAMES: dict[str, str] = {}
-_REGISTRY_LOCK = threading.Lock()
+_REGISTRY_LOCK = threading.RLock()
+_NVML_CHECK_DONE = threading.Event()
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load torch and SentenceTransformer so standalone ONNX skips them."""
+    if name == "torch":
+        import torch as _torch
+
+        with _REGISTRY_LOCK:
+            if not _NVML_CHECK_DONE.is_set():
+                _NVML_CHECK_DONE.set()
+                with warnings.catch_warnings(record=True) as caught_warnings:
+                    warnings.simplefilter("always")
+                    _ = _torch.cuda.is_available() if hasattr(_torch, "cuda") else False
+                    for warning in caught_warnings:
+                        if "NVML" in str(warning.message):
+                            logger.debug(
+                                "PyTorch CUDA/NVML initialization: GPU monitoring "
+                                "unavailable. Using CPU device."
+                            )
+            globals()["torch"] = _torch
+        return _torch
+    if name == "SentenceTransformer":
+        from sentence_transformers import SentenceTransformer as _st
+
+        globals()["SentenceTransformer"] = _st
+        return _st
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_torch() -> Any:
+    mod = globals().get("torch")
+    return mod if mod is not None else __getattr__("torch")
+
+
+def _get_sentence_transformer() -> Any:
+    cls = globals().get("SentenceTransformer")
+    return cls if cls is not None else __getattr__("SentenceTransformer")
 
 
 def load_embedding_model(
@@ -81,7 +108,8 @@ def load_embedding_model(
     revision: str | None = None,
     code_revision: str | None = None,
     backend: Literal["torch", "onnx", "openvino"] | None = None,
-) -> SentenceTransformer:
+    onnx_model_dir: str | Path | None = None,
+) -> Any:
     """
     Load a sentence transformer embedding model with caching and GPU support.
 
@@ -138,21 +166,63 @@ def load_embedding_model(
     if model_name is None:
         model_name = DEFAULT_BIOLORD_MODEL
         logging.info(f"No model specified, using default model: {model_name}")
-    # Determine device - auto-detect if not specified
+
+    explicit_onnx_dir = onnx_model_dir is not None
+    raw_onnx_dir = (
+        onnx_model_dir
+        if explicit_onnx_dir
+        else os.environ.get("PHENTRIEVE_ONNX_MODEL_DIR")
+    )
+    resolved_onnx_dir = Path(raw_onnx_dir).expanduser() if raw_onnx_dir else None
+    use_standalone_onnx = False
+    if resolved_backend == "onnx" and resolved_onnx_dir is not None:
+        from phentrieve.onnx_embeddings import (
+            is_standalone_onnx_dir,
+            read_onnx_model_name,
+        )
+
+        if is_standalone_onnx_dir(resolved_onnx_dir):
+            onnx_meta_model_name = read_onnx_model_name(resolved_onnx_dir)
+            if onnx_meta_model_name is not None and onnx_meta_model_name != model_name:
+                if explicit_onnx_dir:
+                    raise ValueError(
+                        f"Standalone ONNX directory '{resolved_onnx_dir}' contains "
+                        f"model '{onnx_meta_model_name}', which does not match "
+                        f"requested model '{model_name}'."
+                    )
+                logger.info(
+                    "Ignoring PHENTRIEVE_ONNX_MODEL_DIR '%s' (model '%s') for "
+                    "requested model '%s'; falling back to standard ONNX backend.",
+                    resolved_onnx_dir,
+                    onnx_meta_model_name,
+                    model_name,
+                )
+            else:
+                use_standalone_onnx = True
+
+    # Determine device - auto-detect if not specified (standalone ONNX skips torch)
     if device is None:
-        if torch.cuda.is_available():
-            device = "cuda"
-        elif torch.backends.mps.is_built() and torch.backends.mps.is_available():
-            device = "mps"
-        else:
+        if use_standalone_onnx:
             device = "cpu"
+        else:
+            torch_mod = _get_torch()
+            if torch_mod.cuda.is_available():
+                device = "cuda"
+            elif (
+                torch_mod.backends.mps.is_built()
+                and torch_mod.backends.mps.is_available()
+            ):
+                device = "mps"
+            else:
+                device = "cpu"
 
     normalized_device = str(device).strip().lower()
-    if normalized_device == "cuda":
+    if normalized_device == "cuda" and not use_standalone_onnx:
+        torch_mod = _get_torch()
         try:
             canonical_device = (
-                f"cuda:{torch.cuda.current_device()}"
-                if torch.cuda.is_available()
+                f"cuda:{torch_mod.cuda.current_device()}"
+                if torch_mod.cuda.is_available()
                 else "cuda:0"
             )
         except (RuntimeError, AssertionError):
@@ -160,6 +230,11 @@ def load_embedding_model(
     else:
         canonical_device = normalized_device
     backend_key = resolved_backend if resolved_backend != "torch" else None
+    onnx_dir_key = (
+        f"onnx_dir={resolved_onnx_dir.resolve()}"
+        if use_standalone_onnx and resolved_onnx_dir is not None
+        else None
+    )
     registry_key = "@".join(
         value
         for value in (
@@ -168,6 +243,7 @@ def load_embedding_model(
             code_revision,
             canonical_device,
             backend_key,
+            onnx_dir_key,
         )
         if value
     )
@@ -182,12 +258,32 @@ def load_embedding_model(
                 )
                 return cached_model
 
+        if use_standalone_onnx and resolved_onnx_dir is not None:
+            logging.info(
+                f"Loading standalone ONNX embedding model from {resolved_onnx_dir}"
+            )
+            try:
+                from phentrieve.onnx_embeddings import OnnxEmbeddingModel
+
+                onnx_model = OnnxEmbeddingModel(resolved_onnx_dir)
+                _MODEL_REGISTRY[registry_key] = onnx_model
+                _MODEL_KEY_NAMES[registry_key] = model_name
+                logging.info(
+                    f"Successfully loaded and cached standalone ONNX model {model_name}"
+                )
+                return onnx_model
+            except Exception as e:
+                error_msg = f"Error loading standalone ONNX model from '{resolved_onnx_dir}': {e}"
+                logging.error(error_msg)
+                raise ValueError(error_msg) from e
+
         # No cached version available - load fresh
         logging.info(
             f"Loading embedding model: {model_name} on {device} (backend={resolved_backend})"
         )
 
         try:
+            sentence_transformer_cls = _get_sentence_transformer()
             model_kwargs: dict[str, Any] = {"device": device}
             if resolved_backend != "torch":
                 model_kwargs["backend"] = resolved_backend
@@ -204,21 +300,21 @@ def load_embedding_model(
                 # precision -- unlike the Transformers 4.x stack that built the published
                 # indexes, which always loaded float32. Pin float32 so query vectors stay
                 # numerically comparable with the vectors already in those indexes.
-                inner_kwargs["dtype"] = torch.float32
+                inner_kwargs["dtype"] = _get_torch().float32
             if inner_kwargs:
                 model_kwargs["model_kwargs"] = inner_kwargs
             if trust_remote_code:
                 logging.info(
                     f"Loading model '{model_name}' with trust_remote_code=True on {device}"
                 )
-                model = SentenceTransformer(
+                model = sentence_transformer_cls(
                     model_name,
                     trust_remote_code=True,
                     **model_kwargs,
                 )
             else:
                 logging.info(f"Loading model '{model_name}' on {device}")
-                model = SentenceTransformer(model_name, **model_kwargs)
+                model = sentence_transformer_cls(model_name, **model_kwargs)
 
             # Move model to specified device and repair PyTorch-only non-persistent buffers
             if resolved_backend == "torch":
@@ -242,7 +338,7 @@ def load_embedding_model(
 
 
 def _repair_gte_multilingual_position_ids(
-    model_name: str, model: SentenceTransformer
+    model_name: str, model: "SentenceTransformer"
 ) -> None:
     """Re-initialize the non-persistent buffers in GTE's pinned custom code.
 
@@ -267,8 +363,9 @@ def _repair_gte_multilingual_position_ids(
     auto_model = transformer.auto_model
     embeddings = auto_model.embeddings
 
-    position_ids = cast(torch.Tensor, embeddings.position_ids)
-    embeddings.position_ids = torch.arange(
+    torch_mod = _get_torch()
+    position_ids = cast("torch.Tensor", embeddings.position_ids)
+    embeddings.position_ids = torch_mod.arange(
         position_ids.numel(),
         dtype=position_ids.dtype,
         device=position_ids.device,
@@ -295,9 +392,10 @@ def _verify_gte_rotary_buffers(rotary: Any) -> None:
     An all-zero or non-finite cosine table silently corrupts every embedding this
     model produces, so it must never reach an index build.
     """
-    cos = cast(torch.Tensor, rotary.cos_cached).float()
-    sin = cast(torch.Tensor, rotary.sin_cached).float()
-    if not (torch.isfinite(cos).all() and torch.isfinite(sin).all()):
+    torch_mod = _get_torch()
+    cos = cast("torch.Tensor", rotary.cos_cached).float()
+    sin = cast("torch.Tensor", rotary.sin_cached).float()
+    if not (torch_mod.isfinite(cos).all() and torch_mod.isfinite(sin).all()):
         raise ValueError(
             "GTE rotary cache contains non-finite values after re-initialization"
         )
@@ -341,14 +439,27 @@ def clear_model_registry() -> None:
         will need to reload models from disk, which takes longer.
     """
     with _REGISTRY_LOCK:
-        num_models = len(_MODEL_REGISTRY)
+        removed_models = list(_MODEL_REGISTRY.values())
+        num_models = len(removed_models)
         _MODEL_REGISTRY.clear()
         _MODEL_KEY_NAMES.clear()
         logging.info(f"Model registry cleared ({num_models} model(s) removed)")
 
-    # Attempt to free CUDA memory if available
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    for model in removed_models:
+        if getattr(model, "_is_standalone_onnx", False) is True and callable(
+            getattr(model, "close", None)
+        ):
+            try:
+                model.close()
+            except Exception:
+                logger.warning(
+                    "Failed to close standalone ONNX model cleanly", exc_info=True
+                )
+
+    # Attempt to free CUDA memory only if torch is already loaded
+    torch_mod = globals().get("torch") or sys.modules.get("torch")
+    if torch_mod is not None and torch_mod.cuda.is_available():
+        torch_mod.cuda.empty_cache()
         logging.debug("GPU memory cache emptied")
 
 
