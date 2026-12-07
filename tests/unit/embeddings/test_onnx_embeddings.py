@@ -27,6 +27,7 @@ from phentrieve.onnx_embeddings import (
     OnnxEmbeddingModel,
     is_standalone_onnx_dir,
     load_onnx_embedding_model,
+    read_onnx_model_name,
 )
 
 pytestmark = pytest.mark.unit
@@ -460,3 +461,271 @@ def test_export_script_cli_args_and_cosine_parity(tmp_path: Path) -> None:
     min_cos, mean_cos = mod.compute_cosine_parity(ref, cand)
     assert min_cos == pytest.approx(1.0, abs=1e-6)
     assert mean_cos == pytest.approx(1.0, abs=1e-6)
+
+
+def test_model_name_guard_env_fallback_and_explicit_mismatch_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = _create_onnx_dir(
+        tmp_path / "onnx_biolord",
+        meta={
+            "model_name": "FremyCompany/BioLORD-2023-M",
+            "embedding_dimension": 4,
+            "max_seq_length": 32,
+            "normalized": True,
+        },
+    )
+    assert read_onnx_model_name(model_dir) == "FremyCompany/BioLORD-2023-M"
+    assert read_onnx_model_name(tmp_path / "missing") is None
+
+    monkeypatch.setattr(
+        onnx_embeddings.ort,
+        "InferenceSession",
+        lambda path, **kw: _FakeSession(path, **kw),
+    )
+
+    # Matching model via env var uses standalone ONNX
+    monkeypatch.setenv("PHENTRIEVE_ONNX_MODEL_DIR", str(model_dir))
+    matched = load_embedding_model("FremyCompany/BioLORD-2023-M", backend="onnx")
+    assert isinstance(matched, OnnxEmbeddingModel)
+
+    # Different model via env var skips standalone ONNX and falls back cleanly
+    mock_st_model = MagicMock(device="cpu")
+    with patch(
+        "phentrieve.embeddings.SentenceTransformer", return_value=mock_st_model
+    ) as st:
+        fallback = load_embedding_model(
+            "Alibaba-NLP/gte-multilingual-base", device="cpu", backend="onnx"
+        )
+    assert fallback is mock_st_model
+    st.assert_called_once()
+
+    # Explicit onnx_model_dir with mismatched meta["model_name"] raises ValueError
+    with pytest.raises(ValueError, match="does not match requested model"):
+        load_embedding_model(
+            "Alibaba-NLP/gte-multilingual-base",
+            backend="onnx",
+            onnx_model_dir=model_dir,
+        )
+
+
+@pytest.mark.parametrize("model_type", ["roberta", "xlm-roberta", "camembert"])
+def test_roberta_family_max_position_embeddings_and_bert_pad_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model_type: str,
+) -> None:
+    monkeypatch.setattr(
+        onnx_embeddings.ort,
+        "InferenceSession",
+        lambda path, **kw: _FakeSession(path, **kw),
+    )
+
+    # RoBERTa / XLM-R / CamemBERT: max_position_embeddings=514 with pad_token_id=1 -> 512
+    rob_dir = _create_onnx_dir(
+        tmp_path / f"onnx_{model_type}",
+        hf_config={
+            "model_type": model_type,
+            "max_position_embeddings": 514,
+            "hidden_size": 4,
+        },
+    )
+    rob_model = OnnxEmbeddingModel(rob_dir)
+    assert rob_model.pad_token_id == 1
+    assert rob_model.max_seq_length == 512
+
+    # BERT tokenizer with [PAD] at id 0 (no meta or hf_cfg pad_token_id)
+    bert_dir = tmp_path / "onnx_bert_pad"
+    bert_dir.mkdir(parents=True, exist_ok=True)
+    (bert_dir / "model.onnx").write_bytes(b"fake-onnx")
+    (bert_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "bert",
+                "max_position_embeddings": 512,
+                "hidden_size": 4,
+            }
+        ),
+        encoding="utf-8",
+    )
+    bert_tok = Tokenizer(
+        WordLevel(vocab={"[PAD]": 0, "[UNK]": 1, "seizure": 2}, unk_token="[UNK]")
+    )
+    bert_tok.pre_tokenizer = Whitespace()
+    bert_tok.save(str(bert_dir / "tokenizer.json"))
+
+    bert_model = OnnxEmbeddingModel(bert_dir)
+    assert bert_model.pad_token_id == 0
+    assert bert_model.max_seq_length == 512
+
+
+@pytest.mark.parametrize(
+    "bad_meta",
+    [
+        {"onnx_file": "../evil.onnx"},
+        {"tokenizer_file": "../evil.json"},
+        {"onnx_file": "/etc/passwd"},
+        {"onnx_file": "nested/model.onnx"},
+        {"onnx_file": r"nested\model.onnx"},
+        {"onnx_file": ""},
+        {"tokenizer_file": "   "},
+    ],
+)
+def test_path_containment_rejects_traversal_and_empty_filenames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_meta: dict[str, Any],
+) -> None:
+    model_dir = _create_onnx_dir(tmp_path / "onnx_bad_meta", meta=bad_meta)
+    monkeypatch.setattr(
+        onnx_embeddings.ort,
+        "InferenceSession",
+        lambda path, **kw: _FakeSession(path, **kw),
+    )
+
+    assert is_standalone_onnx_dir(model_dir) is False
+    with pytest.raises(ValueError):
+        OnnxEmbeddingModel(model_dir)
+
+
+def test_empty_tokens_readonly_zero_norm_and_invalid_batch_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = _create_onnx_dir(
+        tmp_path / "onnx_edge",
+        meta={"embedding_dimension": 4, "max_seq_length": 16, "normalized": False},
+    )
+    calls: list[dict[str, np.ndarray]] = []
+
+    class _ReadOnlyZeroSession(_FakeSession):
+        def run(
+            self,
+            output_names: list[str],
+            feeds: dict[str, np.ndarray],
+        ) -> list[np.ndarray]:
+            del output_names
+            self.calls.append({k: v.copy() for k, v in feeds.items()})
+            batch = feeds["input_ids"].shape[0]
+            arr = np.zeros((batch, self.dim), dtype=np.float32)
+            arr.setflags(write=False)
+            return [arr]
+
+    monkeypatch.setattr(
+        onnx_embeddings.ort,
+        "InferenceSession",
+        lambda path, **kw: _ReadOnlyZeroSession(path, calls=calls, **kw),
+    )
+
+    model = OnnxEmbeddingModel(model_dir)
+
+    # Empty / whitespace strings produce 0 tokens -> zero vector without invoking ORT
+    single_empty = model.encode("", normalize_embeddings=True)
+    assert single_empty.shape == (4,)
+    assert single_empty.dtype == np.float32
+    assert np.all(single_empty == 0.0)
+    assert np.all(np.isfinite(single_empty))
+    assert len(calls) == 0
+
+    batch_empty = model.encode(["", "   "], normalize_embeddings=True)
+    assert batch_empty.shape == (2, 4)
+    assert np.all(batch_empty == 0.0)
+    assert len(calls) == 0
+
+    # Zero-norm read-only output from ORT normalizes cleanly to finite zeros
+    zero_vec = model.encode("seizure", normalize_embeddings=True)
+    assert zero_vec.shape == (4,)
+    assert np.all(zero_vec == 0.0)
+    assert np.all(np.isfinite(zero_vec))
+    assert len(calls) == 1
+
+    # Non-positive batch_size raises ValueError
+    with pytest.raises(ValueError, match="batch_size"):
+        model.encode(["seizure"], batch_size=0)
+    with pytest.raises(ValueError, match="batch_size"):
+        model.encode(["seizure"], batch_size=-4)
+
+
+def test_export_build_encoder_wrapper_handles_st_v6_pooling_mode() -> None:
+    import importlib.util
+
+    import torch
+
+    try:
+        from sentence_transformers.sentence_transformer.modules import (
+            Pooling,
+            Transformer,
+        )
+    except ImportError:
+        from sentence_transformers.models import Pooling, Transformer
+
+    script_path = (
+        Path(__file__).resolve().parents[3]
+        / "scripts"
+        / "export_onnx_embedding_model.py"
+    )
+    spec = importlib.util.spec_from_file_location("export_onnx_script_v6", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _DummyAutoModel(torch.nn.Module):
+        def forward(
+            self,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor,
+            return_dict: bool = True,
+        ) -> SimpleNamespace:
+            del attention_mask, return_dict
+            batch, seq = input_ids.shape
+            hidden = torch.arange(1, batch * seq * 4 + 1, dtype=torch.float32).reshape(
+                batch, seq, 4
+            )
+            return SimpleNamespace(last_hidden_state=hidden)
+
+    # Construct a Transformer shell + real ST v6 Pooling(pooling_mode="mean")
+    # with NO legacy pooling_mode_mean_tokens attribute.
+    fake_transformer = object.__new__(Transformer)
+    torch.nn.Module.__init__(fake_transformer)
+    fake_transformer.auto_model = _DummyAutoModel()
+
+    v6_pooling = object.__new__(Pooling)
+    torch.nn.Module.__init__(v6_pooling)
+    v6_pooling.pooling_mode = "mean"
+    assert not hasattr(v6_pooling, "pooling_mode_mean_tokens")
+
+    wrapper = mod._build_encoder_wrapper([fake_transformer, v6_pooling], torch)
+    assert wrapper.pool_mean is True
+    assert wrapper.pool_cls is False
+    assert wrapper.pool_max is False
+    assert wrapper.pool_mean_sqrt is False
+
+    out = wrapper(
+        torch.tensor([[2, 3, 1]], dtype=torch.long),
+        torch.tensor([[1, 1, 0]], dtype=torch.long),
+    )
+    assert out.shape == (1, 4)
+    assert torch.allclose(torch.linalg.norm(out, dim=1), torch.ones(1), atol=1e-5)
+
+    # Tuple pooling_mode (e.g. ("cls", "mean")) concatenates both pooled outputs
+    tuple_pooling = object.__new__(Pooling)
+    torch.nn.Module.__init__(tuple_pooling)
+    tuple_pooling.pooling_mode = ("cls", "mean")
+    tuple_wrapper = mod._build_encoder_wrapper([fake_transformer, tuple_pooling], torch)
+    assert tuple_wrapper.pool_cls is True
+    assert tuple_wrapper.pool_mean is True
+    tuple_out = tuple_wrapper(
+        torch.tensor([[2, 3]], dtype=torch.long),
+        torch.tensor([[1, 1]], dtype=torch.long),
+    )
+    assert tuple_out.shape == (1, 8)
+
+    # Legacy ST v3-v5 Pooling with pooling_mode_* booleans and no pooling_mode attr
+    legacy_pooling = object.__new__(Pooling)
+    torch.nn.Module.__init__(legacy_pooling)
+    legacy_pooling.pooling_mode_cls_token = True
+    legacy_pooling.pooling_mode_mean_tokens = False
+    legacy_wrapper = mod._build_encoder_wrapper(
+        [fake_transformer, legacy_pooling], torch
+    )
+    assert legacy_wrapper.pool_cls is True
+    assert legacy_wrapper.pool_mean is False
