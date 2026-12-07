@@ -89,9 +89,10 @@ class TestFlatIndexPersistence:
             assert isinstance(col.vectors, np.memmap)
             assert col.vectors.dtype == np.float32
             assert col.vectors.shape == (4, 3)
-            # Rows L2-normalized, zero vector stays zero
+            # Rows L2-normalized and stably reordered by component (labels first, zero vector stays zero)
             np.testing.assert_allclose(col.vectors[0], [0.6, 0.8, 0.0], atol=1e-6)
-            np.testing.assert_allclose(col.vectors[3], [0.0, 0.0, 0.0], atol=1e-6)
+            np.testing.assert_allclose(col.vectors[2], [0.0, 0.0, 0.0], atol=1e-6)
+            np.testing.assert_allclose(col.vectors[3], [0.0, 1.0, 0.0], atol=1e-6)
         finally:
             col.close()
 
@@ -226,17 +227,115 @@ class TestFlatIndexPersistence:
         assert loaded is not None
         loaded.close()
 
-        # Wrong format_version -> None
+        # Legacy format_version == 1 -> None (triggers v2 re-export in auto mode)
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert payload["format_version"] == 2
+        payload["format_version"] = 1
+        meta_path.write_text(json.dumps(payload), encoding="utf-8")
+        assert load_flat_index(tmp_path, "valid_col") is None
+
+        # Wrong format_version -> None
         payload["format_version"] = 999
         meta_path.write_text(json.dumps(payload), encoding="utf-8")
         assert load_flat_index(tmp_path, "valid_col") is None
 
         # expected_document_count mismatch -> None
-        payload["format_version"] = 1
+        payload["format_version"] = flat_index.FLAT_INDEX_FORMAT_VERSION
         payload["metadata"]["expected_document_count"] = 99
         meta_path.write_text(json.dumps(payload), encoding="utf-8")
         assert load_flat_index(tmp_path, "valid_col") is None
+
+    def test_write_reorders_components_contiguously_and_records_v2_slices(
+        self, tmp_path: Path
+    ) -> None:
+        # Interleaved definition, synonym, label, other, missing-component rows
+        embeddings = np.array(
+            [
+                [0.0, 0.0, 1.0],  # def 0
+                [0.0, 1.0, 0.0],  # syn 0
+                [1.0, 0.0, 0.0],  # label 0
+                [0.5, 0.5, 0.0],  # other 0
+                [0.0, 0.6, 0.8],  # def 1
+                [0.6, 0.8, 0.0],  # label 1
+                [0.8, 0.6, 0.0],  # syn 1
+                [0.0, 0.8, 0.6],  # missing component
+            ],
+            dtype=np.float32,
+        )
+        ids = [
+            "HP:0001__def__0",
+            "HP:0001__syn__0",
+            "HP:0001__label__0",
+            "HP:0001__other__0",
+            "HP:0002__def__0",
+            "HP:0002__label__0",
+            "HP:0002__syn__0",
+            "HP:0003__none__0",
+        ]
+        metadatas = [
+            {"hpo_id": "HP:0001", "component": "definition", "label": "T1"},
+            {"hpo_id": "HP:0001", "component": "synonym", "label": "T1"},
+            {"hpo_id": "HP:0001", "component": "label", "label": "T1"},
+            {"hpo_id": "HP:0001", "component": "custom", "label": "T1"},
+            {"hpo_id": "HP:0002", "component": "definition", "label": "T2"},
+            {"hpo_id": "HP:0002", "component": "label", "label": "T2"},
+            {"hpo_id": "HP:0002", "component": "synonym", "label": "T2"},
+            {"hpo_id": "HP:0003", "label": "T3"},
+        ]
+        documents = [f"doc_{i}" for i in range(len(ids))]
+
+        _, meta_path = write_flat_index(
+            tmp_path,
+            "contig_col",
+            embeddings=embeddings,
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+            collection_metadata={"index_type": "multi_vector"},
+        )
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert payload["format_version"] == 2
+        assert payload["ids"] == [
+            "HP:0001__label__0",
+            "HP:0002__label__0",
+            "HP:0001__syn__0",
+            "HP:0002__syn__0",
+            "HP:0001__def__0",
+            "HP:0002__def__0",
+            "HP:0001__other__0",
+            "HP:0003__none__0",
+        ]
+        assert payload["documents"] == [
+            "doc_2",
+            "doc_5",
+            "doc_1",
+            "doc_6",
+            "doc_0",
+            "doc_4",
+            "doc_3",
+            "doc_7",
+        ]
+        assert payload["component_slices"] == {
+            "label": [0, 2],
+            "synonym": [2, 4],
+            "definition": [4, 6],
+            "custom": [6, 7],
+        }
+
+        col = load_flat_index(tmp_path, "contig_col")
+        assert col is not None
+        try:
+            assert col._component_slices == {
+                "label": (0, 2),
+                "synonym": (2, 4),
+                "definition": (4, 6),
+                "custom": (6, 7),
+            }
+            np.testing.assert_allclose(col.vectors[0], [1.0, 0.0, 0.0], atol=1e-6)
+            np.testing.assert_allclose(col.vectors[2], [0.0, 1.0, 0.0], atol=1e-6)
+            np.testing.assert_allclose(col.vectors[4], [0.0, 0.0, 1.0], atol=1e-6)
+        finally:
+            col.close()
 
 
 class TestFlatVectorCollectionQueryAndGet:
@@ -307,8 +406,8 @@ class TestFlatVectorCollectionQueryAndGet:
             assert by_hpo["embeddings"].shape == (2, 3)
 
             paged = col.get(limit=2, offset=1, include=["documents"])
-            assert paged["ids"] == ["HP:0001__syn__0", "HP:0002__label__0"]
-            assert paged["documents"] == ["Convulsions", "Ataxia"]
+            assert paged["ids"] == ["HP:0002__label__0", "HP:0003__label__0"]
+            assert paged["documents"] == ["Ataxia", "Zero"]
             assert "metadatas" not in paged
 
             by_ids = col.get(ids=["HP:0002__label__0", "MISSING"])
@@ -392,6 +491,7 @@ class TestFlatVectorCollectionQueryAndGet:
 
         assert col.count() == 0
         assert col.vectors.shape == (0, 0)
+        assert col._component_slices == {}
         q_res = col.query([[0.0, 1.0, 0.0]], n_results=3)
         assert q_res == {
             "ids": [[]],
@@ -404,6 +504,144 @@ class TestFlatVectorCollectionQueryAndGet:
         assert g_res["metadatas"] == []
         assert g_res["documents"] == []
         assert g_res["embeddings"].shape == (0, 0)
+
+    def test_contiguous_slice_zero_copy_and_bit_exact_vs_interleaved(
+        self, tmp_path: Path
+    ) -> None:
+        rng = np.random.default_rng(42)
+        raw_vectors = rng.standard_normal((12, 8)).astype(np.float32)
+        unit_vectors = flat_index._l2_normalize(raw_vectors)
+        components = [
+            "definition",
+            "label",
+            "synonym",
+            "label",
+            "definition",
+            "synonym",
+            "label",
+            "synonym",
+            "definition",
+            "label",
+            "synonym",
+            "definition",
+        ]
+        ids = [f"HP:{i:04d}__{comp}__0" for i, comp in enumerate(components)]
+        metadatas = [
+            {"hpo_id": f"HP:{i:04d}", "component": comp, "label": f"Term {i}"}
+            for i, comp in enumerate(components)
+        ]
+        documents = [f"Doc {i}" for i in range(len(components))]
+
+        # Manually constructed interleaved collection (non-contiguous components -> fallback)
+        interleaved = FlatVectorCollection(
+            name="interleaved",
+            metadata={"index_type": "multi_vector"},
+            vectors=unit_vectors.copy(),
+            ids=list(ids),
+            metadatas=[dict(m) for m in metadatas],
+            documents=list(documents),
+        )
+        assert interleaved._component_slices == {}
+        assert interleaved._contiguous_slice_for_where({"component": "label"}) is None
+        assert (
+            interleaved._contiguous_slice_for_where(
+                {"component": {"$in": ["label", "synonym"]}}
+            )
+            is None
+        )
+
+        # Persisted v2 collection (reordered into contiguous blocks)
+        write_flat_index(
+            tmp_path,
+            "contiguous",
+            embeddings=raw_vectors,
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+            collection_metadata={"index_type": "multi_vector"},
+        )
+        contiguous = load_flat_index(tmp_path, "contiguous")
+        assert contiguous is not None
+        try:
+            assert contiguous._component_slices == {
+                "label": (0, 4),
+                "synonym": (4, 8),
+                "definition": (8, 12),
+            }
+            assert contiguous._contiguous_slice_for_where({"component": "label"}) == (
+                0,
+                4,
+            )
+            assert contiguous._contiguous_slice_for_where({"component": "synonym"}) == (
+                4,
+                8,
+            )
+            assert contiguous._contiguous_slice_for_where(
+                {"component": {"$in": ["label", "synonym"]}}
+            ) == (0, 8)
+            assert contiguous._contiguous_slice_for_where(
+                {"component": {"$in": ["synonym", "definition"]}}
+            ) == (4, 12)
+            assert (
+                contiguous._contiguous_slice_for_where(
+                    {"component": {"$in": ["label", "definition"]}}
+                )
+                is None
+            )
+            assert (
+                contiguous._contiguous_slice_for_where(
+                    {"component": "label", "hpo_id": "HP:0001"}
+                )
+                is None
+            )
+            assert contiguous._contiguous_slice_for_where({"component": "missing"}) == (
+                0,
+                0,
+            )
+
+            # In-memory contiguous FlatVectorCollection gets identical slices
+            in_mem_contig = FlatVectorCollection(
+                name="in_mem_contig",
+                metadata={},
+                vectors=np.array(contiguous.vectors, copy=True),
+                ids=list(contiguous._ids),
+                metadatas=list(contiguous._metadatas),
+                documents=list(contiguous._documents),
+            )
+            assert in_mem_contig._component_slices == contiguous._component_slices
+
+            queries = rng.standard_normal((3, 8)).astype(np.float32)
+
+            # Assert contiguous queries never fall back to _matching_rows
+            orig_matching_rows = contiguous._matching_rows
+
+            def _forbid_matching_rows(*_args, **_kwargs):
+                raise AssertionError(
+                    "_matching_rows must not be called for contiguous component slices"
+                )
+
+            contiguous._matching_rows = _forbid_matching_rows  # type: ignore[method-assign]
+            for where in (
+                {"component": "label"},
+                {"component": "synonym"},
+                {"component": {"$in": ["label", "synonym"]}},
+                {"component": "missing"},
+            ):
+                got = contiguous.query(queries, n_results=5, where=where)
+                expected = interleaved.query(queries, n_results=5, where=where)
+                assert got["ids"] == expected["ids"]
+                assert got["distances"] == expected["distances"]
+
+            # Non-contiguous filter falls back cleanly to _matching_rows
+            contiguous._matching_rows = orig_matching_rows  # type: ignore[method-assign]
+            non_contig_where = {"component": {"$in": ["label", "definition"]}}
+            got_nc = contiguous.query(queries, n_results=5, where=non_contig_where)
+            exp_nc = interleaved.query(queries, n_results=5, where=non_contig_where)
+            assert got_nc["ids"] == exp_nc["ids"]
+            assert got_nc["distances"] == exp_nc["distances"]
+        finally:
+            contiguous.close()
+            interleaved.close()
 
 
 class TestFlatIndexExport:
@@ -646,6 +884,151 @@ class TestDenseRetrieverFlatAndCache:
             assert seen_wheres[-1] == {"component": "label"}
         finally:
             retriever.close()
+
+    def test_label_synonyms_flat_pushes_where_and_chromadb_receives_none(
+        self, tmp_path: Path
+    ) -> None:
+        # 20 definition rows match query [1, 0, 0] perfectly, while 2 label + 2 synonym
+        # rows score lower — pushing where={"component": {"$in": ["label", "synonym"]}}
+        # on FlatVectorCollection skips all definitions cleanly.
+        vectors_list = [[1.0, 0.0, 0.0] for _ in range(20)] + [
+            [0.8, 0.6, 0.0],  # HP:0000001 label
+            [0.9, 0.43589, 0.0],  # HP:0000001 synonym (higher than label)
+            [0.7, 0.71414, 0.0],  # HP:0000002 label
+            [0.5, 0.86603, 0.0],  # HP:0000002 synonym
+        ]
+        ids = [f"HP:200{i:02d}__def__0" for i in range(20)] + [
+            "HP:0000001__label__0",
+            "HP:0000001__syn__0",
+            "HP:0000002__label__0",
+            "HP:0000002__syn__0",
+        ]
+        metadatas = [
+            {
+                "hpo_id": f"HP:200{i:02d}",
+                "component": "definition",
+                "label": f"DefTerm {i}",
+            }
+            for i in range(20)
+        ] + [
+            {"hpo_id": "HP:0000001", "component": "label", "label": "TermOne"},
+            {
+                "hpo_id": "HP:0000001",
+                "component": "synonym",
+                "label": "TermOne",
+                "synonym_text": "SynOne",
+            },
+            {"hpo_id": "HP:0000002", "component": "label", "label": "TermTwo"},
+            {
+                "hpo_id": "HP:0000002",
+                "component": "synonym",
+                "label": "TermTwo",
+                "synonym_text": "SynTwo",
+            },
+        ]
+        documents = [m["label"] for m in metadatas]
+        write_flat_index(
+            tmp_path,
+            "label_syn_col",
+            embeddings=np.asarray(vectors_list, dtype=np.float32),
+            ids=ids,
+            metadatas=metadatas,
+            documents=documents,
+            collection_metadata={
+                "hnsw:space": "cosine",
+                "index_type": "multi_vector",
+                "expected_document_count": len(ids),
+            },
+        )
+        col = load_flat_index(tmp_path, "label_syn_col")
+        assert col is not None
+        seen_wheres: list[dict | None] = []
+        orig_query = col.query
+
+        def _spy_query(*args, **kwargs):
+            seen_wheres.append(kwargs.get("where"))
+            return orig_query(*args, **kwargs)
+
+        col.query = _spy_query  # type: ignore[method-assign]
+        fake_model = SimpleNamespace(
+            device="cpu",
+            encode=lambda texts, device="cpu": np.tile(
+                np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
+            ),
+        )
+        retriever = DenseRetriever(fake_model, col)  # type: ignore[arg-type]
+        expected_where = {"component": {"$in": ["label", "synonym"]}}
+        try:
+            for strategy in (
+                AggregationStrategy.LABEL_SYNONYMS_MAX,
+                AggregationStrategy.LABEL_SYNONYMS_MIN,
+            ):
+                mv = retriever.query_multi_vector(
+                    "query",
+                    n_results=2,
+                    aggregation_strategy=strategy,
+                )
+                assert [r["hpo_id"] for r in mv] == ["HP:0000001", "HP:0000002"]
+                assert seen_wheres[-1] == expected_where
+
+                batch_mv = retriever.query_batch_multi_vector(
+                    ["q1", "q2"],
+                    n_results=2,
+                    aggregation_strategy=strategy,
+                )
+                assert len(batch_mv) == 2
+                assert batch_mv[0]["ids"] == [["HP:0000001", "HP:0000002"]]
+                assert seen_wheres[-1] == expected_where
+
+            # allowed_term_ids path works identically with component $in filter
+            allowed_mv = retriever.query_multi_vector(
+                "query",
+                n_results=2,
+                aggregation_strategy=AggregationStrategy.LABEL_SYNONYMS_MAX,
+                allowed_term_ids={"HP:0000001", "HP:0000002", "HP:20000"},
+            )
+            assert [r["hpo_id"] for r in allowed_mv] == ["HP:0000001", "HP:0000002"]
+            assert allowed_mv[0]["component_scores"]["definition"] is None
+        finally:
+            retriever.close()
+
+        # ChromaDB collection must NEVER receive a pushed `where` filter
+        chroma_wheres: list[dict | None] = []
+
+        class _FakeChromaCol:
+            metadata = {"hnsw:space": "cosine", "index_type": "multi_vector"}
+
+            def query(self, *, query_embeddings, n_results, include, where=None):
+                chroma_wheres.append(where)
+                n = len(query_embeddings)
+                return {
+                    "ids": [["HP:0000001__label__0"] for _ in range(n)],
+                    "metadatas": [
+                        [
+                            {
+                                "hpo_id": "HP:0000001",
+                                "component": "label",
+                                "label": "TermOne",
+                            }
+                        ]
+                        for _ in range(n)
+                    ],
+                    "distances": [[0.1] for _ in range(n)],
+                }
+
+        chroma_retriever = DenseRetriever(fake_model, _FakeChromaCol())  # type: ignore[arg-type]
+        for strategy in (
+            AggregationStrategy.LABEL_ONLY,
+            AggregationStrategy.LABEL_SYNONYMS_MAX,
+            AggregationStrategy.LABEL_SYNONYMS_MIN,
+        ):
+            chroma_retriever.query_multi_vector(
+                "query", n_results=2, aggregation_strategy=strategy
+            )
+            chroma_retriever.query_batch_multi_vector(
+                ["q1", "q2"], n_results=2, aggregation_strategy=strategy
+            )
+        assert chroma_wheres == [None] * 6
 
     def test_direct_flat_allowed_term_ids_over_2000_without_get_or_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
