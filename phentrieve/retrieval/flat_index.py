@@ -579,16 +579,6 @@ def write_flat_index(
         norm_metas = [norm_metas[i] for i in order]
         norm_docs = [norm_docs[i] for i in order]
 
-    comp_rows: dict[str, list[int]] = {}
-    for idx, meta in enumerate(norm_metas):
-        comp = meta.get("component")
-        if isinstance(comp, str) and comp:
-            comp_rows.setdefault(comp, []).append(idx)
-    component_slices: dict[str, list[int]] = {
-        comp: [lo, hi]
-        for comp, (lo, hi) in _contiguous_component_slices(comp_rows).items()
-    }
-
     out_dir = Path(index_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     vectors_path, meta_path = flat_index_paths(out_dir, collection_name)
@@ -604,7 +594,6 @@ def write_flat_index(
             "format_version": FLAT_INDEX_FORMAT_VERSION,
             "collection_name": collection_name,
             "vectors_sha256": vectors_sha256,
-            "component_slices": component_slices,
             "metadata": dict(collection_metadata or {}),
             "ids": ids_list,
             "metadatas": norm_metas,
@@ -652,6 +641,12 @@ def load_flat_index(
     if not isinstance(payload, dict):
         return None
     if payload.get("format_version") != FLAT_INDEX_FORMAT_VERSION:
+        logging.info(
+            "Ignoring flat index '%s' with format_version=%s (expected %s)",
+            _sanitize(collection_name),
+            _sanitize(payload.get("format_version")),
+            FLAT_INDEX_FORMAT_VERSION,
+        )
         return None
 
     ids = payload.get("ids")

@@ -205,7 +205,7 @@ class TestFlatIndexPersistence:
         assert list(tmp_path.glob("*.part")) == []
 
     def test_load_ignores_chroma_mtime_and_rejects_invalid_metadata(
-        self, tmp_path: Path
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         embeddings, ids, metadatas, documents, col_meta = _sample_data()
         _, meta_path = write_flat_index(
@@ -227,17 +227,28 @@ class TestFlatIndexPersistence:
         assert loaded is not None
         loaded.close()
 
-        # Legacy format_version == 1 -> None (triggers v2 re-export in auto mode)
+        # Legacy format_version == 1 -> None with INFO log (triggers v2 re-export in auto mode)
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
         assert payload["format_version"] == 2
         payload["format_version"] = 1
         meta_path.write_text(json.dumps(payload), encoding="utf-8")
-        assert load_flat_index(tmp_path, "valid_col") is None
+        with caplog.at_level("INFO"):
+            assert load_flat_index(tmp_path, "valid_col") is None
+        assert any(
+            "format_version=1" in rec.message and "expected 2" in rec.message
+            for rec in caplog.records
+        )
 
         # Wrong format_version -> None
+        caplog.clear()
         payload["format_version"] = 999
         meta_path.write_text(json.dumps(payload), encoding="utf-8")
-        assert load_flat_index(tmp_path, "valid_col") is None
+        with caplog.at_level("INFO"):
+            assert load_flat_index(tmp_path, "valid_col") is None
+        assert any(
+            "format_version=999" in rec.message and "expected 2" in rec.message
+            for rec in caplog.records
+        )
 
         # expected_document_count mismatch -> None
         payload["format_version"] = flat_index.FLAT_INDEX_FORMAT_VERSION
@@ -245,7 +256,7 @@ class TestFlatIndexPersistence:
         meta_path.write_text(json.dumps(payload), encoding="utf-8")
         assert load_flat_index(tmp_path, "valid_col") is None
 
-    def test_write_reorders_components_contiguously_and_records_v2_slices(
+    def test_write_reorders_components_contiguously_and_loads_v2_slices(
         self, tmp_path: Path
     ) -> None:
         # Interleaved definition, synonym, label, other, missing-component rows
@@ -315,12 +326,7 @@ class TestFlatIndexPersistence:
             "doc_3",
             "doc_7",
         ]
-        assert payload["component_slices"] == {
-            "label": [0, 2],
-            "synonym": [2, 4],
-            "definition": [4, 6],
-            "custom": [6, 7],
-        }
+        assert "component_slices" not in payload
 
         col = load_flat_index(tmp_path, "contig_col")
         assert col is not None
