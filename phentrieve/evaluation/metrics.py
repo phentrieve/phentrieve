@@ -11,6 +11,8 @@ using various metrics including:
 import logging
 import math
 import os
+import threading
+from collections import deque
 from enum import Enum
 from functools import lru_cache
 from typing import Any
@@ -249,6 +251,120 @@ load_hpo_graph_data.cache_clear = _load_hpo_graph_data_impl.cache_clear  # type:
 load_hpo_graph_data.cache_info = _load_hpo_graph_data_impl.cache_info  # type: ignore[attr-defined]
 
 
+_PARENTS_CACHE_LOCK = threading.Lock()
+_PARENTS_CACHE_SOURCE: dict[str, set[str]] | None = None
+_SHARED_PARENTS_CACHE: dict[str, set[str]] = {}
+_SHARED_PARENTS_SNAPSHOT: dict[str, frozenset[str]] = {}
+_SHARED_DISTANCES_CACHE: dict[str, dict[str, int]] = {}
+_SHARED_DISTANCES_SNAPSHOT: dict[str, tuple[tuple[str, frozenset[str]], ...]] = {}
+
+
+def get_shared_parents_cache(
+    ancestors: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """Return a shared direct-parents cache bound to the given ancestors dict."""
+    global _PARENTS_CACHE_SOURCE, _SHARED_PARENTS_CACHE, _SHARED_PARENTS_SNAPSHOT
+    global _SHARED_DISTANCES_CACHE, _SHARED_DISTANCES_SNAPSHOT
+    with _PARENTS_CACHE_LOCK:
+        if _PARENTS_CACHE_SOURCE is not ancestors:
+            _PARENTS_CACHE_SOURCE = ancestors
+            _SHARED_PARENTS_CACHE = {}
+            _SHARED_PARENTS_SNAPSHOT = {}
+            _SHARED_DISTANCES_CACHE = {}
+            _SHARED_DISTANCES_SNAPSHOT = {}
+        return _SHARED_PARENTS_CACHE
+
+
+def _parents_of(
+    term_id: str,
+    ancestors: dict[str, set[str]],
+    parents_cache: dict[str, set[str]] | None = None,
+) -> set[str]:
+    proper_ancestors = ancestors.get(term_id, set()) - {term_id}
+    if parents_cache is not None:
+        with _PARENTS_CACHE_LOCK:
+            if parents_cache is _SHARED_PARENTS_CACHE:
+                if (
+                    term_id in parents_cache
+                    and _SHARED_PARENTS_SNAPSHOT.get(term_id) == proper_ancestors
+                ):
+                    return parents_cache[term_id]
+            elif term_id in parents_cache:
+                return parents_cache[term_id]
+
+    if not proper_ancestors:
+        parents: set[str] = set()
+    else:
+        parents = {
+            ancestor
+            for ancestor in proper_ancestors
+            if not any(
+                ancestor in ancestors.get(other_ancestor, set())
+                for other_ancestor in proper_ancestors
+                if other_ancestor != ancestor
+            )
+        }
+
+    if parents_cache is not None:
+        with _PARENTS_CACHE_LOCK:
+            if parents_cache is _SHARED_PARENTS_CACHE:
+                _SHARED_PARENTS_SNAPSHOT[term_id] = frozenset(proper_ancestors)
+                parents_cache[term_id] = parents
+            else:
+                parents_cache[term_id] = parents
+    return parents
+
+
+def _ancestor_distances(
+    term_id: str,
+    ancestors: dict[str, set[str]],
+    depths: dict[str, int],
+    parents_cache: dict[str, set[str]],
+) -> dict[str, int]:
+    if term_id not in ancestors:
+        return {}
+
+    use_shared = False
+    with _PARENTS_CACHE_LOCK:
+        if (
+            parents_cache is _SHARED_PARENTS_CACHE
+            and _PARENTS_CACHE_SOURCE is ancestors
+        ):
+            use_shared = True
+            cached = _SHARED_DISTANCES_CACHE.get(term_id)
+            if cached is not None:
+                snapshot = _SHARED_DISTANCES_SNAPSHOT.get(term_id)
+                if snapshot is not None and all(
+                    (ancestors.get(node) or set()) == expected
+                    for node, expected in snapshot
+                ):
+                    return cached
+
+    distances = {term_id: 0}
+    queue = deque([term_id])
+    while queue:
+        current = queue.popleft()
+        for parent in _parents_of(current, ancestors, parents_cache):
+            if parent in distances:
+                continue
+            distances[parent] = distances[current] + 1
+            queue.append(parent)
+
+    if use_shared:
+        snapshot = tuple(
+            (node, frozenset(ancestors.get(node, set()))) for node in distances
+        )
+        with _PARENTS_CACHE_LOCK:
+            if (
+                parents_cache is _SHARED_PARENTS_CACHE
+                and _PARENTS_CACHE_SOURCE is ancestors
+            ):
+                _SHARED_DISTANCES_CACHE[term_id] = distances
+                _SHARED_DISTANCES_SNAPSHOT[term_id] = snapshot
+
+    return distances
+
+
 def _find_lca_with_distances(
     term1: str,
     term2: str,
@@ -263,12 +379,6 @@ def _find_lca_with_distances(
     """
     if term1 == term2 and term1 in ancestors_dict and term1 in depths_dict:
         return term1, depths_dict[term1], 0
-
-    # Local import: ontology_credit imports this module.
-    from phentrieve.evaluation.ontology_credit import (
-        _ancestor_distances,
-        get_shared_parents_cache,
-    )
 
     parents_cache = get_shared_parents_cache(ancestors_dict)
     distances1 = _ancestor_distances(term1, ancestors_dict, depths_dict, parents_cache)

@@ -18,6 +18,38 @@ together:
 
 ## [Unreleased]
 
+## [0.38.0] — 2026-12-07 (CLI 0.38.0 / API 0.28.0 / Frontend 0.28.0)
+
+### Added
+
+- **Standalone ONNX Runtime embedding encoder and external-data exporter (#617).**
+  - Added `phentrieve/onnx_embeddings.py` using only `numpy`, `onnxruntime`, and Rust `tokenizers` (zero `torch`/`transformers`/`sentence_transformers` import on CPU inference paths), wired via `PHENTRIEVE_ONNX_MODEL_DIR` and `backend="onnx"` with `model_name` validation and path-containment guards.
+  - Added `scripts/export_onnx_embedding_model.py` supporting `fp32`, `fp32_fp16emb`, and `int8_per_channel` exports with external weight files and pre-write cosine-parity verification (`--verify`).
+- **Top-K character n-gram rescoring, consensus aggregation, and hardened alias recovery (#618).**
+  - Added `phentrieve/retrieval/lexical_rescore.py` (opt-in via `char_rescore_alpha` / `PHENTRIEVE_CHAR_RESCORE_ALPHA`) propagating `blend_score` through multi-vector query formatting and negated-scope merging.
+  - Added neutral-fill `LABEL_SYNONYMS_CONSENSUS` aggregation in `phentrieve/retrieval/aggregation.py`.
+  - Added case-normalized exact alias recovery in `phentrieve/retrieval/flat_index.py` with a `<= 3`-character uppercase acronym guard (`MI`, `RA`, `ODD`, `ASD`) and boost capped below `0.99` to preserve dense tie-breaking.
+
+### Changed
+
+- **Contiguous v2 mmap flat vector index layout (#614).**
+  - Stored flat index components contiguously as `[labels | synonyms | definitions]` with zero-copy slicing, accelerating `LABEL_ONLY` queries 4.4–7.4x and `LABEL_SYNONYMS_*` queries 1.23–1.71x with exact numerical parity.
+- **Strict CLI input validation, stderr banners, and config-aware default data dir (#619).**
+  - Routed `phentrieve query` status/summary banners to `stderr` so `-F json`, `json_lines`, and `phenopacket_v2_json` emit pure machine-readable output on `stdout` (matching `phentrieve text process`) and display the real `_multi` collection name.
+  - Updated `phentrieve/utils.py:get_default_data_dir()` to honor `data_dir` in `phentrieve.yaml` before falling back to `~/.phentrieve/data` (fixing `data status`, `data download`, and `data bundle`).
+  - Rejected blank `query` text, out-of-range `--num-results`/`--similarity-threshold`/`-crt` bounds, unknown chunking strategies, and unknown CLI similarity formulas instead of silently falling back or exiting `0`.
+
+### Fixed
+
+- **API, MCP, CLI, and UI monkey-test hardening (#619).**
+  - **API**: Sanitized non-finite floats (`NaN`, `Infinity`, `-Infinity`) in `validation_exception_handler` so invalid float inputs return `422` instead of crashing with HTTP `500`; rejected whitespace-only `/api/v1/query/` text with `422`; mapped unconfigured LLM requests on `/api/v1/text/process` to `503 Service Unavailable` via shared `public_llm_configured()`.
+  - **MCP**: Returned typed non-retryable `upstream_unavailable` (`recovery_action="reformulate_input"`) from `extract_hpo_terms_llm(allow_standard_fallback=False)` when no LLM backend is configured.
+  - **CLI**: Propagated fatal `phentrieve query` errors and missing-index errors as exit code `1` on `stderr` (keeping 0-match results at exit `0`); delegated `_LazyTyperProxy.make_context` so trailing options on `phentrieve similarity HP:... HP:... -f ...` are parsed instead of ignored; built `--aggregation-strategy` help dynamically from `AggregationStrategy`.
+  - **Frontend UI/UX**: Raised `LogViewer` drawer `z-index` to `1600` (clearing `.top-actions` and sibling drawers) and added capture-phase `Escape` dismissal yielding to open dialogs/menus.
+- **Security, CodeQL, and dependency hardening (#620; supersedes #610–#613).**
+  - Resolved all 8 open npm Dependabot security alerts (`cross-spawn@7.1.2`, `glob@14.0.8`, `minimatch@11.0.10`, `ws@8.23.1`; `npm audit`: 0 vulnerabilities) and folded Dependabot bumps for `vue` `3.5.47`, `vite` `8.4.1`, 10 frontend minor/patch dependencies, and GitHub Actions (`setup-uv` `v10.4.2`, `setup-node` `v7.2.0`).
+  - Resolved all 20 open CodeQL code-scanning alerts, including log-injection sanitization in `api/dependencies.py`, breaking cyclic imports (`chromadb_indexer`/`dense_retriever` and `ontology_credit`/`metrics`), replacing bare empty `except` blocks with `contextlib.suppress`, exporting `PHENTRIEVE_MAX_CONCURRENT_INFERENCE` in `api/config.py:__all__`, and cleaning redundant test assertions and duplicate imports.
+
 ## [0.37.5] — 2026-12-06 (CLI 0.37.5 / API 0.27.5 / Frontend 0.27.5)
 
 ### Fixed

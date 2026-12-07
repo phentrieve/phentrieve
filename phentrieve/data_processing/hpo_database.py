@@ -574,10 +574,8 @@ class HPODatabase:
             finalizer.detach()
         self._finalizers.clear()
         for conn in list(self._connections):
-            try:
+            with suppress(sqlite3.Error):
                 conn.close()
-            except sqlite3.Error:
-                pass
         self._connections.clear()
         self._conn = None
         self._thread_local = threading.local()

@@ -1152,36 +1152,37 @@ class TestDenseRetrieverFlatAndCache:
         col = load_flat_index(tmp_path, "cache_col")
         assert col is not None
 
-        encode_calls = 0
-
         class _CountingModel:
             device = "cpu"
 
+            def __init__(self) -> None:
+                self.encode_calls = 0
+
             def encode(self, texts, device="cpu"):
-                nonlocal encode_calls
-                encode_calls += 1
+                self.encode_calls += 1
                 return np.tile(
                     np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (len(texts), 1)
                 )
 
         monkeypatch.setattr(dense_retriever, "MAX_QUERY_CACHE_ENTRIES", 2)
-        retriever = DenseRetriever(_CountingModel(), col)  # type: ignore[arg-type]
+        model = _CountingModel()
+        retriever = DenseRetriever(model, col)  # type: ignore[arg-type]
         try:
             r1 = retriever.query("seizure", n_results=2)
-            assert encode_calls == 1
+            assert model.encode_calls == 1
             # Mutate returned dict -> cached copy must remain intact
             r1["ids"][0].append("MUTATED")
 
             r2 = retriever.query("seizure", n_results=2)
-            assert encode_calls == 1
+            assert model.encode_calls == 1
             assert "MUTATED" not in r2["ids"][0]
 
             # Multi-vector cache hit & mutation isolation
             mv1 = retriever.query_multi_vector("ataxia", n_results=2)
-            calls_after_mv1 = encode_calls
+            calls_after_mv1 = model.encode_calls
             mv1.append({"hpo_id": "MUTATED"})
             mv2 = retriever.query_multi_vector("ataxia", n_results=2)
-            assert encode_calls == calls_after_mv1
+            assert model.encode_calls == calls_after_mv1
             assert all(item["hpo_id"] != "MUTATED" for item in mv2)
 
             # Eviction when exceeding MAX_QUERY_CACHE_ENTRIES=2

@@ -13,6 +13,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -42,6 +43,7 @@ from phentrieve.utils import (
     calculate_similarity,
     generate_collection_name,
     get_default_index_dir,
+    parse_index_roots_metadata,
     resolve_data_path,
 )
 from phentrieve.utils import (
@@ -249,10 +251,8 @@ def _close_chroma_client(client: Any) -> None:
 
 def _attach_owning_client(collection: Any, client: Any) -> None:
     """Attach the owning PersistentClient to a collection for lifecycle cleanup."""
-    try:
+    with suppress(AttributeError):
         collection._phentrieve_client = client
-    except AttributeError:
-        pass
 
 
 def _extract_owning_client(collection: Any) -> Any | None:
@@ -512,8 +512,6 @@ class DenseRetriever:
         Returns an empty tuple ``()`` when metadata is missing or empty,
         representing an unrestricted index over all active HPO terms.
         """
-        from phentrieve.indexing.chromadb_indexer import parse_index_roots_metadata
-
         try:
             metadata = self.collection.metadata or {}
             raw = metadata.get("index_roots")

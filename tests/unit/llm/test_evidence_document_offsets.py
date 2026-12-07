@@ -8,10 +8,12 @@ instead and records how the span was found.
 
 from __future__ import annotations
 
+import phentrieve.llm.evidence_offsets as offsets_module
 import phentrieve.llm.pipeline as pipeline_module
-from phentrieve.llm.evidence_offsets import locate_evidence
 from phentrieve.llm.pipeline_phase2 import phenotype_from_candidate
 from phentrieve.llm.types import LLMPhenotype
+
+locate_evidence = offsets_module.locate_evidence
 
 DOCUMENT = (
     "Es lagen weder Hautausschläge noch Ohrenschmerzen vor. Abstriche zeigten "
@@ -331,8 +333,6 @@ def test_a_hyphen_that_does_not_split_a_word_is_kept():
 
 
 def test_each_search_region_is_normalized_once_per_document(monkeypatch):
-    import phentrieve.llm.evidence_offsets as offsets_module
-
     normalized: list[str] = []
     original = offsets_module._normalized
 

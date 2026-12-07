@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import yaml
@@ -417,6 +417,34 @@ def generate_collection_name(model_name: str) -> str:
         Collection name string
     """
     return f"phentrieve_{get_model_slug(model_name)}"
+
+
+def format_index_roots_metadata(index_roots: Sequence[str] | None) -> str:
+    """Format index root CURIEs as a canonical ChromaDB metadata string.
+
+    Empty or ``None`` returns ``""``, representing an unrestricted index over
+    all active HPO terms. Non-empty sequences return comma-separated,
+    deduplicated, sorted CURIE strings (e.g. ``"HP:0000118,HP:0012823"``).
+    """
+    if isinstance(index_roots, (str, bytes)):
+        raise TypeError(
+            "index_roots must be a sequence of CURIE strings, not a bare string."
+        )
+    if not index_roots:
+        return ""
+    cleaned = sorted({root.strip() for root in index_roots if root and root.strip()})
+    return ",".join(cleaned)
+
+
+def parse_index_roots_metadata(raw: str | None) -> tuple[str, ...]:
+    """Parse ChromaDB ``index_roots`` metadata into a canonical sorted tuple.
+
+    Missing or empty metadata returns ``()``, representing an unrestricted index.
+    """
+    if not raw:
+        return ()
+    cleaned = sorted({part.strip() for part in raw.split(",") if part.strip()})
+    return tuple(cleaned)
 
 
 def calculate_similarity(distance: float) -> float:

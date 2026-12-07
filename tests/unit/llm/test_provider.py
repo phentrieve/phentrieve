@@ -26,6 +26,7 @@ from phentrieve.llm.provider import (
     get_llm_provider,
     resolve_llm_provider_request,
 )
+from phentrieve.llm.providers import base as base_module
 from phentrieve.llm.providers.anthropic import _load_anthropic_module
 from phentrieve.llm.providers.openai import _load_openai_module
 from phentrieve.llm.types import (
@@ -683,9 +684,7 @@ def test_ollama_structured_retry_does_not_expand_small_requested_budget(
 def test_is_output_truncation_finish_reason_normalizes_provider_values(
     finish_reason, expected
 ) -> None:
-    from phentrieve.llm.providers.base import is_output_truncation_finish_reason
-
-    assert is_output_truncation_finish_reason(finish_reason) is expected
+    assert base_module.is_output_truncation_finish_reason(finish_reason) is expected
 
 
 def test_openai_does_not_repeat_identical_request_after_truncation_at_budget_cap(
@@ -2543,8 +2542,6 @@ def test_transient_retry_delay_is_capped_after_jitter(monkeypatch) -> None:
 
 
 def test_provider_retry_rng_propagates_to_base_module(monkeypatch) -> None:
-    import phentrieve.llm.providers.base as base_module
-
     class _FixedRng:
         @staticmethod
         def uniform(_start: float, end: float) -> float:
@@ -2723,9 +2720,9 @@ def test_gemini_and_anthropic_reuse_client_and_retry_count_tokens(monkeypatch) -
     google_module = ModuleType("google")
     genai_module = ModuleType("google.genai")
     types_module = ModuleType("google.genai.types")
-    types_module.GenerateContentConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    types_module.CountTokensConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    types_module.HttpOptions = lambda **kwargs: SimpleNamespace(**kwargs)
+    types_module.GenerateContentConfig = SimpleNamespace
+    types_module.CountTokensConfig = SimpleNamespace
+    types_module.HttpOptions = SimpleNamespace
     genai_module.Client = _FakeGeminiClient
     genai_module.types = types_module
     google_module.genai = genai_module
