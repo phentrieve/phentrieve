@@ -69,7 +69,7 @@ jobs:
       - name: Run pip-audit
         id: pip-audit
         run: |
-          # Ignored vulnerabilities have no compatible patched release yet (checked 2026-07-15):
+          # Ignored vulnerabilities have no compatible patched release yet (checked 2026-12-14):
           # - GHSA-f4j7-r4q5-qw2c / CVE-2026-45829: chromadb >=1.0.0,<=1.5.9. ChromaDB 1.x is
           #   REQUIRED to read the published multi-vector data bundles (0.6.x cannot); 1.5.9 is
           #   the latest release and no patched 1.x exists yet. Accepted risk. Remove once a
@@ -79,6 +79,12 @@ jobs:
           #   Phentrieve only ever constructs chromadb.PersistentClient against a local directory
           #   and never runs the server or an auth provider, so none are reachable here.
           #   No patched 1.x release exists. Remove once a patched chromadb >1.5.9 ships.
+          # - PYSEC-2026-4403 (CVE-2026-111182), PYSEC-2026-4405 (CVE-2026-111189),
+          #   PYSEC-2026-4406 (CVE-2026-120506): orjson <=3.13.0 (latest release; no patched
+          #   version exists yet). Pulled in only transitively by chromadb 1.5.9, which only
+          #   imports orjson in its HTTP client/server modules (fastapi/async_fastapi/
+          #   base_http_client/server.fastapi), never in PersistentClient or Phentrieve itself.
+          #   Remove once a patched orjson >3.13.0 ships.
           # The Transformers exceptions (PYSEC-2025-217, PYSEC-2026-2288/2289/2290) were
           # removed together with the JinaBert model: its pinned remote implementation imports
           # transformers.pytorch_utils.find_pruneable_heads_and_indices, which no longer exists
@@ -88,6 +94,9 @@ jobs:
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
             --ignore-vuln CVE-2026-45833 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406 \
             --no-deps --disable-pip
 
       - name: Run Bandit Security Scan
