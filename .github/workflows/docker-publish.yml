@@ -143,7 +143,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('trivy-api-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-api-results.sarif'
@@ -254,7 +254,7 @@ jobs:
         # DKL-DI-0005 is emitted from the upstream python:slim base image apt layer.
 
       - name: Upload Dockle API results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('dockle-api-results.sarif') != '' }}
         with:
           sarif_file: dockle-api-results.sarif
@@ -330,7 +330,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('trivy-frontend-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-frontend-results.sarif'
@@ -399,7 +399,7 @@ jobs:
           exit-code: 0  # Don't fail build, just report
 
       - name: Upload Dockle Frontend results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('dockle-frontend-results.sarif') != '' }}
         with:
           sarif_file: dockle-frontend-results.sarif
