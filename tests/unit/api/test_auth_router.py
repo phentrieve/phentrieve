@@ -195,8 +195,10 @@ def test_register_survives_email_send_failure(auth_client, monkeypatch, caplog):
         json={"email": "boom@ex.com", "password": _PASSWORD},
     )
     assert r.status_code == 201
-    # Operators still get a signal in the logs.
-    assert "boom@ex.com" in caplog.text
+    # Operators still get a signal in the logs, without the personal address.
+    assert "Failed to send account email (smtp_code=550)" in caplog.text
+    assert "SMTPRecipientsRefused" in caplog.text
+    assert "boom@ex.com" not in caplog.text
 
 
 def test_password_reset_survives_email_send_failure(auth_client, monkeypatch, caplog):
@@ -211,12 +213,14 @@ def test_password_reset_survives_email_send_failure(auth_client, monkeypatch, ca
 
     monkeypatch.setattr(auth_router, "get_email_sender", lambda: _BoomSender())
     caplog.set_level(logging.ERROR, logger="api.auth.router")
+    caplog.clear()
 
     r = auth_client.post(
         "/api/v1/auth/password-reset/request", json={"email": "a@ex.com"}
     )
     assert r.status_code == 200
-    assert "a@ex.com" in caplog.text
+    assert "SMTPException" in caplog.text
+    assert "a@ex.com" not in caplog.text
 
 
 def _login(client, email="a@ex.com", password=_PASSWORD):

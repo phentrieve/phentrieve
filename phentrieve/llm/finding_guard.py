@@ -74,7 +74,7 @@ def apply_ontology_guard(
         for term in terms:
             if use_legacy_default_guard:
                 if is_non_phenotypic_abnormality(term.term_id, active_guard_map):
-                    logger.info(
+                    logger.debug(
                         "ontology guard dropped non-phenotype term %s (%s)",
                         term.term_id,
                         term.label,
@@ -94,7 +94,7 @@ def apply_ontology_guard(
             elif decision.is_modifier_term and extract_modifiers:
                 modifier_candidates.append(term)
             else:
-                logger.info(
+                logger.debug(
                     "ontology guard dropped non-finding term %s (%s)",
                     term.term_id,
                     term.label,
@@ -118,7 +118,7 @@ def apply_ontology_guard(
                 and terms_are_colocated(mod_term, candidate)
             ]
             if len(targets) != 1:
-                logger.info(
+                logger.debug(
                     "ontology guard dropped modifier-as-finding %s (%s): targets=%d",
                     mod_term.term_id,
                     mod_term.label,

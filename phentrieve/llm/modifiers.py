@@ -140,7 +140,7 @@ class ModifierResolver:
         except Exception as exc:
             logger.warning(
                 "Modifier retrieval failed; continuing without modifiers: %s",
-                exc,
+                type(exc).__name__,
             )
             outcome.phase2a_seconds = round(time.perf_counter() - phase2a_start, 6)
             outcome.retrieval_failed = True
@@ -379,7 +379,7 @@ class ModifierResolver:
                         "Modifier mapping batch failed; continuing without LLM "
                         "mappings for %d modifier(s): %s",
                         len(batch),
-                        batch_error,
+                        type(batch_error).__name__,
                     )
                     for mod_item in batch:
                         llm_trace.append(

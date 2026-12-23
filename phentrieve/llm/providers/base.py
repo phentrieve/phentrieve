@@ -250,7 +250,7 @@ class LLMProvider(ABC):
                     attempt,
                     structured_retries + 1,
                     self.last_finish_reason,
-                    exc,
+                    type(exc).__name__,
                 )
                 current_output_tokens = next_output_tokens
 
@@ -394,7 +394,7 @@ class LLMProvider(ABC):
                     self.model_name,
                     extract_status(exc),
                     delay_seconds,
-                    exc,
+                    type(exc).__name__,
                 )
                 do_sleep(delay_seconds)
 

@@ -1038,7 +1038,12 @@ class Phase1Runner:
         except LLMRequestCancelledError:
             raise
         except Exception as exc:
-            logger.exception("Phase 1 structured extraction failed")
+            # No traceback or message: provider errors can quote the document.
+            logger.error(
+                "Phase 1 structured extraction failed: error=%s class=%s",
+                type(exc).__name__,
+                classify_phase1_failure(exc),
+            )
             phase_error = LLMPipelinePhaseError(
                 "phase1",
                 "Structured extraction failed",

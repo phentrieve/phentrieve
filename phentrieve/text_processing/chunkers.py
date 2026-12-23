@@ -9,6 +9,7 @@ The primary semantic chunking is handled by SlidingWindowSemanticSplitter in a s
 import logging
 import re
 from abc import ABC, abstractmethod
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 # Lazy imports for heavy dependencies
@@ -483,6 +484,20 @@ def _split_long_segment(text: str) -> list[str]:
     return parts
 
 
+@lru_cache(maxsize=128)
+def _has_sentence_rules(language: str) -> bool:
+    """Whether pysbd covers a language; cached, so it warns once per language."""
+    from pysbd.languages import LANGUAGE_CODES
+
+    if language in LANGUAGE_CODES:
+        return True
+    logger.warning(
+        "No pysbd sentence rules for lang '%s'. Using fallback sentence splitting.",
+        _sanitize(language),
+    )
+    return False
+
+
 class SentenceChunker(TextChunker):
     """
     Chunker that splits text into individual sentences using pysbd.
@@ -529,36 +544,36 @@ class SentenceChunker(TextChunker):
             return []
 
         norm_lang = normalize_language_code(lang)
-        try:
-            # Lazy import pysbd (loads 25+ language modules, adds 30ms to import time)
-            import pysbd
+        if _has_sentence_rules(norm_lang):
+            try:
+                # Lazy import pysbd (loads 25+ language modules, adds 30ms to import time)
+                import pysbd
 
-            segmenter = pysbd.Segmenter(language=norm_lang, clean=False)
-            sentences = segmenter.segment(text)
-            return [s.strip() for s in sentences if s.strip()]
-        except Exception as e:
-            logger.warning(
-                "pysbd error for lang '%s' on text '%s...': %s. "
-                "Using fallback sentence splitting.",
-                _sanitize(norm_lang),
-                _sanitize(text[:50]),
-                _sanitize(str(e)),
-            )
-            # Fallback method for sentence splitting
-            processed_lines = []
-            for line in text.split("\n"):
-                stripped_line = line.strip()
-                if stripped_line:
-                    if not stripped_line.endswith((".", "?", "!")):
-                        processed_lines.append(stripped_line + ".")
-                    else:
-                        processed_lines.append(stripped_line)
+                segmenter = pysbd.Segmenter(language=norm_lang, clean=False)
+                sentences = segmenter.segment(text)
+                return [s.strip() for s in sentences if s.strip()]
+            except Exception as e:
+                # Neither the text nor the message, which can quote it.
+                logger.warning(
+                    "pysbd error for lang '%s' on a text of %d chars: %s. "
+                    "Using fallback sentence splitting.",
+                    _sanitize(norm_lang),
+                    len(text),
+                    type(e).__name__,
+                )
+        # Fallback method for sentence splitting
+        processed_lines = []
+        for line in text.split("\n"):
+            stripped_line = line.strip()
+            if stripped_line:
+                if not stripped_line.endswith((".", "?", "!")):
+                    processed_lines.append(stripped_line + ".")
+                else:
+                    processed_lines.append(stripped_line)
 
-            text_for_fallback_splitting = " ".join(processed_lines)
-            sentences_raw = re.findall(
-                r"[^.?!]+(?:[.?!]|$)", text_for_fallback_splitting
-            )
-            return [s.strip() for s in sentences_raw if s.strip()]
+        text_for_fallback_splitting = " ".join(processed_lines)
+        sentences_raw = re.findall(r"[^.?!]+(?:[.?!]|$)", text_for_fallback_splitting)
+        return [s.strip() for s in sentences_raw if s.strip()]
 
 
 class FineGrainedPunctuationChunker(TextChunker):

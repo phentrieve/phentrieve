@@ -9,7 +9,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.errors import ServerErrorMiddleware
 
 import api.config as api_config
 import api.dependencies as dependencies
@@ -22,6 +21,7 @@ from api.dependencies import (
     get_dense_retriever_dependency,
     get_sbert_model_dependency,
 )
+from api.error_logging import LoggedServerErrorMiddleware, describe_exception
 from api.routers import (
     config_info_router,
     health,
@@ -259,11 +259,11 @@ def create_app() -> FastAPI:
         """Catch-all 500 handler so unhandled exceptions still conform to
         the ErrorResponse contract.
 
-        Logs the full traceback server-side and returns a generic
-        ``internal_server_error`` payload without leaking exception
-        internals to clients.
+        Logs the exception types and code locations server-side, never the
+        messages (they can quote clinical text), and returns a generic
+        ``internal_server_error`` payload to clients.
         """
-        logger.exception("Unhandled exception in request path: %s", type(exc).__name__)
+        logger.error("Unhandled exception in request path: %s", describe_exception(exc))
         body = ErrorResponse(
             status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             error="internal_server_error",
@@ -274,10 +274,10 @@ def create_app() -> FastAPI:
             content=body.model_dump(exclude_none=True),
         )
 
-    # Register ServerErrorMiddleware inside CORSMiddleware (add_middleware
+    # Register the server error middleware inside CORSMiddleware (add_middleware
     # wraps LIFO) so 500 responses still receive CORS headers.
     application.add_middleware(
-        ServerErrorMiddleware, handler=unhandled_exception_handler
+        LoggedServerErrorMiddleware, handler=unhandled_exception_handler
     )
     application.add_middleware(
         CORSMiddleware,
