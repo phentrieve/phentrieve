@@ -411,7 +411,7 @@ def test_single_query_benchmark(benchmark_data_dir, temp_results_dir, available_
         json.dump(
             [
                 {
-                    "input_text": "Krampfanfälle",
+                    "text": "Krampfanfälle",
                     "expected_hpo_ids": ["HP:0001250"],
                     "language": "de",
                 }
