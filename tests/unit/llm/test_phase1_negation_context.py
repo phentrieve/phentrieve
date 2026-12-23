@@ -289,7 +289,7 @@ def test_precomputed_extraction_groups_render_prompt_text() -> None:
 def test_rebuilt_large_groups_keep_prompt_text() -> None:
     pipeline = TwoPhaseLLMPipeline(provider=_CountingProvider(), tool_executor=None)
 
-    groups = pipeline._build_large_extraction_groups(
+    groups = pipeline._phase1_runner().build_large_groups(
         text=SOURCE,
         grounded_chunks=_dict_chunks(),
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),

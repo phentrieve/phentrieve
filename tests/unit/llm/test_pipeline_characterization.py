@@ -1,6 +1,7 @@
 import pytest
 
 import phentrieve.llm.pipeline as pipeline_module
+from phentrieve.llm.pipeline_retry import classify_phase1_failure
 from phentrieve.llm.prompts.loader import get_mapping_prompt, get_prompt
 from phentrieve.llm.provider import LLMProvider
 from phentrieve.llm.types import LLMPipelineConfig, LLMResponse
@@ -97,7 +98,7 @@ def test_phase1_extraction_shape_preserves_grounding_fields() -> None:
     )
     pipeline = pipeline_module.TwoPhaseLLMPipeline(provider=provider)
 
-    extracted, usage, request_count, debug = pipeline._extract_phase1_phenotypes(
+    extracted, usage, request_count, debug = pipeline._phase1_runner().extract(
         text="Patient has recurrent seizures since infancy.",
         grounded_chunks=[
             {
@@ -186,7 +187,7 @@ def test_phase2_mapping_batch_shape_uses_single_item_prompt() -> None:
     ],
 )
 def test_phase1_failure_classification_is_stable(exc: Exception, expected: str) -> None:
-    assert pipeline_module._classify_phase1_failure(exc) == expected
+    assert classify_phase1_failure(exc) == expected
 
 
 def test_mapping_trace_provenance_preserves_source_metadata() -> None:

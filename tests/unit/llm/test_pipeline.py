@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 import phentrieve.llm.pipeline as pipeline_module
 from phentrieve.llm import finding_guard
+from phentrieve.llm.phase1_runner import Phase1Runner
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_batch_mapping_prompt,
@@ -374,7 +375,7 @@ def test_phase1_returns_chunk_ids_and_evidence_text():
         provider=provider, tool_executor=FakeToolExecutor([])
     )
 
-    result = pipeline._extract_phase1_phenotypes(
+    result = pipeline._phase1_runner().extract(
         text="Patient had recurrent seizures.",
         grounded_chunks=[{"chunk_id": 1, "text": "Patient had recurrent seizures."}],
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),
@@ -402,7 +403,7 @@ def test_phase1_uses_legacy_schema_without_grounding() -> None:
         provider=provider, tool_executor=FakeToolExecutor([])
     )
 
-    result = pipeline._extract_phase1_phenotypes(
+    result = pipeline._phase1_runner().extract(
         text="Patient had recurrent seizures.",
         grounded_chunks=[],
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),
@@ -1939,9 +1940,8 @@ def test_pipeline_retries_only_failed_grouped_large_windows_in_grouped_small(
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
@@ -2162,13 +2162,12 @@ def test_two_phase_pipeline_grouped_phase1_keeps_stable_merge_order(mocker) -> N
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
-    extracted, _, _, _, _ = pipeline._extract_grouped_phase1_phenotypes(
+    extracted, _, _, _, _ = pipeline._phase1_runner().extract_groups(
         text="Clinical note.",
         grounded_chunks=[
             {"chunk_id": 1, "text": "Chunk one."},
@@ -2218,13 +2217,12 @@ def test_two_phase_pipeline_grouped_phase1_tracks_partial_failures_under_concurr
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
-    _, _, _, _, trace = pipeline._extract_grouped_phase1_phenotypes(
+    _, _, _, _, trace = pipeline._phase1_runner().extract_groups(
         text="Clinical note.",
         grounded_chunks=[
             {"chunk_id": 1, "text": "Chunk one."},
@@ -4788,7 +4786,7 @@ def test_phase1_grouped_cancels_queued_groups_on_cancellation(monkeypatch) -> No
     ]
     grounded_chunks = [{"chunk_id": i, "text": f"chunk {i}"} for i in range(1, 5)]
     with pytest.raises(pipeline_module.LLMRequestCancelledError):
-        pipeline._extract_grouped_phase1_phenotypes(
+        pipeline._phase1_runner().extract_groups(
             text="chunks",
             grounded_chunks=grounded_chunks,
             extraction_groups=extraction_groups,
