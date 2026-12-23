@@ -55,24 +55,26 @@ Calculate semantic similarity between two specific HPO terms:
 phentrieve similarity calculate HP:0001250 HP:0001251
 
 # Specify a different similarity formula
-phentrieve similarity calculate HP:0001250 HP:0001251 --formula resnik
+phentrieve similarity calculate HP:0001250 HP:0001251 --formula simple_resnik_like
 ```
 
 Available formulas:
 
 - `hybrid` (default): Phentrieve's custom hybrid approach
-- `resnik`: Resnik similarity
-- `lin`: Lin similarity
-- `jc`: Jiang-Conrath similarity
-- `ic`: Information Content only
+- `simple_resnik_like`: Score based on the depth of the lowest common ancestor
 
 ### Programmatic Usage
 
 ```python
-from phentrieve.similarity import calculate_similarity
+from phentrieve.evaluation.metrics import (
+    SimilarityFormula,
+    calculate_semantic_similarity,
+)
 
 # Calculate similarity between two HPO terms
-similarity = calculate_similarity("HP:0001250", "HP:0001251", formula="hybrid")
+similarity = calculate_semantic_similarity(
+    "HP:0001250", "HP:0001251", formula=SimilarityFormula.HYBRID
+)
 print(f"Similarity: {similarity}")
 ```
 

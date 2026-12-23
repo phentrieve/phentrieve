@@ -55,6 +55,8 @@ dependencies = [
     # Text processing (required for assertion detection in all CLI commands)
     "spacy>=3.8.0,<4.0.0",                  # spaCy 3.8+ supports NumPy 2.x and typer 0.16+
     "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+    "de_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/de_core_news_sm-3.8.0/de_core_news_sm-3.8.0-py3-none-any.whl",
+    "langdetect>=1.0.9",                    # Language auto-detection; without it German text is parsed as English and negation is lost
     "cachetools>=6.2.2",
 ]
 
@@ -67,8 +69,10 @@ api = [
     "fastapi>=0.137.2",  # Security: first release CI-validated against starlette>=1.3.1
     "uvicorn[standard]>=0.32.0",
     "python-dotenv>=1.0.0",
-    "langdetect>=1.0.9",  # language auto-detection for API text processing
-    "de_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/de_core_news_sm-3.8.0/de_core_news_sm-3.8.0-py3-none-any.whl",
+    # Accounts / authentication (api/auth), imported when PHENTRIEVE_AUTH_ENABLED=true
+    "pyjwt>=2.15.0",  # Security: GHSA-ffc3-869f-jxw9, GHSA-42vr-xj54-vc7v, GHSA-gvp8-978c-rx2q
+    "bcrypt>=5.0.0",
+    "email-validator>=2.3.0",  # pydantic EmailStr
 ]
 # MCP server dependencies (for Model Context Protocol integration)
 # Streamable HTTP only, built on the standalone FastMCP v3 framework
@@ -110,6 +114,7 @@ constraint-dependencies = [
     # Security floors for transitive dependencies (Dependabot advisories).
     # Pulled in via fastapi/starlette/mcp/uvicorn; pinned to the first patched
     # release so a future `uv lock` cannot regress below the fix.
+    "transformers>=5.25.0",      # GHSA-p9cj-vqc4-6qf6 / CVE-2026-145808 (`transformers serve` model pin bypass)
     "starlette>=1.3.1",          # form() DoS + SSRF / auth-bypass fixes
     "cryptography>=50.0.0",      # vulnerable OpenSSL in wheels + PKCS#7 Bleichenbacher oracle (GHSA-g6cj-pr64-35w5)
     "msgpack>=1.2.3",            # out-of-bounds read / crash on Unpacker reuse; CVE-2026-114613

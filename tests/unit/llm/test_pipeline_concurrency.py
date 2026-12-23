@@ -430,6 +430,7 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
     batch0_started = threading.Event()
     batch1_cancelled = threading.Event()
     batch0_finished = threading.Event()
+    waits: list[bool] = []
 
     def _cancelling_handler(
         call: dict[str, Any],
@@ -442,7 +443,7 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
             batch0_started.set()
             # Wait until sibling cancels, then finish briefly later so
             # shutdown(wait=True, cancel_futures=True) must join this thread.
-            batch1_cancelled.wait(timeout=2.0)
+            waits.append(batch1_cancelled.wait(timeout=10.0))
             time.sleep(0.05)
             batch0_finished.set()
             return (
@@ -451,7 +452,7 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
                 1,
             )
         if phrase == "left-sided":
-            batch0_started.wait(timeout=2.0)
+            waits.append(batch0_started.wait(timeout=10.0))
             batch1_cancelled.set()
             raise LLMRequestCancelledError("cancelled by caller")
         raise AssertionError(f"Queued batch {phrase!r} should have been cancelled")
@@ -462,7 +463,6 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
         modifier_mapping_batch_size=1,
     )
 
-    started_at = time.monotonic()
     with pytest.raises(LLMRequestCancelledError, match="cancelled by caller"):
         pipeline._resolve_modifiers(
             findings=findings,
@@ -473,10 +473,9 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
             profile=HPO_DEFAULT_PROFILE,
             guard_map=_GUARD_MAP,
         )
-    elapsed = time.monotonic() - started_at
 
     # shutdown(wait=True, cancel_futures=True) joins in-flight work cleanly
     # and cancels queued batches without hanging or leaking threads.
     assert batch0_finished.is_set()
-    assert elapsed < 1.5
+    assert waits == [True, True]  # both batches ran at the same time, no timeout
     assert set(started_phrases) == {"worsening", "left-sided"}

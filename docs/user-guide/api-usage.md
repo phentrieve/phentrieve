@@ -12,7 +12,7 @@ Local API development runs on `http://localhost:8734`.
 ### CLI example
 
 ```bash
-phentrieve text process --extraction-backend llm note.txt
+phentrieve text process --extraction-backend llm --input-file note.txt
 ```
 
 ### Standard backend

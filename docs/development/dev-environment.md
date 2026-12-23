@@ -41,9 +41,8 @@ make install-dev
 
 This runs `uv sync --all-extras`, which:
 - Creates a `.venv/` virtual environment automatically
-- Installs core dependencies
-- Installs API extras (FastAPI, ChromaDB)
-- Installs core text processing dependencies (spaCy models)
+- Installs core dependencies, including ChromaDB and the English and German spaCy models
+- Installs all extras (API, MCP server, LLM providers, and others)
 - Installs dev tools (Ruff, mypy, pytest)
 
 ### 2. Run Code Quality Checks
@@ -385,7 +384,7 @@ pytest -x
 
 - **Unit tests**: `tests/unit/` - Test individual functions/classes
 - **Integration tests**: `tests/integration/` - Test component interactions
-- **E2E tests**: `tests_new/e2e/` - Docker-based end-to-end tests
+- **E2E tests**: `tests/e2e/` - Docker-based end-to-end tests
 
 ### Writing Tests
 
@@ -483,10 +482,10 @@ make docker-down
 
 ```bash
 # Shell into API container
-docker exec -it phentrieve-api-1 /bin/bash
+docker compose exec phentrieve_api /bin/bash
 
 # Check API logs
-docker logs phentrieve-api-1 --tail 100 -f
+docker compose logs phentrieve_api --tail 100 -f
 
 # Check resource usage
 docker stats

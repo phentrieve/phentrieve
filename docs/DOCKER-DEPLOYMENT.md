@@ -46,8 +46,13 @@ Phentrieve provides Docker images with comprehensive security hardening for host
 - Linux, macOS, or Windows with WSL2
 
 **Network Ports**:
-- `8000` - API server (internal, proxied)
-- `8080` - Frontend (nginx, proxied)
+- `8000` - API server
+- `8080` - Frontend (nginx)
+
+`docker-compose.yml` publishes no ports on the host: a reverse proxy in the same Docker
+network forwards requests to the containers. For local use, add `docker-compose.dev.yml`,
+which publishes the API on 8001 and the frontend on 8080; see
+[Local Docker](deployment/local-docker.md).
 
 ---
 
@@ -67,6 +72,8 @@ cd phentrieve
 ```bash
 sudo ./scripts/setup-docker-volumes.sh
 ```
+
+The data directory itself must be writable as well: `sudo chown 10001:10001 /path/to/data`.
 
 **macOS/Windows users**: Skip this step (Docker Desktop handles permissions automatically).
 
@@ -92,7 +99,7 @@ PHENTRIEVE_HOST_DATA_DIR=/path/to/data
 PHENTRIEVE_HOST_HF_CACHE_DIR=/path/to/data/hf_cache
 
 # API configuration
-VITE_API_URL_PUBLIC=http://your-domain.com/api
+VITE_API_URL_PUBLIC=http://your-domain.com/api/v1
 
 # Network (for Nginx Proxy Manager integration)
 NPM_SHARED_NETWORK_NAME=npm_proxy_network
@@ -135,11 +142,9 @@ docker-compose logs -f
 # Check container health
 docker-compose ps
 
-# Test API
-curl http://localhost:8000/api/v1/health
-
-# Test frontend
-curl http://localhost:8080/health
+# Test API and frontend from inside the containers (no ports are published)
+docker compose exec phentrieve_frontend wget -qO- http://phentrieve_api:8000/api/v1/health
+docker compose exec phentrieve_frontend wget -qO- http://127.0.0.1:8080/health
 ```
 
 ---
@@ -164,18 +169,23 @@ The default image includes the BioLORD multi-vector bundle (~150MB), which provi
 
 ```bash
 # Uses default multi-vector bundle - no build args needed
-docker build -t phentrieve-api ./api
+docker build -t phentrieve-api -f api/Dockerfile .
 
 # Or specify a different bundle
 docker build \
-  --build-arg BUNDLE_URL="https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz" \
-  -t phentrieve-api ./api
+  --build-arg BUNDLE_URL="https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord.tar.gz" \
+  --build-arg BUNDLE_SHA256="8a58cc6c38c8ddbb279c18ade3a5728616e160662518593ef823f4b293b72ad0" \
+  -t phentrieve-api -f api/Dockerfile .
 ```
 
+`BUNDLE_SHA256` must be the checksum of the selected bundle, as listed in the
+`SHA256SUMS` file of the release. The build fails if it does not match. With Compose, set
+`PHENTRIEVE_BUNDLE_URL` and `PHENTRIEVE_BUNDLE_SHA256` in `.env.docker`.
+
 **Available bundles** (from [the dedicated data releases](https://github.com/phentrieve/phentrieve-data/releases)):
-- `phentrieve-data-v2026-06-23-biolord-multivec.tar.gz` - BioLORD multivector, recommended
-- `phentrieve-data-v2026-06-23-biolord.tar.gz` - BioLORD single-vector
-- `phentrieve-data-v2026-06-23-minimal.tar.gz` - HPO SQLite database only
+- `phentrieve-data-v2026-09-01-biolord-multivec.tar.gz` - BioLORD multivector, recommended
+- `phentrieve-data-v2026-09-01-biolord.tar.gz` - BioLORD single-vector
+- `phentrieve-data-v2026-09-01-minimal.tar.gz` - HPO SQLite database only
 
 The legacy `data-v2026-02-16` assets remain in the software repository. Set
 `PHENTRIEVE_DATA_RELEASE_REPOSITORY=phentrieve/phentrieve` only when a legacy
@@ -183,14 +193,14 @@ release must be installed.
 
 ### Mode 2: Build from Scratch
 
-Build indexes during image creation. Useful for custom models or air-gapped environments.
+Build indexes during image creation. Useful for custom models. The build downloads the HPO release and the model.
 
 ```bash
 docker build \
   --build-arg BUNDLE_URL="" \
   --build-arg BUILD_INDEXES=true \
   --build-arg BUILD_MODEL="FremyCompany/BioLORD-2023-M" \
-  -t phentrieve-api ./api
+  -t phentrieve-api -f api/Dockerfile .
 ```
 
 ### Mode 3: External Volume Mount
@@ -199,18 +209,24 @@ No embedded data - mount a volume containing pre-existing data at runtime.
 
 ```bash
 # Build without embedded data
-docker build --build-arg BUNDLE_URL="" -t phentrieve-api ./api
+docker build --build-arg BUNDLE_URL="" -t phentrieve-api -f api/Dockerfile .
 
 # Run with mounted data volume
 docker run -v /path/to/data:/phentrieve_data_mount phentrieve-api
 ```
+
+### Updating a Mounted Volume
+
+When an image with other embedded data starts, it updates the data directory and moves the
+previous data to `sync_backups/`. See
+[Data Management](deployment/data-management.md#updates-of-the-embedded-data).
 
 ### Creating Custom Bundles
 
 Use the CLI to create bundles for distribution:
 
 ```bash
-# Create bundle with BioLORD model
+# Create a multi-vector bundle (add --no-multi-vector for a single-vector bundle)
 phentrieve data bundle create --model "FremyCompany/BioLORD-2023-M" --output-dir ./bundles/
 
 # List available bundle configurations
@@ -250,7 +266,8 @@ sudo ./scripts/setup-docker-volumes.sh
 ```
 
 **What it does**:
-1. Creates required directories (`indexes/`, `hf_cache/`)
+1. Creates required directories (`indexes/`, `hf_cache/`) in `PHENTRIEVE_HOST_DATA_DIR`
+   (default: `./data`; pass the variable to `sudo`)
 2. Sets ownership to UID 10001:10001
 3. Validates permissions
 4. Provides next steps
@@ -364,7 +381,7 @@ services:
 **API Health Check**:
 ```yaml
 healthcheck:
-  test: ["CMD-SHELL", "curl -f http://localhost:8000/api/v1/health || exit 1"]
+  test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=5)\" || exit 1"]
   interval: 30s       # Check every 30 seconds
   timeout: 10s        # 10 second timeout
   retries: 5          # 5 retries before marking unhealthy
@@ -413,7 +430,7 @@ docker network create npm_proxy_network
 **3. Update environment**:
 ```bash
 # .env
-VITE_API_URL_PUBLIC=https://api.your-domain.com/api
+VITE_API_URL_PUBLIC=https://api.your-domain.com/api/v1
 NPM_SHARED_NETWORK_NAME=npm_proxy_network
 ```
 
@@ -819,10 +836,10 @@ docker-compose logs -f --tail=50
 
 ```bash
 # Test API health
-curl http://localhost:8000/api/v1/health
+docker compose exec phentrieve_frontend wget -qO- http://phentrieve_api:8000/api/v1/health
 
 # Test frontend
-curl http://localhost:8080/health
+docker compose exec phentrieve_frontend wget -qO- http://127.0.0.1:8080/health
 
 # Test a query (from your frontend URL)
 # Should not show CORS errors in browser console
@@ -895,7 +912,7 @@ docker-compose --env-file .env.docker up -d
 
 - [Docker Security Best Practices](https://docs.docker.com/develop/security-best-practices/)
 - [Nginx Proxy Manager Documentation](https://nginxproxymanager.com/)
-- [Phentrieve API Documentation](http://localhost:8000/docs)
+- API documentation: `/docs` on your API domain
 - [Phentrieve GitHub Repository](https://github.com/phentrieve/phentrieve)
 
 ---

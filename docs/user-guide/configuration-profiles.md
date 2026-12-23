@@ -25,7 +25,7 @@ profiles:
 Use it:
 
 ```bash
-phentrieve text process note.txt --profile high_recall_german
+phentrieve text process --input-file note.txt --profile high_recall_german
 phentrieve query "patient with seizures" --profile fast_query
 ```
 
@@ -38,10 +38,10 @@ Phentrieve resolves option values in this order (highest priority first):
 3. **Top-level `phentrieve.yaml`** - entries like `default_language: de`.
 4. **Fallback constants** - defaults baked into `phentrieve/config.py`.
 
-To see the resolved values for any invocation, add `--show-resolved-config`:
+To see the resolved values for any invocation, add `--show-resolved-config` before the command:
 
 ```bash
-phentrieve text process note.txt --profile high_recall_german --show-resolved-config
+phentrieve --show-resolved-config text process --input-file note.txt --profile high_recall_german
 ```
 
 ## Built-in Profiles

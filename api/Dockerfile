@@ -27,7 +27,7 @@ ARG SQLITE_SHA3_256=9b2b1e73f577def1d5b75c5541555a7f42e6e073ad19f7a9118478389c9b
 # MODE 1: Download pre-built bundle (DEFAULT - fastest, ~1-2 min)
 #   - Set BUNDLE_URL to the bundle download URL
 #   - Default: BioLORD bundle (recommended model with MRR@10: 0.823)
-#   docker build --build-arg BUNDLE_URL="https://..." .
+#   docker build --build-arg BUNDLE_URL="https://..." --build-arg BUNDLE_SHA256="..." .
 #
 # MODE 2: Build indexes from scratch (~10-20 min)
 #   - Set BUNDLE_URL="" and BUILD_INDEXES="true"
@@ -43,7 +43,10 @@ ARG SQLITE_SHA3_256=9b2b1e73f577def1d5b75c5541555a7f42e6e073ad19f7a9118478389c9b
 # Pre-built data bundle URL (Mode 1)
 # Default: BioLORD multivector bundle - recommended model/index.
 ARG BUNDLE_URL="https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz"
-ARG BUNDLE_SHA256=""
+# SHA-256 of that archive, from the SHA256SUMS file of the same data release. A mismatch
+# fails the build. When overriding BUNDLE_URL, pass the matching BUNDLE_SHA256 as well
+# (an explicitly empty value skips the check).
+ARG BUNDLE_SHA256="3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8"
 
 # Build indexes from scratch (Mode 2) - requires BUNDLE_URL=""
 ARG BUILD_INDEXES="false"
@@ -203,7 +206,8 @@ RUN set -euxo pipefail && \
         echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
         wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
         if [ -n "${BUNDLE_SHA256}" ]; then \
-            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c -; \
+            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c - || { \
+                echo "Bundle checksum mismatch: BUNDLE_SHA256 must match BUNDLE_URL" >&2; exit 1; }; \
         fi && \
         tar -xzf bundle.tar.gz && \
         rm bundle.tar.gz && \
@@ -244,16 +248,22 @@ RUN set -euxo pipefail && \
         echo "MODE 1: Download pre-built bundle ($BUNDLE_URL)" && \
         wget --progress=dot:giga -O bundle.tar.gz "$BUNDLE_URL" && \
         if [ -n "${BUNDLE_SHA256}" ]; then \
-            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c -; \
+            echo "${BUNDLE_SHA256}  bundle.tar.gz" | sha256sum -c - || { \
+                echo "Bundle checksum mismatch: BUNDLE_SHA256 must match BUNDLE_URL" >&2; exit 1; }; \
         fi && \
         tar -xzf bundle.tar.gz && \
         rm bundle.tar.gz && \
         ls -la /data/; \
     else \
+        # The entrypoint only syncs embedded data that has a manifest.json, so an
+        # image without one could never start on an empty volume.
         echo "MODE 2: Build indexes from scratch (Model: $BUILD_MODEL)" && \
         phentrieve data prepare && \
-        phentrieve index build --model "$BUILD_MODEL" && \
-        ls -la /data/; \
+        phentrieve index build --model-name "$BUILD_MODEL" && \
+        ls -la /data/ && \
+        for f in manifest.json hpo_data.db indexes/chroma.sqlite3; do \
+            test -s "/data/$f" || { echo "MODE 2 did not produce /data/$f" >&2; exit 1; }; \
+        done; \
     fi
 SHELL ["/bin/sh", "-c"]
 
@@ -274,24 +284,31 @@ LABEL org.opencontainers.image.title="Phentrieve API" \
       org.opencontainers.image.documentation="https://github.com/phentrieve/phentrieve/blob/main/README.md" \
       org.opencontainers.image.authors="Bernt Popp <bernt.popp@gmail.com>"
 
+# CI sets this to a new value on every run, so the package layer below is rebuilt instead
+# of being replayed from the registry build cache. Without it, a CVE fixed in Debian after
+# the layer was cached fails the image scan on every later build. Local builds keep the
+# default and the cached layer.
+ARG SECURITY_REFRESH=local
+
 # Install runtime dependencies and apply security updates.
 # gosu remains available for explicit root-run overrides; the default image
 # runs as the non-root phentrieve user below.
+# Separate statements under `set -e`: in an `a && b || true && c` chain, one `|| true`
+# hides the failure of everything before it, including the OpenSSL version guard.
 # hadolint ignore=DL3005,DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && \
+    set -eux; \
+    echo "Package refresh: ${SECURITY_REFRESH}"; \
+    apt-get update; \
     # Apply security updates to base image packages (addresses gpgv/GnuPG, libgnutls, openssl CVEs)
-    apt-get upgrade -y && \
-    # Explicitly force-upgrade the OpenSSL family. A warm registry build cache can
-    # otherwise pin a stale `apt-get upgrade` layer (e.g. openssl 3.5.9-1~deb13u1)
-    # and keep shipping it across rebuilds. Naming the packages here guarantees the
-    # latest published Debian security patch lands (3.5.10-1~deb13u1: CVE-2026-107494,
-    # CVE-2026-124709; 3.5.7-1~deb13u3: CVE-2026-75804, CVE-2026-84782 and friends;
+    apt-get upgrade -y; \
+    # Name the packages whose fixes we rely on, so a package held back by `upgrade` still
+    # lands (openssl 3.5.10-1~deb13u1: CVE-2026-107494, CVE-2026-124709;
+    # 3.5.7-1~deb13u3: CVE-2026-75804, CVE-2026-84782 and friends;
     # pcre2 10.46-1~deb13u3: CVE-2026-103111; apt 3.0.4: CVE-2026-109518;
     # zlib1g 1.3.1-1+deb13u1: CVE-2026-76844, CVE-2026-85091;
-    # libzstd1 1.5.7+dfsg-1+deb13u1: CVE-2026-124851),
-    # and editing this line busts the layer cache.
+    # libzstd1 1.5.7+dfsg-1+deb13u1: CVE-2026-124851).
     apt-get install -y --no-install-recommends --only-upgrade \
         openssl \
         libssl3t64 \
@@ -300,27 +317,28 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         apt \
         libapt-pkg7.0 \
         zlib1g \
-        libzstd1 \
-    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "3.5.10-1~deb13u1" \
-    && apt-get install -y --no-install-recommends \
+        libzstd1; \
+    # Fail the build if the patched OpenSSL did not arrive (e.g. from a stale mirror)
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "3.5.10-1~deb13u1"; \
+    apt-get install -y --no-install-recommends \
         ca-certificates \
         libgomp1 \
-        gosu \
-    && rm -rf /var/lib/apt/lists/* \
+        gosu; \
+    rm -rf /var/lib/apt/lists/*; \
     # Security hardening: Remove system SQLite to prevent Trivy false positives (CVE-2025-6965, CVE-2025-7458)
     # We compile SQLite 3.51.1 from source which includes all security fixes
     # The system libsqlite3 is unused since we set LD_LIBRARY_PATH=/usr/local/lib
-    && rm -f /usr/lib/*/libsqlite3.so* 2>/dev/null || true \
+    rm -f /usr/lib/*/libsqlite3.so*; \
     # Security hardening: Remove unnecessary setuid/setgid bits (CIS-DI-0008)
     # These are not needed for the API container runtime
-    && find /usr/bin /usr/sbin /bin /sbin -perm /6000 -type f -exec chmod a-s {} \; || true \
+    find /usr/bin /usr/sbin /bin /sbin -perm /6000 -type f -exec chmod a-s {} +; \
     # Remove vulnerable setuptools from base image system packages (CVE-2025-47273, CVE-2024-6345)
-    # The base python:3.11-slim-bookworm ships with setuptools 65.5.1 which has security vulnerabilities
+    # The base python image ships with an old setuptools which has security vulnerabilities
     # We use a clean virtual environment with upgraded setuptools, so system setuptools is not needed
-    && pip uninstall -y setuptools 2>/dev/null || true \
-    && rm -rf /usr/local/lib/python*/site-packages/setuptools* \
-              /usr/local/lib/python*/site-packages/_distutils_hack* \
-              /usr/local/lib/python*/site-packages/pkg_resources* 2>/dev/null || true
+    { pip uninstall -y setuptools || true; }; \
+    rm -rf /usr/local/lib/python*/site-packages/setuptools* \
+           /usr/local/lib/python*/site-packages/_distutils_hack* \
+           /usr/local/lib/python*/site-packages/pkg_resources*
 
 # Copy SQLite runtime libraries using --link for independent layer rebasing
 COPY --link --from=sqlite-builder /usr/local/lib/libsqlite3.* /usr/local/lib/
