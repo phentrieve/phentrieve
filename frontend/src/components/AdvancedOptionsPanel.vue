@@ -250,218 +250,17 @@
           </v-col>
         </v-row>
 
-        <v-row v-if="textProcessOptions.extractionBackend === 'llm'" dense>
-          <v-col cols="12" md="6" class="pa-1">
-            <v-select
-              :model-value="resolvedTextProcessOptions.llmMode"
-              :items="[
-                {
-                  title: t('queryInterface.advancedOptions.llmModes.twoPhase'),
-                  value: 'two_phase',
-                },
-              ]"
-              item-title="title"
-              item-value="value"
-              variant="outlined"
-              density="compact"
-              bg-color="surface"
-              color="primary"
-              hide-details
-              @update:model-value="
-                $emit('update:textProcessOptions', {
-                  ...textProcessOptions,
-                  llmMode: $event,
-                })
-              "
-            >
-              <template #label>
-                <span class="text-caption">{{ $t('queryInterface.advancedOptions.llmMode') }}</span>
-              </template>
-            </v-select>
-          </v-col>
-          <v-col cols="12" md="6" class="pa-1 d-flex align-center">
-            <v-tooltip
-              location="bottom"
-              :text="$t('queryInterface.tooltips.extractModifiers')"
-              :aria-label="$t('queryInterface.tooltips.extractModifiers')"
-            >
-              <template #activator="{ props }">
-                <v-switch
-                  v-bind="props"
-                  :model-value="Boolean(resolvedTextProcessOptions.extractModifiers)"
-                  :disabled="disabled"
-                  color="primary"
-                  inset
-                  density="compact"
-                  hide-details
-                  class="mt-0 pt-0"
-                  data-testid="extract-modifiers-switch"
-                  :aria-label="$t('queryInterface.accessibility.extractModifiersSwitch')"
-                  @update:model-value="
-                    $emit('update:textProcessOptions', {
-                      ...textProcessOptions,
-                      extractModifiers: Boolean($event),
-                    })
-                  "
-                >
-                  <template #label>
-                    <span class="text-caption">{{
-                      $t('queryInterface.advancedOptions.extractModifiers')
-                    }}</span>
-                  </template>
-                </v-switch>
-              </template>
-            </v-tooltip>
-          </v-col>
-        </v-row>
-        <v-alert
+        <LlmOptions
           v-if="textProcessOptions.extractionBackend === 'llm'"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="my-2"
-        >
-          {{ $t('queryInterface.advancedOptions.llmDisclosure') }}
-        </v-alert>
-
-        <div v-if="textProcessOptions.extractionBackend === 'standard'">
-          <v-row dense>
-            <v-col cols="12" md="6" class="pa-1">
-              <v-select
-                :model-value="chunkingStrategy"
-                :items="[
-                  'simple',
-                  'semantic',
-                  'detailed',
-                  'sliding_window',
-                  'sliding_window_cleaned',
-                  'sliding_window_punct_cleaned',
-                  'sliding_window_punct_conj_cleaned',
-                ]"
-                variant="outlined"
-                density="compact"
-                bg-color="surface"
-                color="primary"
-                hide-details
-                @update:model-value="$emit('update:chunkingStrategy', $event)"
-              >
-                <template #label>
-                  <span class="text-caption">{{
-                    $t('queryInterface.advancedOptions.chunkingStrategy')
-                  }}</span>
-                </template>
-              </v-select>
-            </v-col>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="windowSize"
-                :label="$t('queryInterface.advancedOptions.windowSize')"
-                :min="1"
-                @update:model-value="$emit('update:windowSize', $event)"
-              />
-            </v-col>
-          </v-row>
-
-          <v-row dense>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="stepSize"
-                :label="$t('queryInterface.advancedOptions.stepSize')"
-                :min="1"
-                @update:model-value="$emit('update:stepSize', $event)"
-              />
-            </v-col>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="chunkRetrievalThreshold"
-                :label="$t('queryInterface.advancedOptions.chunkThreshold')"
-                :step="0.01"
-                :min="0"
-                :max="1"
-                @update:model-value="$emit('update:chunkRetrievalThreshold', $event)"
-              />
-            </v-col>
-          </v-row>
-
-          <v-row dense>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="aggregatedTermConfidence"
-                :label="$t('queryInterface.advancedOptions.aggConfidence')"
-                :step="0.01"
-                :min="0"
-                :max="1"
-                @update:model-value="$emit('update:aggregatedTermConfidence', $event)"
-              />
-            </v-col>
-            <v-col cols="12" md="6" class="pa-1 d-flex align-center">
-              <v-switch
-                :model-value="noAssertionDetectionForTextProcess"
-                color="primary"
-                hide-details
-                density="compact"
-                inset
-                :true-value="false"
-                :false-value="true"
-                @update:model-value="$emit('update:noAssertionDetectionForTextProcess', $event)"
-              >
-                <template #label>
-                  <span class="text-caption">{{
-                    $t('queryInterface.advancedOptions.detectAssertions')
-                  }}</span>
-                </template>
-              </v-switch>
-            </v-col>
-          </v-row>
-
-          <v-row dense>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="splitThreshold"
-                :label="$t('queryInterface.advancedOptions.splitThreshold')"
-                :step="0.01"
-                :min="0"
-                :max="1"
-                @update:model-value="$emit('update:splitThreshold', $event)"
-              />
-            </v-col>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="minSegmentLength"
-                :label="$t('queryInterface.advancedOptions.minSegmentLength')"
-                :min="1"
-                @update:model-value="$emit('update:minSegmentLength', $event)"
-              />
-            </v-col>
-          </v-row>
-
-          <v-row dense>
-            <v-col cols="12" md="6" class="pa-1">
-              <NumberField
-                :model-value="numResultsPerChunk"
-                :label="$t('queryInterface.advancedOptions.numResultsPerChunk')"
-                :min="1"
-                @update:model-value="$emit('update:numResultsPerChunk', $event)"
-              />
-            </v-col>
-            <v-col cols="12" md="6" class="pa-1 d-flex align-center">
-              <v-switch
-                :model-value="topTermPerChunkForAggregation"
-                color="primary"
-                hide-details
-                density="compact"
-                inset
-                @update:model-value="$emit('update:topTermPerChunkForAggregation', $event)"
-              >
-                <template #label>
-                  <span class="text-caption">{{
-                    $t('queryInterface.advancedOptions.topTermPerChunk')
-                  }}</span>
-                </template>
-              </v-switch>
-            </v-col>
-          </v-row>
-        </div>
+          :options="resolvedTextProcessOptions"
+          :disabled="disabled"
+          @update="$emit('update:textProcessOptions', { ...textProcessOptions, ...$event })"
+        />
+        <StandardOptions
+          v-if="textProcessOptions.extractionBackend === 'standard'"
+          :options="panelProps"
+          @update="(name, value) => $emit(`update:${name}`, value)"
+        />
       </div>
     </v-sheet>
   </v-expand-transition>
@@ -474,7 +273,8 @@
  */
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import NumberField from './query/NumberField.vue';
+import LlmOptions from './query/LlmOptions.vue';
+import StandardOptions from './query/StandardOptions.vue';
 import {
   DEFAULT_AGGREGATED_TERM_CONFIDENCE,
   DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,

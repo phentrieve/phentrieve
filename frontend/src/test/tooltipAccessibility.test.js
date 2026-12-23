@@ -11,6 +11,7 @@ const tooltipFiles = [
   'src/components/PhenotypeCollectionPanel.vue',
   'src/components/QueryInterface.vue',
   'src/components/ResultItem.vue',
+  'src/components/query/LlmOptions.vue',
   'src/components/SimilarityScore.vue',
 ];
 
