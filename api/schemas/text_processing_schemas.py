@@ -185,7 +185,7 @@ class TextProcessingRequest(BaseModel):
         if normalized not in KNOWN_CHUNK_STRATEGIES:
             allowed = ", ".join(KNOWN_CHUNK_STRATEGIES)
             raise ValueError(
-                f"Unsupported chunking_strategy: {value!r}. Allowed values: {allowed}."
+                f"Unsupported chunking_strategy. Allowed values: {allowed}."
             )
         return normalized
 

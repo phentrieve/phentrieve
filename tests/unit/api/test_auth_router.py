@@ -483,10 +483,13 @@ def _request_reset(client, caplog, email="a@ex.com") -> str:
     return _link_token(caplog, "reset-password")
 
 
-def _confirm_reset(client, token, new_password="Br4ndNewPass"):
+_NEW_PASSWORD = "Br4ndNewPass"
+
+
+def _confirm_reset(client, token):
     return client.post(
         "/api/v1/auth/password-reset/confirm",
-        json={"token": token, "new_password": new_password},
+        json={"token": token, "new_password": _NEW_PASSWORD},
     )
 
 
@@ -500,7 +503,7 @@ def test_stale_device_after_password_reset_does_not_sign_out_the_new_session(
     assert _confirm_reset(auth_client, _request_reset(auth_client, caplog)).is_success
 
     r = auth_client.post(
-        "/api/v1/auth/login", json={"email": "a@ex.com", "password": "Br4ndNewPass"}
+        "/api/v1/auth/login", json={"email": "a@ex.com", "password": _NEW_PASSWORD}
     )
     assert r.status_code == 200
     new_session = auth_client.cookies.get("refresh_token")
