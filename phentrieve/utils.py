@@ -29,6 +29,8 @@ except ImportError:
     LANGDETECT_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+# Problems in phentrieve.yaml. The CLI switches it off and prints them itself.
+config_file_logger = logging.getLogger("phentrieve.config_file")
 
 # A hyphen that splits a word across a line break ("Haemo-\nglobin"), as in
 # text pasted from PDFs; it is dropped together with the line break. Shared by
@@ -390,9 +392,9 @@ def load_user_config() -> dict[str, Any]:
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         _last_config_check.errors.append(f"The file could not be read: {e}")
     for message in _last_config_check.warnings:
-        logger.warning("%s: %s", config_path, message)
+        config_file_logger.warning("%s: %s", config_path, message)
     if _last_config_check.errors:
-        logger.error(
+        config_file_logger.error(
             "Ignoring invalid settings in %s: %s",
             config_path,
             "; ".join(_last_config_check.errors),

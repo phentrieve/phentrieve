@@ -5,6 +5,7 @@ subcommands eagerly while lazily loading heavy command groups.
 """
 
 import importlib
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +14,11 @@ import typer
 from typer.core import TyperGroup
 from typer.main import get_command
 
+# Set before the imports below read phentrieve.yaml: _check_config_file() and
+# 'config validate' report its problems, once.
+logging.getLogger("phentrieve.config_file").disabled = True
+
+# ruff: noqa: E402
 # Falls back to pyproject.toml when the package metadata is not installed.
 from phentrieve import __version__
 
@@ -82,11 +88,18 @@ class _LazyTyperProxy(click.Group):
         return loaded.invoke(ctx)
 
 
-def _exit_on_invalid_config() -> None:
-    """Stop with a readable message if phentrieve.yaml has invalid settings."""
+def _check_config_file() -> None:
+    """Report problems in phentrieve.yaml and stop if a setting is invalid."""
     from phentrieve.utils import get_config_check, get_config_file_path
 
-    errors = get_config_check().errors
+    check = get_config_check()
+    for message in check.warnings:
+        typer.secho(
+            f"Warning: {get_config_file_path()}: {message}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    errors = check.errors
     if not errors:
         return
     typer.secho(
@@ -162,7 +175,7 @@ class _LazyRootGroup(TyperGroup):
         # Help and the `config` group must work with a broken phentrieve.yaml.
         asks_for_help = not set(rest).isdisjoint(ctx.help_option_names)
         if not (ctx.resilient_parsing or asks_for_help or name == "config"):
-            _exit_on_invalid_config()
+            _check_config_file()
         return name, command, rest
 
     def list_commands(self, ctx: click.Context) -> list[str]:
