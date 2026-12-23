@@ -114,7 +114,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            # A scheduled rebuild must not replace the image that a commit tag stands for
+            type=sha,enable=${{ github.event_name != 'schedule' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build API image (scan before push)
@@ -310,7 +311,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            # A scheduled rebuild must not replace the image that a commit tag stands for
+            type=sha,enable=${{ github.event_name != 'schedule' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build Frontend image (scan before push)

@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -124,8 +125,8 @@ def test_restart_with_the_same_bundle_changes_nothing(tmp_path, volume, image) -
 
 @pytest.mark.parametrize(
     "mounted",
-    [{"hpo_version": "v0"}, {}, {"model": "org/other"}],
-    ids=["new-hpo-version", "same-version-re-release", "other-model"],
+    [{"hpo_version": "v0"}, {}, {"hpo_version": "v0", "model": "org/other"}],
+    ids=["new-hpo-version", "same-version-re-release", "other-model-and-version"],
 )
 def test_a_different_bundle_is_applied_and_the_old_data_kept(
     mounted: dict[str, str], tmp_path, volume, image
@@ -170,20 +171,23 @@ def test_data_changed_after_a_sync_is_not_replaced_again(
     assert _origin(_backups(volume)[0]) == {"mine"}
 
 
+@pytest.mark.parametrize("created_by", ["phentrieve index build", "phentrieve"])
 @pytest.mark.parametrize(("hpo_version", "expected"), [("v1", "mine"), ("v0", "image")])
-def test_locally_built_index_is_kept_for_the_same_hpo_version(
-    hpo_version: str, expected: str, tmp_path, volume, image
+def test_operators_index_is_kept_for_the_same_hpo_version(
+    hpo_version: str, expected: str, created_by: str, tmp_path, volume, image
 ) -> None:
+    """Built here, or a published bundle for the model the API is configured to use."""
     shutil.rmtree(volume)
     _write_data(
         volume,
         "mine",
         hpo_version=hpo_version,
         model="org/mine",
-        created_by="phentrieve index build",
+        created_by=created_by,
     )
-    _boot(tmp_path)
+    result = _boot(tmp_path)
     assert _origin(volume) == {expected}
+    assert ("keeping it" in result.stdout) == (expected == "mine")
 
 
 def test_image_with_self_built_index_is_applied(tmp_path, volume, image) -> None:
@@ -203,7 +207,9 @@ def test_second_container_waits_for_a_running_sync(tmp_path, volume, image) -> N
     if flock is None:
         pytest.skip("flock is part of the image (util-linux) but missing here")
     log = tmp_path / "flock-args"
-    result = _boot(tmp_path, stubs={"flock": f'echo "$@" > "{log}"; exit 1'})
+    # -E names the exit code of a timeout, to tell it from other errors
+    stub = f'echo "$@" > "{log}"; [ "$1" = -E ] && exit "$2"'
+    result = _boot(tmp_path, stubs={"flock": stub})
     assert result.returncode == 1
     assert "Another container is still syncing" in result.stdout
     assert not (volume / "hpo_data.db").exists()
@@ -212,6 +218,15 @@ def test_second_container_waits_for_a_running_sync(tmp_path, volume, image) -> N
     # The lock must be released before the server replaces the entrypoint.
     probe = ("bash", "-c", f'{flock} -n "{volume}/.sync.lock" echo LOCK-FREE')
     assert "LOCK-FREE" in _boot(tmp_path, command=probe).stdout
+
+
+def test_volume_without_lock_support_still_starts(tmp_path, volume, image) -> None:
+    """Some network volumes answer flock with "No locks available"."""
+    result = _boot(tmp_path, stubs={"flock": "exit 71"})
+
+    assert "API-STARTED" in result.stdout
+    assert "continuing without" in result.stdout
+    assert _origin(volume) == {"image"}
 
 
 def test_only_the_cli_starts_without_data(tmp_path, volume) -> None:
@@ -258,6 +273,20 @@ def test_forced_sync_does_not_pile_up_backups(tmp_path, volume, image) -> None:
     assert len(_backups(volume)) == 1
 
 
+def test_forced_sync_without_indexes_does_not_pile_up_backups(
+    tmp_path, volume, image
+) -> None:
+    shutil.rmtree(image / "indexes")
+    for _ in range(3):
+        _boot(tmp_path, PHENTRIEVE_DATA_FORCE_SYNC="true")
+    assert _backups(volume) == []
+
+    # The first forced sync replaces other data, and that must be kept.
+    (volume / "manifest.json").write_text("{}", encoding="utf-8")
+    _boot(tmp_path, PHENTRIEVE_DATA_FORCE_SYNC="true")
+    assert len(_backups(volume)) == 1
+
+
 def test_failed_copy_leaves_the_mounted_data_in_place(tmp_path, volume, image) -> None:
     shutil.rmtree(volume)
     _write_data(volume, "old", hpo_version="v0")
@@ -268,36 +297,64 @@ def test_failed_copy_leaves_the_mounted_data_in_place(tmp_path, volume, image) -
     assert _backups(volume) == []
 
 
-_REAL_MV = shutil.which("mv") or "/bin/mv"
+def _break_rename(tmp_path: Path, call: int, fault: str) -> dict[str, str]:
+    """Stub python3 so that the *call*th rename of the entrypoint goes wrong."""
+    real = shutil.which("python3")
+    assert real is not None
+    count = tmp_path / "count"
+    action = {
+        "fails": "exit 1",
+        "killed-after": f'{real} "$@"; kill -9 $PPID; exit 1',
+    }[fault]
+    return {
+        "python3": f'case "$*" in *os.rename*) echo x >> "{count}"\n'
+        f'  if [ "$(wc -l < "{count}")" -eq {call} ]; then {action}; fi ;;\n'
+        f'esac\nexec {real} "$@"'
+    }
 
 
+_PREVIOUS_DATA: dict[str, list[str]] = {
+    "empty": [],
+    "without-manifest": ["hpo_data.db", "indexes"],
+    "with-manifest": ["hpo_data.db", "indexes", "manifest.json"],
+}
+
+
+# At most one probe, three renames into the backup and three into place
 @pytest.mark.parametrize("call", range(1, 8))
-@pytest.mark.parametrize("fault", ["fails", "killed-before", "killed-after"])
+@pytest.mark.parametrize("fault", ["fails", "killed-after"])
+@pytest.mark.parametrize("previous", _PREVIOUS_DATA)
 def test_interrupted_swap_never_loses_or_mixes_data(
-    fault: str, call: int, tmp_path, volume, image
+    previous: str, fault: str, call: int, tmp_path, volume, image
 ) -> None:
     """Break the Nth rename of the swap, then restart normally."""
     shutil.rmtree(volume)
     _write_data(volume, "old", hpo_version="v0", collections=("mine",))
-    count = tmp_path / "count"
-    action = {
-        "fails": "exit 1",
-        "killed-before": "kill -9 $PPID; exit 1",
-        "killed-after": f'{_REAL_MV} "$@"; kill -9 $PPID; exit 1',
-    }[fault]
-    stub = (
-        f'echo x >> "{count}"\n'
-        f'if [ "$(wc -l < "{count}")" -eq {call} ]; then {action}; fi\n'
-        f'exec {_REAL_MV} "$@"'
-    )
-    first = _boot(tmp_path, stubs={"mv": stub})
+    old_items = _PREVIOUS_DATA[previous]
+    for name in {"hpo_data.db", "indexes", "manifest.json"} - set(old_items):
+        path = volume / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    first = _boot(tmp_path, stubs=_break_rename(tmp_path, call, fault))
     if "API-STARTED" in first.stdout:
-        assert _origin(volume) in ({"old"}, {"image"})
+        origins = {
+            (volume / "hpo_data.db").read_text(encoding="utf-8"),
+            (volume / "indexes" / "origin").read_text(encoding="utf-8"),
+        }
+        assert origins in ({"old"}, {"image"})
+        assert (volume / "manifest.json").exists() == (
+            origins == {"image"} or "manifest.json" in old_items
+        )
     second = _boot(tmp_path)
 
     assert "API-STARTED" in second.stdout
     assert _origin(volume) == {"image"}
-    assert [_origin(backup) for backup in _backups(volume)] == [{"old"}]
+    if old_items:
+        (backup,) = _backups(volume)
+        assert sorted(path.name for path in backup.iterdir()) == old_items
+        assert (backup / "indexes" / "origin").read_text(encoding="utf-8") == "old"
+    else:
+        assert _backups(volume) == []
     assert not (volume / ".sync_in_progress").exists()
     assert not (volume / ".sync_staging").exists()
 
@@ -307,9 +364,31 @@ def test_interrupted_sync_is_rolled_back_even_when_sync_is_disabled(
 ) -> None:
     shutil.rmtree(volume)
     _write_data(volume, "old", hpo_version="v0")
-    kill = f'{_REAL_MV} "$@"; kill -9 $PPID'
-    _boot(tmp_path, stubs={"mv": kill})
+    (volume / "indexes").rename(volume / "store")
+    (volume / "indexes").symlink_to("store")  # dangles inside the backup directory
+    _boot(tmp_path, stubs=_break_rename(tmp_path, 5, "killed-after"))
+    assert not (volume / "indexes").exists()
     result = _boot(tmp_path, PHENTRIEVE_DATA_SYNC="false")
 
     assert "API-STARTED" in result.stdout
     assert _origin(volume) == {"old"}
+
+
+def test_backup_directory_on_another_filesystem_is_refused(
+    tmp_path, volume, image
+) -> None:
+    """A copy instead of a rename could be cut off and later restored as if complete."""
+    other = Path("/dev/shm")  # noqa: S108
+    if not other.is_dir() or other.stat().st_dev == tmp_path.stat().st_dev:
+        pytest.skip("no second filesystem")
+    shutil.rmtree(volume)
+    _write_data(volume, "old", hpo_version="v0")
+    with tempfile.TemporaryDirectory(dir=other) as backups:
+        (volume / "sync_backups").symlink_to(backups)
+        result = _boot(tmp_path)
+        assert list(Path(backups).iterdir()) == []
+
+    assert "on the same mount" in result.stdout
+    assert "API-STARTED" in result.stdout
+    assert _origin(volume) == {"old"}
+    assert not (volume / ".sync_probe").exists()

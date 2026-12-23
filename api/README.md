@@ -146,8 +146,8 @@ Optional limits, read from the environment:
 
 When running locally, API documentation is available at:
 
-- Swagger UI: `http://localhost:8734/docs`
-- ReDoc: `http://localhost:8734/redoc`
+- Swagger UI: `http://localhost:8734/api/v1/docs`
+- ReDoc: `http://localhost:8734/api/v1/redoc`
 
 ## Docker Deployment
 

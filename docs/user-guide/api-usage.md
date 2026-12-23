@@ -84,8 +84,8 @@ active tier and remaining count with `GET /api/v1/text/quota`. See
 
 When the API is running, the OpenAPI pages are available at:
 
-- Swagger UI: `http://localhost:8734/docs`
-- ReDoc: `http://localhost:8734/redoc`
+- Swagger UI: `http://localhost:8734/api/v1/docs`
+- ReDoc: `http://localhost:8734/api/v1/redoc`
 
 ## Profiles vs API
 

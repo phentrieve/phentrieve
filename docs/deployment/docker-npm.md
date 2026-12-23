@@ -75,9 +75,12 @@ The containers publish no ports on the host.
 
 !!! warning "Access logs of the proxy"
     `GET /api/v1/query/` is deprecated because the clinical text becomes part of the URL.
-    The Phentrieve containers do not log query strings, but Nginx Proxy Manager logs full
-    URLs by default. Use `POST /api/v1/query/`, as the web interface does, or disable
-    access logs for the API host with `access_log off;` in its advanced configuration.
+    Links to the web interface can also contain it (`/?text=...`). The Phentrieve
+    containers leave query strings out of their access logs, and the web interface tells
+    browsers not to send them in the `Referer` header; another client that sends one can
+    still put it into the nginx error log. Nginx Proxy Manager logs full URLs by default:
+    use `POST /api/v1/query/`, as the web interface does, or disable access logs for both
+    hosts with `access_log off;` in their advanced configuration.
 
 ## Updating the Deployment
 

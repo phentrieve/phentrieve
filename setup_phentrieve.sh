@@ -210,4 +210,4 @@ echo "    Once DNS is propagated and NPM is configured, run from Phentrieve proj
 echo "    $COMPOSE_COMMAND -f docker-compose.yml --env-file .env.docker up -d --build"
 
 echo -e "\nAccess Phentrieve via your configured frontend domain (e.g., $VITE_FRONTEND_URL_PUBLIC_VAL)."
-echo "API Swagger UI via its domain (e.g., $(echo $VITE_API_URL_PUBLIC_BASE)/docs)."
+echo "API Swagger UI via its domain (e.g., ${VITE_API_URL_PUBLIC_BASE}/api/v1/docs)."

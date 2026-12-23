@@ -124,11 +124,11 @@ stricter filtering again, raise the value.
 ### Output Formats
 
 ```bash
-# Output as JSON (default)
-phentrieve text process --output-format json "Patient text here..."
+# One JSON object per line (default)
+phentrieve text process --output-format json_lines "Patient text here..."
 
-# Output as CSV
-phentrieve text process --output-format csv "Patient text here..."
+# CSV list of the HPO terms
+phentrieve text process --output-format csv_hpo_list "Patient text here..."
 ```
 
 ## Example Output
