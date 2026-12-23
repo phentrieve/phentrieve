@@ -17,7 +17,7 @@ from phentrieve.llm.config import (
     DEFAULT_MIN_UNIQUE_CANDIDATES,
     DEFAULT_PHASE1_GROUP_MAX_WORKERS,
     DEFAULT_PHASE1_LARGE_GROUP_MAX_PROMPT_TOKENS,
-    DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS,
+    DEFAULT_PHASE1_MAX_CONSECUTIVE_FALLBACK_FAILURES,
     DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS,
     DEFAULT_QUERY_RESULTS_PER_PHRASE,
     DEFAULT_SIMILARITY_THRESHOLD,
@@ -632,7 +632,7 @@ class TwoPhaseLLMPipeline:
             large_group_max_prompt_tokens=max(
                 int(DEFAULT_PHASE1_LARGE_GROUP_MAX_PROMPT_TOKENS), 1
             ),
-            max_fallback_requests=DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS,
+            max_fallback_failures=DEFAULT_PHASE1_MAX_CONSECUTIVE_FALLBACK_FAILURES,
             max_truncation_retries=DEFAULT_GROUNDED_PHASE1_MAX_TRUNCATION_RETRIES,
             max_workers=resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS),
         )

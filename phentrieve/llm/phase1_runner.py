@@ -1,8 +1,8 @@
 """Phase 1: structured phenotype extraction with bounded fallbacks.
 
-A document is sent as one request, or as large groups when it is too long. A
-response that fails to parse is bisected (``extract_groups``) until the bad
-passage is isolated. Provider timeouts are never split into more requests.
+A document is sent as one request, or as large groups when it is too long. What
+fails is sent again in smaller groups (``FallbackPlanner``) until only the text
+that fails on its own is lost, or the provider fails too often in a row.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from phentrieve.llm.config import (
     DEFAULT_PHASE1_MAX_OUTPUT_TOKENS,
 )
 from phentrieve.llm.phase1_dedup import deduplicate_phase1_extractions
+from phentrieve.llm.phase1_fallback import FallbackPlanner
 from phentrieve.llm.pipeline_phase1 import (
     normalize_category,
     normalize_modifiers,
@@ -141,7 +142,7 @@ class Phase1Runner:
     provider: Any
     min_group_chunks: int
     large_group_max_prompt_tokens: int
-    max_fallback_requests: int
+    max_fallback_failures: int
     max_truncation_retries: int
     max_workers: int
 
@@ -198,6 +199,7 @@ class Phase1Runner:
                 ) = self._retry_groups(
                     mode=current_phase1_mode,
                     groups_trace=attempt_phase1_groups_trace,
+                    timeout_breaker=timeout_breaker,
                 )
                 if terminal_failure_class is not None:
                     terminal_exc = LLMPipelinePhaseError(
@@ -271,12 +273,16 @@ class Phase1Runner:
                     )
                 )
                 if current_phase1_mode == "ungrouped" and grounded_chunks:
+                    timeout_breaker.record(
+                        timed_out=failure_class == "provider_timeout"
+                    )
                     if self._can_split(failure_class):
                         current_phase1_mode, current_extraction_groups = (
                             self._plan_fallback(
                                 text=text,
                                 grounded_chunks=grounded_chunks,
                                 extraction_prompt=extraction_prompt,
+                                failure_class=failure_class,
                             )
                         )
                         phase1_fallback_count += 1
@@ -288,7 +294,9 @@ class Phase1Runner:
                         retained_groups_trace,
                         terminal_failure_class,
                     ) = self._retry_groups(
-                        mode=current_phase1_mode, groups_trace=exc.groups_trace
+                        mode=current_phase1_mode,
+                        groups_trace=exc.groups_trace,
+                        timeout_breaker=timeout_breaker,
                     )
                     if retry_groups and terminal_failure_class is None:
                         phase1_carried_groups_trace.extend(retained_groups_trace)
@@ -339,14 +347,23 @@ class Phase1Runner:
         text: str,
         grounded_chunks: list[dict[str, Any]],
         extraction_prompt: PromptTemplate,
+        failure_class: Phase1FailureClass,
     ) -> tuple[Phase1Mode, list[dict[str, Any]]]:
         """Choose the fallback after a failed ungrouped request.
 
         A single large group holding every chunk re-sends essentially the same
         request (only the list rendering differs), so it would repeat the
         failure, whether that was a truncation or an invalid response. In that
-        case go straight to bisecting it.
+        case, and after a timeout, go straight to smaller groups.
         """
+        whole_document = [
+            {
+                "chunk_ids": [int(chunk["chunk_id"]) for chunk in grounded_chunks],
+                "failure_class": failure_class,
+            }
+        ]
+        if failure_class == "provider_timeout":
+            return "grouped_small", whole_document
         try:
             large_groups = self.build_large_groups(
                 text=text,
@@ -362,7 +379,7 @@ class Phase1Runner:
                 "would resend all %d chunks as one group",
                 len(grounded_chunks),
             )
-            return "grouped_small", large_groups
+            return "grouped_small", whole_document
         return "grouped_large", large_groups
 
     def _retry_groups(
@@ -370,17 +387,17 @@ class Phase1Runner:
         *,
         mode: Phase1Mode,
         groups_trace: list[dict[str, Any]],
+        timeout_breaker: _TimeoutBreaker,
     ) -> tuple[
         list[dict[str, Any]],
         Phase1FailureClass,
         list[dict[str, Any]],
         Phase1FailureClass,
     ]:
-        """Failed groups to bisect, their class, the other groups, terminal class.
+        """Failed groups to split, their class, the other groups, terminal class.
 
-        A timed-out group is neither resent in parts (that multiplies the load on
-        a provider that does not answer) nor terminal: the other groups' findings
-        are kept and the group counts as unrecovered.
+        Once consecutive timeouts opened the breaker nothing is resent: the other
+        groups' findings are kept and the failed groups count as unrecovered.
         """
         if mode != "grouped_large":
             return [], None, list(groups_trace), None
@@ -391,12 +408,12 @@ class Phase1Runner:
                 retained_groups_trace.append(group)
                 continue
             failure_class = group.get("failure_class")
-            if self._can_split(failure_class):
-                retry_groups.append(group)
-                continue
-            if failure_class != "provider_timeout":
+            if not self._can_split(failure_class):
                 return [], None, list(groups_trace), failure_class
-            retained_groups_trace.append(group)
+            if timeout_breaker.is_open:
+                retained_groups_trace.append(group)
+            else:
+                retry_groups.append(group)
         return (
             retry_groups,
             retry_groups[0]["failure_class"] if retry_groups else None,
@@ -409,6 +426,7 @@ class Phase1Runner:
         return DEFAULT_PHASE1_FALLBACK_ENABLED and failure_class in {
             "structured_json_invalid",
             "structured_schema_validation_failed",
+            "provider_timeout",
         }
 
     def _run_mode(
@@ -480,7 +498,10 @@ class Phase1Runner:
                     grounded_chunks=grounded_chunks,
                     extraction_prompt=extraction_prompt,
                 )
-            return self.extract_groups(
+            run_groups = (
+                self._run_fallback if mode == "grouped_small" else self.extract_groups
+            )
+            return run_groups(
                 text=text,
                 grounded_chunks=grounded_chunks,
                 extraction_groups=extraction_groups,
@@ -488,7 +509,6 @@ class Phase1Runner:
                 capture_debug=capture_phase1_debug,
                 extract_modifiers=extract_modifiers,
                 timeout_breaker=timeout_breaker,
-                bisect_groups=mode == "grouped_small",
             )
         except LLMPipelinePhaseError as exc:
             if exc.elapsed_seconds is None:
@@ -516,18 +536,99 @@ class Phase1Runner:
         capture_debug: bool = False,
         extract_modifiers: bool = False,
         timeout_breaker: _TimeoutBreaker | None = None,
-        bisect_groups: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
-        """Extract from every group; with ``bisect_groups``, from their halves.
+        """Extract from every group; raise only when all of them fail."""
+        phase1_started = time.perf_counter()
+        breaker = timeout_breaker or _TimeoutBreaker()
+        extracted, usage, request_count, groups_trace, first_error = self._run_groups(
+            extraction_groups,
+            text=text,
+            grounded_chunks=grounded_chunks,
+            extraction_prompt=extraction_prompt,
+            capture_debug=capture_debug,
+            extract_modifiers=extract_modifiers,
+            retry_budget=None,
+            breaker=breaker,
+        )
+        return self._groups_result(
+            extracted=extracted,
+            usage=usage,
+            request_count=request_count,
+            elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
+            groups_trace=groups_trace,
+            first_error=first_error,
+            breaker=breaker,
+        )
 
-        ``bisect_groups`` takes groups whose request already failed, sends each
-        in two halves and keeps halving the parts that fail again, so one bad
-        passage costs a few requests instead of one per chunk pair. At most
-        ``max_fallback_requests`` groups are sent; groups beyond
-        that are recorded as failed.
+    @staticmethod
+    def _groups_result(
+        *,
+        extracted: list[dict[str, Any]],
+        usage: dict[str, int],
+        request_count: int,
+        elapsed_seconds: float,
+        groups_trace: list[dict[str, Any]],
+        first_error: LLMPipelinePhaseError | None,
+        breaker: _TimeoutBreaker,
+    ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
+        if groups_trace and not any(
+            group["status"] == "completed" for group in groups_trace
+        ):
+            error = LLMPipelinePhaseError(
+                "phase1",
+                "Structured extraction failed for all extraction groups",
+                usage=usage,
+                request_count=request_count,
+                elapsed_seconds=elapsed_seconds,
+                groups_trace=groups_trace,
+            )
+            if breaker.is_open:
+                # What ended the extraction, whatever the first group failed on.
+                error.failure_class = "provider_timeout"
+            raise error from first_error
+        return (
+            deduplicate_phase1_extractions(extracted),
+            usage,
+            request_count,
+            elapsed_seconds,
+            groups_trace,
+        )
+
+    def _run_fallback(
+        self,
+        *,
+        text: str,
+        grounded_chunks: list[dict[str, Any]],
+        extraction_groups: list[dict[str, Any]],
+        extraction_prompt,
+        capture_debug: bool = False,
+        extract_modifiers: bool = False,
+        timeout_breaker: _TimeoutBreaker | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
+        """Resend the chunks of failed groups in the groups ``FallbackPlanner`` picks.
+
+        Consecutive failures or timeouts end it early, so a provider that is down
+        does not cost a request per chunk; ``max_groups`` is a backstop. What was
+        not sent is recorded as failed.
         """
         phase1_started = time.perf_counter()
         breaker = timeout_breaker or _TimeoutBreaker()
+        chunk_lookup = {int(chunk["chunk_id"]): chunk for chunk in grounded_chunks}
+        # Copies: ``split_into`` belongs to this attempt, not to the failed one.
+        failed_groups = [dict(group) for group in extraction_groups]
+        planner = FallbackPlanner(
+            [(group_source_chunk_ids(group), group) for group in failed_groups],
+            min_chunks=self.min_group_chunks,
+            max_failures=self.max_fallback_failures,
+            after_timeout=any(
+                group.get("failure_class") == "provider_timeout"
+                for group in failed_groups
+            ),
+        )
+        max_groups = self.max_fallback_failures + 2 * sum(
+            len(group_source_chunk_ids(group)) for group in failed_groups
+        )
+        retry_budget = threading.Semaphore(self.max_truncation_retries)
         extracted: list[dict[str, Any]] = []
         usage: dict[str, int] = {
             "prompt_tokens": 0,
@@ -537,127 +638,89 @@ class Phase1Runner:
         request_count = 0
         groups_trace: list[dict[str, Any]] = []
         first_error: LLMPipelinePhaseError | None = None
-        send_budget = len(extraction_groups)
-        retry_budget: threading.Semaphore | None = None
-        pending = [dict(group) for group in extraction_groups]
-        if bisect_groups:
-            send_budget = self.max_fallback_requests
-            retry_budget = threading.Semaphore(self.max_truncation_retries)
-            pending = self._split_groups(
-                pending, grounded_chunks=grounded_chunks, first_group_id=1
-            )
 
-        while pending:
-            to_send, unsent = pending[:send_budget], pending[send_budget:]
-            send_budget -= len(to_send)
-            (
-                level_extracted,
-                level_usage,
-                level_requests,
-                level_trace,
-                level_error,
-            ) = self._run_groups(
-                to_send,
-                text=text,
-                grounded_chunks=grounded_chunks,
-                extraction_prompt=extraction_prompt,
-                capture_debug=capture_debug,
-                extract_modifiers=extract_modifiers,
-                retry_budget=retry_budget,
-                breaker=breaker,
+        while not breaker.is_open and (
+            planned := planner.next_groups(
+                min(self.max_workers, max_groups - len(groups_trace))
             )
-            extracted.extend(level_extracted)
-            usage = sum_usage_dicts(usage, level_usage)
-            request_count += level_requests
-            groups_trace.extend(level_trace)
-            groups_trace.extend(
-                self._skipped_group_trace(
-                    group,
-                    reason="request_budget",
-                    failure_class=group.get("failure_class"),
-                )
-                for group in unsent
-            )
-            first_error = first_error or level_error
-            if not bisect_groups or send_budget <= 0 or breaker.is_open:
-                break
-            pending = self._split_groups(
-                [
-                    group
-                    for group in level_trace
-                    if len(group["chunk_ids"]) > self.min_group_chunks
-                    and self._can_split(group.get("failure_class"))
-                ],
-                grounded_chunks=grounded_chunks,
-                first_group_id=len(groups_trace) + 1,
-            )
-
-        if extraction_groups and not any(
-            group["status"] == "completed" for group in groups_trace
         ):
-            raise LLMPipelinePhaseError(
-                "phase1",
-                "Structured extraction failed for all extraction groups",
-                usage=usage,
-                request_count=request_count,
-                elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
-                groups_trace=groups_trace,
-            ) from first_error
+            to_send: list[dict[str, Any]] = []
+            for planned_group in planned:
+                group_id = len(groups_trace) + len(to_send) + 1
+                planned_group.parent["split_into"].append(group_id)
+                to_send.append(
+                    {
+                        "group_id": group_id,
+                        "chunk_ids": planned_group.chunk_ids,
+                        "text": render_chunk_index(
+                            [
+                                chunk_lookup[chunk_id]
+                                for chunk_id in planned_group.chunk_ids
+                                if chunk_id in chunk_lookup
+                            ]
+                        ),
+                    }
+                )
+            sent_extracted, sent_usage, sent_requests, sent_trace, sent_error = (
+                self._run_groups(
+                    to_send,
+                    text=text,
+                    grounded_chunks=grounded_chunks,
+                    extraction_prompt=extraction_prompt,
+                    capture_debug=capture_debug,
+                    extract_modifiers=extract_modifiers,
+                    retry_budget=retry_budget,
+                    breaker=breaker,
+                )
+            )
+            extracted.extend(sent_extracted)
+            usage = sum_usage_dicts(usage, sent_usage)
+            request_count += sent_requests
+            groups_trace.extend(sent_trace)
+            first_error = first_error or sent_error
+            for planned_group, trace in zip(planned, sent_trace, strict=True):
+                if trace["status"] == "completed":
+                    planner.record_answered(planned_group)
+                    continue
+                failure_class = trace["failure_class"]
+                planner.record_failed(
+                    planned_group,
+                    trace,
+                    timed_out=failure_class == "provider_timeout",
+                    # Smaller requests do not cure a rejected key or model.
+                    split=failure_class
+                    not in {"provider_auth_error", "provider_config_error"},
+                )
 
-        return (
-            deduplicate_phase1_extractions(extracted),
-            usage,
-            request_count,
-            round(time.perf_counter() - phase1_started, 6),
-            groups_trace,
+        if breaker.is_open:
+            reason = "provider_timeouts"
+        elif planner.gave_up:
+            reason = "consecutive_failures"
+        else:
+            reason = "request_budget"
+        for unsent in planner.remaining():
+            group_id = len(groups_trace) + 1
+            unsent.parent["split_into"].append(group_id)
+            groups_trace.append(
+                self._skipped_group_trace(
+                    {"group_id": group_id, "chunk_ids": unsent.chunk_ids},
+                    reason=reason,
+                    failure_class=(
+                        "provider_timeout"
+                        if breaker.is_open
+                        else unsent.parent.get("failure_class")
+                    ),
+                )
+            )
+        return self._groups_result(
+            extracted=extracted,
+            usage=usage,
+            request_count=request_count,
+            elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
+            groups_trace=groups_trace,
+            first_error=first_error,
+            breaker=breaker,
         )
-
-    def _split_groups(
-        self,
-        failed_groups: list[dict[str, Any]],
-        *,
-        grounded_chunks: list[dict[str, Any]],
-        first_group_id: int,
-    ) -> list[dict[str, Any]]:
-        """Two halves per failed group, sharing one chunk for context.
-
-        A group of the minimum size comes back whole, to be sent once more (the
-        first request may have failed on its output budget). The halves are noted
-        on the failed group as ``split_into``.
-        """
-        chunk_lookup = {int(chunk["chunk_id"]): chunk for chunk in grounded_chunks}
-        min_chunks = self.min_group_chunks
-        overlap = 1 if min_chunks > 1 else 0
-        group_id_by_chunk_ids: dict[tuple[int, ...], int] = {}
-        parts: list[dict[str, Any]] = []
-        for failed in failed_groups:
-            chunk_ids = group_source_chunk_ids(failed)
-            halves = [chunk_ids]
-            if len(chunk_ids) > min_chunks:
-                middle = len(chunk_ids) // 2
-                halves = [chunk_ids[: middle + overlap], chunk_ids[middle:]]
-            failed["split_into"] = []
-            for half in halves:
-                key = tuple(half)
-                if key not in group_id_by_chunk_ids:
-                    group_id_by_chunk_ids[key] = first_group_id + len(parts)
-                    parts.append(
-                        {
-                            "group_id": group_id_by_chunk_ids[key],
-                            "chunk_ids": half,
-                            "text": render_chunk_index(
-                                [
-                                    chunk_lookup[chunk_id]
-                                    for chunk_id in half
-                                    if chunk_id in chunk_lookup
-                                ]
-                            ),
-                            "estimated_prompt_tokens": 0,
-                            "failure_class": failed.get("failure_class"),
-                        }
-                    )
-                failed["split_into"].append(group_id_by_chunk_ids[key])
-        return parts
 
     @staticmethod
     def _skipped_group_trace(
