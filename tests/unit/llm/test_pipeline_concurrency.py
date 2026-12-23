@@ -18,7 +18,10 @@ from phentrieve.llm.config import (
     resolve_llm_max_workers,
 )
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
-from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
+from phentrieve.llm.pipeline_retry import (
+    LLMPipelinePhaseError,
+    LLMRequestCancelledError,
+)
 from phentrieve.llm.types import LLMPhenotype, LLMPhenotypeEvidence
 from phentrieve.ontology_profiles import (
     HPO_CLINICAL_MODIFIER_ROOT,
@@ -479,3 +482,26 @@ def test_modifier_mapping_parallel_cancellation_cleans_up_without_hanging(
     assert batch0_finished.is_set()
     assert waits == [True, True]  # both batches ran at the same time, no timeout
     assert set(started_phrases) == {"worsening", "left-sided"}
+
+
+def test_a_failed_batch_reports_the_cost_of_every_batch_under_way() -> None:
+    all_started = threading.Barrier(3, timeout=10)
+
+    def _worker(cost: int) -> int:
+        all_started.wait()
+        if cost == 1:
+            return cost
+        raise LLMPipelinePhaseError(
+            "phase2b", "failed", usage={"total_tokens": cost}, request_count=cost
+        )
+
+    with pytest.raises(LLMPipelinePhaseError) as raised:
+        batching.run_indexed_batches(
+            [1, 10, 100],
+            _worker,
+            max_workers=3,
+            extract_usage=lambda cost: ({"total_tokens": cost}, cost),
+        )
+
+    assert raised.value.request_count == 111
+    assert raised.value.usage == {"total_tokens": 111}
