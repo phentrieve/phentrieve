@@ -124,6 +124,31 @@ class TestLocalBuild:
         assert result.exit_code == 0, result.output
         assert ("Rebuild it" in result.stderr) is warns
 
+    @pytest.mark.parametrize("multi_vector", [True, False])
+    def test_status_shows_the_directory_queries_read(
+        self, run, tmp_path, monkeypatch, multi_vector
+    ):
+        """One index type in the old default directory, the other model elsewhere."""
+        monkeypatch.delenv("PHENTRIEVE_DATA_ROOT_DIR")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        legacy = tmp_path / ".phentrieve" / "hpo_chroma_index"
+        legacy.mkdir(parents=True)
+        name = f"{COLLECTION}_multi" if multi_vector else COLLECTION
+        for index_dir, collection in (
+            (legacy, name),
+            (tmp_path / ".phentrieve" / "data" / "indexes", "another_model"),
+        ):
+            index_dir.mkdir(parents=True, exist_ok=True)
+            client = _open_client(index_dir)
+            client.create_collection(collection)
+            client.close()
+
+        result = run("data", "status")
+
+        assert result.exit_code == 0, result.output
+        assert f"Index directory: {legacy}\n" in result.stdout
+        assert f"• {name}\n" in result.stdout
+
     def test_status_and_bundle_list_name_the_collection(self, run, tmp_path):
         _database(tmp_path / "data", "v2026-09-01")
         run("index", "build", "--no-multi-vector")

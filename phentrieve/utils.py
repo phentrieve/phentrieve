@@ -291,12 +291,6 @@ def list_index_collections(index_dir: Path) -> set[str]:
     return names | {str(name) for (name,) in rows}
 
 
-def _has_index(index_dir: Path) -> bool:
-    return (index_dir / "chroma.sqlite3").is_file() or any(
-        index_dir.glob("*.vectors.npy")
-    )
-
-
 @functools.lru_cache(maxsize=8)
 def _warn_legacy_index_dir(legacy_dir: Path, current_dir: Path) -> None:
     """Warn once per process that indexes are read from the old default path."""
@@ -308,20 +302,13 @@ def _warn_legacy_index_dir(legacy_dir: Path, current_dir: Path) -> None:
     )
 
 
-def get_default_index_dir(collection_name: str | None = None) -> Path:
-    """Gets the default path for storing ChromaDB indexes.
+def get_build_index_dir() -> Path:
+    """Gets the default path in which new indexes are built.
 
     Prioritizes sources in this order:
     1. PHENTRIEVE_INDEX_DIR - specific index directory
     2. PHENTRIEVE_DATA_ROOT_DIR/indexes - subfolder of root data directory
     3. <data directory>/indexes, where 'data download' installs bundles
-
-    Earlier versions used ~/.phentrieve/hpo_chroma_index instead of (3). Indexes
-    that exist there keep working, with a warning.
-
-    Args:
-        collection_name: Collection about to be opened. When given, the
-            directory that holds it wins if both locations have indexes.
     """
     # Check for specific index directory environment variable
     env_specific = os.getenv("PHENTRIEVE_INDEX_DIR")
@@ -333,18 +320,33 @@ def get_default_index_dir(collection_name: str | None = None) -> Path:
     if env_root:
         return Path(env_root) / "indexes"
 
-    current_dir = get_default_data_dir() / "indexes"
-    legacy_dir = get_user_config_dir() / "hpo_chroma_index"
-    if not _has_index(legacy_dir):
+    return get_default_data_dir() / "indexes"
+
+
+def get_default_index_dir(collection_name: str | None = None) -> Path:
+    """Gets the default path from which vector indexes are read.
+
+    This is :func:`get_build_index_dir`, except for collections that exist only
+    in ~/.phentrieve/hpo_chroma_index, the default of earlier versions. Those keep
+    working, with a warning.
+
+    Args:
+        collection_name: Collection about to be opened. Without it, any
+            collection counts, so pass it whenever it is known.
+    """
+    current_dir = get_build_index_dir()
+    if os.getenv("PHENTRIEVE_INDEX_DIR") or os.getenv("PHENTRIEVE_DATA_ROOT_DIR"):
         return current_dir
-    if (
-        collection_name is not None
-        and _has_index(current_dir)
-        and (
-            collection_name in list_index_collections(current_dir)
-            or collection_name not in list_index_collections(legacy_dir)
-        )
-    ):
+
+    def is_installed(index_dir: Path) -> bool:
+        try:
+            collections = list_index_collections(index_dir)
+        except sqlite3.OperationalError:  # locked, so it is in use
+            return True
+        return collection_name in collections if collection_name else bool(collections)
+
+    legacy_dir = get_user_config_dir() / "hpo_chroma_index"
+    if is_installed(current_dir) or not is_installed(legacy_dir):
         return current_dir
     _warn_legacy_index_dir(legacy_dir, current_dir)
     return legacy_dir
@@ -474,9 +476,7 @@ def resolve_data_path(
         path = (
             Path(result).resolve() if result else Path.cwd()
         )  # Call function to get Path object
-        logger.debug(
-            f"Using default path from function {default_func.__name__}: {path}"
-        )
+        logger.debug(f"Using default path from function {default_func!r}: {path}")
         if ensure_exists:
             try:
                 os.makedirs(path, exist_ok=True)
@@ -493,6 +493,38 @@ def resolve_data_path(
         "or default function provided."
     )
     raise ValueError("Unable to resolve data path")
+
+
+def get_active_index_dir(collection_name: str) -> Path:
+    """Directory in which commands look for a collection by default."""
+    return resolve_data_path(
+        None,
+        "index_dir",
+        lambda: get_default_index_dir(collection_name),
+        ensure_exists=False,
+    )
+
+
+def select_installed_index_type(model_name: str, default_multi_vector: bool) -> bool:
+    """Return whether to use the multi-vector index of a model.
+
+    That is the default, unless only the other index type is installed.
+    """
+
+    def is_installed(multi_vector: bool) -> bool:
+        collection_name = generate_collection_name(model_name)
+        if multi_vector:
+            collection_name = f"{collection_name}_multi"
+        index_dir = get_active_index_dir(collection_name)
+        return collection_name in list_index_collections(index_dir)
+
+    try:
+        only_other = not is_installed(default_multi_vector) and is_installed(
+            not default_multi_vector
+        )
+    except sqlite3.OperationalError:  # locked: let the retriever report it
+        return default_multi_vector
+    return default_multi_vector is not only_other
 
 
 def generate_collection_name(model_name: str) -> str:

@@ -5,6 +5,7 @@ This module provides a high-level interface for running benchmark evaluations
 for HPO term retrieval, supporting both single-model and multi-model evaluations.
 """
 
+import functools
 import logging
 import os
 from pathlib import Path
@@ -17,15 +18,18 @@ from phentrieve.config import (
     DEFAULT_BENCHMARK_FILE,
     DEFAULT_DETAILED_SUBDIR,
     DEFAULT_MODEL,
+    DEFAULT_MULTI_VECTOR,
     DEFAULT_SUMMARIES_SUBDIR,
 )
 from phentrieve.data_processing.test_data_loader import create_sample_test_data
 from phentrieve.evaluation.runner import compare_models, run_evaluation
 from phentrieve.utils import (
+    generate_collection_name,
     get_default_data_dir,
     get_default_index_dir,
     get_default_results_dir,
     resolve_data_path,
+    select_installed_index_type,
 )
 
 # Set up logging
@@ -61,7 +65,7 @@ def orchestrate_benchmark(
     index_dir_override: str | None = None,
     results_dir_override: str | None = None,
     # Multi-vector parameters (Issue #136)
-    multi_vector: bool = False,
+    multi_vector: bool | None = False,
     aggregation_strategy: str = DEFAULT_AGGREGATION_STRATEGY,
     overwrite: bool = False,
     run_id: str | None = None,
@@ -83,7 +87,9 @@ def orchestrate_benchmark(
             an existing file is used unchanged
         trust_remote_code: Whether to trust remote code when loading the model
         similarity_formula: Formula to use for ontology semantic similarity calculation ('hybrid' or 'simple_resnik_like')
-        multi_vector: Use multi-vector index with component-level aggregation (Issue #136)
+        multi_vector: Use the multi-vector index with component-level aggregation, or
+            the single-vector index. None selects, for each model, the configured type
+            if it is installed and otherwise the other one.
         aggregation_strategy: Strategy for aggregating component scores in multi-vector mode
 
     Returns:
@@ -98,9 +104,6 @@ def orchestrate_benchmark(
     )
 
     # Resolve paths
-    index_dir = resolve_data_path(
-        index_dir_override, "index_dir", get_default_index_dir
-    )
     results_dir = resolve_data_path(
         results_dir_override, "results_dir", get_default_results_dir
     )
@@ -169,6 +172,22 @@ def orchestrate_benchmark(
         logger.info(f"Benchmarking model: {model_name}")
 
         try:
+            use_multi_vector = (
+                select_installed_index_type(model_name, DEFAULT_MULTI_VECTOR)
+                if multi_vector is None
+                else multi_vector
+            )
+            logger.info(
+                f"Using the {'multi' if use_multi_vector else 'single'}-vector index"
+            )
+            collection_name = generate_collection_name(model_name)
+            if use_multi_vector:
+                collection_name = f"{collection_name}_multi"
+            index_dir = resolve_data_path(
+                index_dir_override,
+                "index_dir",
+                functools.partial(get_default_index_dir, collection_name),
+            )
             results = run_evaluation(
                 model_name=model_name,
                 test_file=test_file,
@@ -180,7 +199,7 @@ def orchestrate_benchmark(
                 results_dir=results_dir,
                 index_dir=index_dir,
                 similarity_formula=similarity_formula,
-                multi_vector=multi_vector,
+                multi_vector=use_multi_vector,
                 aggregation_strategy=aggregation_strategy,
                 overwrite=overwrite,
                 run_id=run_id,

@@ -66,9 +66,65 @@ def test_directory_that_holds_the_collection_wins(home):
     assert utils.get_default_index_dir("neither") == current
 
 
-def test_empty_old_directory_is_ignored(home):
+def test_old_directory_without_collections_is_ignored(home, caplog):
+    """Failed queries of earlier versions left an empty database behind."""
+    current = home / "data" / "indexes"
     (home / "hpo_chroma_index").mkdir()
-    assert utils.get_default_index_dir() == home / "data" / "indexes"
+    assert utils.get_default_index_dir() == current
+    (home / "hpo_chroma_index").rmdir()
+
+    _index(home / "hpo_chroma_index")
+    assert utils.get_default_index_dir() == current
+    assert utils.get_default_index_dir("a") == current
+    assert caplog.records == []
+
+
+def test_current_directory_wins_when_no_collection_is_named(home):
+    legacy = _index(home / "hpo_chroma_index", "old")
+    current = _index(home / "data" / "indexes")
+    assert utils.get_default_index_dir() == legacy
+    _index(home / "data2", "new").rename(current / "x")
+    (current / "chroma.sqlite3").write_bytes(
+        (current / "x" / "chroma.sqlite3").read_bytes()
+    )
+    assert utils.get_default_index_dir() == current
+
+
+def test_index_in_use_counts_as_installed(home, monkeypatch):
+    def locked(index_dir):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(utils, "list_index_collections", locked)
+    assert utils.get_default_index_dir("a") == home / "data" / "indexes"
+
+
+def test_new_indexes_are_never_built_in_the_old_directory(home):
+    _index(home / "hpo_chroma_index", "old")
+    assert utils.get_build_index_dir() == home / "data" / "indexes"
+
+
+@pytest.mark.parametrize("default", [True, False])
+@pytest.mark.parametrize(
+    ("legacy", "current", "expected"),
+    [
+        ((), (), None),
+        (("m",), ("m_multi",), None),
+        ((), ("m",), False),
+        ((), ("m_multi",), True),
+        (("m",), (), False),
+        (("m",), ("other_multi",), False),
+        (("m_multi",), ("other",), True),
+    ],
+)
+def test_index_type_follows_what_is_installed(
+    home, monkeypatch, default, legacy, current, expected
+):
+    """``expected=None``: both types or none are installed, so the default counts."""
+    monkeypatch.setattr(utils, "generate_collection_name", lambda model: model)
+    _index(home / "hpo_chroma_index", *legacy)
+    _index(home / "data" / "indexes", *current)
+    chosen = utils.select_installed_index_type("m", default)
+    assert chosen is (default if expected is None else expected)
 
 
 def test_environment_overrides_the_old_location(home, monkeypatch, tmp_path):

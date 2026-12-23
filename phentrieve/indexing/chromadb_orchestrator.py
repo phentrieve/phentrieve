@@ -29,8 +29,8 @@ from phentrieve.embeddings import (
 )
 from phentrieve.indexing.chromadb_indexer import build_chromadb_index
 from phentrieve.utils import (
+    get_build_index_dir,
     get_default_data_dir,
-    get_default_index_dir,
     resolve_data_path,
 )
 
@@ -172,9 +172,7 @@ def orchestrate_index_building(
         return False
 
     # Resolve index directory path based on priority: CLI > Config > Default
-    index_dir = resolve_data_path(
-        index_dir_override, "index_dir", get_default_index_dir
-    )
+    index_dir = resolve_data_path(index_dir_override, "index_dir", get_build_index_dir)
     logging.info(f"Using index directory: {index_dir}")
     os.makedirs(index_dir, exist_ok=True)
 

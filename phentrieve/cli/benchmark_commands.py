@@ -13,7 +13,6 @@ from phentrieve.benchmark.extraction_cli import app as extraction_app
 from phentrieve.benchmark.llm_cli import app as llm_app
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
-    DEFAULT_MULTI_VECTOR,
     DEFAULT_SIMILARITY_FORMULA,
     DEFAULT_SIMILARITY_THRESHOLD,
 )
@@ -112,15 +111,16 @@ def run_benchmarks(
         ),
     ] = DEFAULT_SIMILARITY_FORMULA,
     multi_vector: Annotated[
-        bool,
+        bool | None,
         typer.Option(
             "--multi-vector/--no-multi-vector",
             help=(
                 "Benchmark the multi-vector index with component-level aggregation, "
-                "or the single-vector index"
+                "or the single-vector index. Default: the configured type if it is "
+                "installed for the model, otherwise the other one"
             ),
         ),
-    ] = DEFAULT_MULTI_VECTOR,
+    ] = None,
     aggregation_strategy: Annotated[
         str,
         typer.Option(

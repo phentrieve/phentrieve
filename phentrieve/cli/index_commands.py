@@ -47,8 +47,8 @@ def _record_index(
     from phentrieve.data_processing.bundle_packager import write_local_manifest
     from phentrieve.utils import (
         generate_collection_name,
+        get_build_index_dir,
         get_default_data_dir,
-        get_default_index_dir,
         resolve_data_path,
     )
 
@@ -56,7 +56,7 @@ def _record_index(
         data_dir_option, "data_dir", get_default_data_dir, ensure_exists=False
     )
     index_dir = resolve_data_path(
-        index_dir_option, "index_dir", get_default_index_dir, ensure_exists=False
+        index_dir_option, "index_dir", get_build_index_dir, ensure_exists=False
     )
     suffix = "_multi" if multi_vector else ""
     collections = [f"{generate_collection_name(name)}{suffix}" for name in model_names]

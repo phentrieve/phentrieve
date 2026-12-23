@@ -12,7 +12,7 @@ from typing import Annotated
 
 import typer
 
-from phentrieve.cli.utils import active_index_dir, warn_if_index_unused
+from phentrieve.cli.utils import warn_if_index_unused
 from phentrieve.config import DEFAULT_MULTI_VECTOR
 
 # Create the Typer app for this command group
@@ -446,8 +446,10 @@ def data_status(
     )
     from phentrieve.utils import (
         generate_collection_name,
+        get_active_index_dir,
         get_default_data_dir,
         list_index_collections,
+        select_installed_index_type,
     )
 
     target_dir = Path(data_dir) if data_dir else get_default_data_dir()
@@ -467,10 +469,11 @@ def data_status(
         typer.secho("✗ Database: Not found", fg=typer.colors.RED)
 
     # Check for indexes
+    collection_name = generate_collection_name(DEFAULT_MODEL)
+    if select_installed_index_type(DEFAULT_MODEL, DEFAULT_MULTI_VECTOR):
+        collection_name = f"{collection_name}_multi"
     index_dir = (
-        target_dir / "indexes"
-        if data_dir
-        else active_index_dir(generate_collection_name(DEFAULT_MODEL))
+        target_dir / "indexes" if data_dir else get_active_index_dir(collection_name)
     )
     typer.echo(f"Index directory: {index_dir}")
     try:
