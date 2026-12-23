@@ -319,7 +319,8 @@
     "cancel": "Annuleren",
     "empty": "Geen overeenkomende HPO-termen gevonden",
     "loading": "Zoeken…",
-    "scoreLabel": "Score"
+    "scoreLabel": "Score",
+    "assertionUncertain": "Onzeker"
   },
   "resultsDisplay": {
     "title": "Geëxtraheerde HPO-termen",

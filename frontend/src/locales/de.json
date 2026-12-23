@@ -319,7 +319,8 @@
     "cancel": "Abbrechen",
     "empty": "Keine passenden HPO-Begriffe gefunden",
     "loading": "Suche läuft …",
-    "scoreLabel": "Wert"
+    "scoreLabel": "Wert",
+    "assertionUncertain": "Unsicher"
   },
   "resultsDisplay": {
     "title": "Extrahierte HPO-Begriffe",

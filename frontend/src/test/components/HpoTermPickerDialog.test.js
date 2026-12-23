@@ -59,6 +59,25 @@ describe('HpoTermPickerDialog', () => {
     });
   });
 
+  it.each([
+    ['uncertain', 'uncertain'],
+    ['unknown', null],
+  ])('keeps the assertion %s when only the term changes', async (assertion, pressed) => {
+    const wrapper = mountDialog({
+      assertion,
+      candidates: [{ hpo_id: 'HP:0001518', label: 'Small for gestational age', similarity: 0.74 }],
+    });
+    await wrapper.vm.$nextTick();
+    const active = [...document.querySelectorAll('[aria-pressed="true"]')];
+    expect(active.map((button) => button.dataset.testid)).toEqual(
+      pressed ? [`hpo-picker-${pressed}`] : []
+    );
+    document.querySelector('[data-testid="hpo-candidate"]').click();
+    await wrapper.vm.$nextTick();
+    document.querySelector('[data-testid="hpo-picker-submit"]').click();
+    expect(wrapper.emitted('submit')[0][0].assertion).toBe(assertion);
+  });
+
   it('submits the negated assertion when the negated toggle is chosen', async () => {
     const wrapper = mountDialog({
       mode: 'add',

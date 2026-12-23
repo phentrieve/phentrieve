@@ -319,7 +319,8 @@
     "cancel": "Cancelar",
     "empty": "No se encontraron términos HPO coincidentes",
     "loading": "Buscando…",
-    "scoreLabel": "Puntuación"
+    "scoreLabel": "Puntuación",
+    "assertionUncertain": "Incierto"
   },
   "resultsDisplay": {
     "title": "Términos HPO extraídos",
