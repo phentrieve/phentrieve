@@ -8,6 +8,13 @@ without affecting users who don't enable it.
 
 The feature is opt-in. Default behavior is unchanged.
 
+!!! warning "No effect with the built-in chunking strategies"
+
+    All built-in strategies already contain a sentence step, so their chunks hold
+    one sentence or less and cannot be subdivided. The feature only does something
+    with a custom pipeline (`--config-file` with a `chunking_pipeline` list) whose
+    chunks span several sentences, for example `paragraph` alone.
+
 ## When to Enable
 
 Enable adaptive re-chunking when:
@@ -85,6 +92,11 @@ before the response is adapted. It has four steps per recursion level:
    the sub-chunks together cover every sentence of the parent. If only one
    sub-chunk remains, the parent is kept (no useful subdivision).
 
+   Assertion and family context are detected again for each sentence, and a
+   sub-chunk never mixes sentences that differ in either. "She denies headache.
+   She has ataxia." gives one negated and one affirmed sub-chunk, even if one of
+   them is shorter than `min_chunk_chars`.
+
 3. **Query and gate**: All accepted child chunks are queried in a single
    batched `query_batch` call. For each parent, the score-improvement gate
    compares the parent's `top_1` to the best child's `top_1`. Subdivisions
@@ -108,7 +120,7 @@ findings of relatives stay out of the patient's terms.
 | `quality_threshold` | `0.55` | top-1 similarity floor. Encoder-calibrated for BioLORD. |
 | `margin_threshold` | `0.03` | Minimum top-1 minus top-2 distance. |
 | `max_depth` | `2` | Recursion cap (depth-1 = subdivide once, depth-2 = subdivide children). |
-| `min_chunk_chars` | `30` | Sub-chunks shorter than this are merged with a neighbour. |
+| `min_chunk_chars` | `30` | Sub-chunks shorter than this are merged with a neighbour of the same assertion status and person. |
 | `max_sentences_per_subchunk` | `3` | Sliding-window size in sentences. |
 | `overlap_sentences` | `1` | Sentence-level overlap between windows. |
 | `score_improvement_gate` | `0.05` | Children below this top-1 lift over the parent are reverted. |
