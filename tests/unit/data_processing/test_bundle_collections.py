@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -159,6 +160,94 @@ class TestInstall:
         extract_bundle(bundle, target)
         manifest = extract_bundle(bundle, target)
         _verify_bundle_checksums(manifest, target)
+
+    def test_other_index_type_of_the_model_is_replaced_but_kept(
+        self, bundle, tmp_path, caplog
+    ):
+        target = tmp_path / "target"
+        _collections(target / "indexes", DEFAULT_MODEL)
+        (target / "indexes" / "chroma.sqlite3").rename(tmp_path / "db")
+        with sqlite3.connect(tmp_path / "db") as connection:
+            connection.execute("UPDATE collections SET name = ?", (f"{BIOLORD}_multi",))
+        connection.close()
+        (tmp_path / "db").rename(target / "indexes" / "chroma.sqlite3")
+
+        manifest = extract_bundle(bundle, target)
+
+        assert list_index_collections(target / "indexes") == {BIOLORD}
+        _verify_bundle_checksums(manifest, target)
+        (kept,) = target.glob("indexes.previous-*")
+        assert list_index_collections(kept) == {f"{BIOLORD}_multi"}
+        assert str(kept) in caplog.text
+        assert not list(target.glob(".bundle_backup_*"))
+
+        # Nothing else is left behind once the type stays the same
+        extract_bundle(bundle, target)
+        assert list(target.glob("indexes.previous-*")) == [kept]
+
+    @pytest.mark.parametrize("stop_at", range(1, 7))
+    @pytest.mark.parametrize("after_move", [False, True])
+    def test_interruption_keeps_the_live_data(
+        self, bundle, tmp_path, monkeypatch, stop_at, after_move
+    ):
+        target = tmp_path / "target"
+        _database(target, "v2025-03-03")
+        _collections(target / "indexes", DEFAULT_MODEL)
+        (target / "manifest.json").write_text("{}")
+        before = {
+            path.relative_to(target): path.read_bytes()
+            for path in target.rglob("*")
+            if path.is_file()
+        }
+        calls = 0
+
+        def interrupt(move):
+            def wrapped(source, destination, *args):
+                nonlocal calls
+                calls += 1
+                if calls == stop_at and not after_move:
+                    raise KeyboardInterrupt
+                result = move(source, destination, *args)
+                if calls == stop_at:
+                    raise KeyboardInterrupt
+                return result
+
+            return wrapped
+
+        module = "phentrieve.data_processing.bundle_packager"
+        monkeypatch.setattr(f"{module}.shutil.move", interrupt(shutil.move))
+        monkeypatch.setattr(f"{module}.os.replace", interrupt(os.replace))
+        with pytest.raises(KeyboardInterrupt):
+            extract_bundle(bundle, target)
+
+        assert calls >= stop_at
+        assert {
+            path.relative_to(target): path.read_bytes()
+            for path in target.rglob("*")
+            if path.is_file()
+        } == before
+
+    def test_backup_is_kept_when_the_rollback_fails(
+        self, bundle, tmp_path, monkeypatch, caplog
+    ):
+        target = tmp_path / "target"
+        _collections(target / "indexes", DEFAULT_MODEL)
+        move = shutil.move
+
+        def broken_move(source, destination, *args):
+            if ".bundle_backup_" in str(destination):
+                return move(source, destination, *args)
+            raise OSError("disk full")
+
+        monkeypatch.setattr(
+            "phentrieve.data_processing.bundle_packager.shutil.move", broken_move
+        )
+        with pytest.raises(OSError, match="disk full"):
+            extract_bundle(bundle, target)
+
+        (backup,) = target.glob(".bundle_backup_*")
+        assert list_index_collections(backup / "indexes") == {BIOLORD}
+        assert str(backup) in caplog.text
 
     def test_download_is_refused_before_it_starts(self, tmp_path, mocker):
         target = tmp_path / "target"

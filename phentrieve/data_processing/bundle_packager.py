@@ -22,6 +22,7 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -328,8 +329,13 @@ def _keep_only_collection(index_dir: Path, collection_name: str) -> None:
             shutil.rmtree(path)
 
 
-def refuse_collection_loss(index_dir: Path, bundle_collections: set[str]) -> None:
-    """Raise if installing a bundle would delete collections it does not contain."""
+def refuse_collection_loss(index_dir: Path, bundle_collections: set[str]) -> set[str]:
+    """Raise if installing a bundle would delete the index of another model.
+
+    Returns the other collections that the bundle replaces: the single-vector
+    index of a model whose multi-vector index is installed, or the reverse. It is
+    not a reason to refuse, but the caller must keep a copy.
+    """
     try:
         lost = list_index_collections(index_dir) - bundle_collections
     except sqlite3.OperationalError as error:
@@ -337,12 +343,17 @@ def refuse_collection_loss(index_dir: Path, bundle_collections: set[str]) -> Non
             f"The vector index in {index_dir} is in use ({error}). Stop the process "
             "that uses it and try again."
         ) from error
-    if lost:
+    bundle_models = {name.removesuffix("_multi") for name in bundle_collections}
+    other_models = {
+        name for name in lost if name.removesuffix("_multi") not in bundle_models
+    }
+    if other_models:
         raise BundleInstallError(
             f"Installing this bundle would delete other vector indexes in "
-            f"{index_dir}: {', '.join(sorted(lost))}. Use --force to replace them, "
-            "or --data-dir to install the bundle elsewhere."
+            f"{index_dir}: {', '.join(sorted(other_models))}. Use --force to replace "
+            "them, or --data-dir to install the bundle elsewhere."
         )
+    return lost
 
 
 def write_local_manifest(
@@ -651,7 +662,9 @@ def extract_bundle(
     Extraction and checksum verification run inside a sibling staging directory
     before replacing live files so a corrupt archive or failed upgrade never
     corrupts existing data. The bundle replaces the whole ``indexes`` directory,
-    so it is refused if that would delete collections the bundle does not contain.
+    so it is refused if that would delete the index of another model. If only the
+    other index type of the same model is replaced, the previous directory is kept
+    as ``indexes.previous-<time>``. An interrupted or failed swap is rolled back.
 
     Args:
         bundle_path: Path to bundle tar.gz file
@@ -663,7 +676,7 @@ def extract_bundle(
         Manifest from extracted bundle
 
     Raises:
-        BundleInstallError: If other collections would be deleted
+        BundleInstallError: If the index of another model would be deleted
         ValueError: If checksum verification fails
     """
     target_dir = Path(target_dir)
@@ -674,6 +687,8 @@ def extract_bundle(
     staging_dir = Path(tempfile.mkdtemp(prefix=".bundle_stage_", dir=str(target_dir)))
     backup_dir: Path | None = None
     replaced: list[tuple[Path, Path | None]] = []
+    replaced_index_type: set[str] = set()
+    live_data_in_backup = False
     try:
         with tarfile.open(bundle_path, "r:gz") as tar:
             # Use data filter for security (prevents path traversal attacks)
@@ -691,49 +706,69 @@ def extract_bundle(
 
         staged_indexes = staging_dir / "indexes"
         if staged_indexes.is_dir() and not force:
-            refuse_collection_loss(
+            replaced_index_type = refuse_collection_loss(
                 target_dir / "indexes", list_index_collections(staged_indexes)
             )
 
         backup_dir = Path(
             tempfile.mkdtemp(prefix=".bundle_backup_", dir=str(target_dir))
         )
+        live_data_in_backup = True
         try:
             for item in sorted(staging_dir.iterdir(), key=lambda p: p.name):
                 dest = target_dir / item.name
                 backup_path: Path | None = None
                 if dest.exists() or dest.is_symlink():
                     backup_path = backup_dir / item.name
-                    shutil.move(str(dest), str(backup_path))
-                # Record before placing the new item so rollback always restores
-                # backed-up live data even if placing the replacement fails.
+                # Record before moving anything, so that rollback also covers an
+                # interruption (Ctrl-C) between two steps.
                 replaced.append((dest, backup_path))
+                if backup_path is not None:
+                    shutil.move(str(dest), str(backup_path))
                 if dest.suffix in {".db", ".sqlite3"}:
                     for sidecar_suffix in ("-wal", "-shm"):
                         sidecar = dest.with_name(dest.name + sidecar_suffix)
                         if sidecar.exists() or sidecar.is_symlink():
                             sidecar_backup = backup_dir / sidecar.name
-                            shutil.move(str(sidecar), str(sidecar_backup))
                             replaced.append((sidecar, sidecar_backup))
+                            shutil.move(str(sidecar), str(sidecar_backup))
                 if item.is_file() or item.is_symlink():
                     os.replace(item, dest)
                 else:
                     shutil.move(str(item), str(dest))
-        except Exception:
+        except BaseException:
             for dest, backup_path in reversed(replaced):
+                if backup_path is not None and not (
+                    backup_path.exists() or backup_path.is_symlink()
+                ):
+                    continue  # interrupted before the live item was moved
                 if dest.exists() or dest.is_symlink():
                     if dest.is_dir() and not dest.is_symlink():
                         shutil.rmtree(dest, ignore_errors=True)
                     else:
                         dest.unlink(missing_ok=True)
-                if backup_path is not None and (
-                    backup_path.exists() or backup_path.is_symlink()
-                ):
+                if backup_path is not None:
                     shutil.move(str(backup_path), str(dest))
+            live_data_in_backup = False
             raise
+        if replaced_index_type:
+            kept = target_dir / f"indexes.previous-{time.strftime('%Y%m%d-%H%M%S')}"
+            shutil.move(str(backup_dir / "indexes"), str(kept))
+            logger.warning(
+                "The bundle replaces %s. The previous indexes were moved to %s: "
+                "delete that directory, or set PHENTRIEVE_INDEX_DIR to use them.",
+                ", ".join(sorted(replaced_index_type)),
+                kept,
+            )
+        live_data_in_backup = False
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
-        if backup_dir is not None:
+        if live_data_in_backup:
+            logger.error(
+                "Installation was interrupted. Previous data was left in %s",
+                backup_dir,
+            )
+        elif backup_dir is not None:
             shutil.rmtree(backup_dir, ignore_errors=True)
 
     logger.info(

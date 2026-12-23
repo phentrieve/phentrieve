@@ -64,8 +64,9 @@ Indexes are stored in `<data directory>/indexes` unless `PHENTRIEVE_INDEX_DIR` o
 `~/.phentrieve/hpo_chroma_index`; indexes there are still found, with a warning.
 
 `phentrieve data download` installs a multi-vector bundle if one is published for the
-model. It stops if that would delete other indexes in the data directory; pass `--force`
-to replace them.
+model. It stops if that would delete the index of another model in the data directory; pass
+`--force` to replace it. If only the other index type of the same model is replaced, the
+previous indexes are moved to `indexes.previous-<time>` in the data directory.
 
 ### Interactive Querying
 
@@ -137,16 +138,22 @@ phentrieve text process "..." \
 
 Example JSON Lines output:
 ```json
-{"chunk_index":0,"chunk_text":"Patient has arachnodactyly","assertion":"affirmed","matches":[{"hpo_id":"HP:0001166","label":"Arachnodactyly","score":0.89}]}
-{"chunk_index":1,"chunk_text":"no scoliosis","assertion":"negated","matches":[{"hpo_id":"HP:0002650","label":"Scoliosis","score":0.92}]}
+{"id":"HP:0002650","name":"Scoliosis","score":0.99,"confidence":0.99,"assertion_status":"negated","chunks":[1],"rank":1}
+{"id":"HP:0001166","name":"Arachnodactyly","score":0.94,"confidence":0.94,"assertion_status":"affirmed","chunks":[0],"rank":2}
+{"chunk_results":[{"chunk_idx":0,"chunk_text":"Patient has arachnodactyly","matches":[{"id":"HP:0001166","name":"Arachnodactyly","score":0.94,"assertion_status":"affirmed"}]}]}
 ```
+
+There is one line per HPO term found in the text (shortened here), then a line with the
+matches of each chunk under `chunk_results`. Earlier versions named that key
+`aggregated_hpo_terms`. Findings about other people follow on lines of their own under
+`family_history_findings` and `other_person_findings`.
 
 #### Text Processing Options
 
 - `--min-confidence`: Minimum similarity score threshold (0.0-1.0, default: 0.3)
 - `--top-term-per-chunk`: Return only the highest-scoring HPO term per chunk (boolean)
 - `--strategy`: Chunking strategy (see above)
-- `--language`: Text language for accurate processing (en, de, es, fr, nl)
+- `--language`: Text language (en, de, es, fr, nl). Default: detected, see [Precedence](./configuration-profiles.md#precedence)
 - `--output-format`: Output format (json_lines, rich_json_summary, csv_hpo_list)
 - `--profile`, `-P`: Apply a named profile from `phentrieve.yaml`. See [Configuration Profiles](./configuration-profiles.md).
 
