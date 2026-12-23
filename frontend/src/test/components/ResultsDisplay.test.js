@@ -186,4 +186,47 @@ describe('AdvancedOptionsPanel', () => {
     );
     expect(llmModeSelect).toBeDefined();
   });
+
+  describe('for a query about somebody', () => {
+    async function mountFor(experiencer) {
+      const component = (await import('../../components/ResultsDisplay.vue')).default;
+      return mount(component, {
+        props: {
+          responseData: {
+            query_assertion_status: 'affirmed',
+            ...(experiencer === undefined ? {} : { query_experiencer: experiencer }),
+            results: [{ hpo_id: 'HP:0002650', label: 'Scoliosis', similarity: 0.9 }],
+          },
+        },
+        global: { plugins: [vuetify, i18n] },
+      });
+    }
+
+    it.each([
+      ['family_history', 'Family history', 'not about the patient'],
+      ['other', 'Other people', 'not about the patient'],
+      ['unknown', 'Person unclear', 'not clear'],
+      ['a_new_value', 'Person unclear', 'not clear'],
+    ])('other than the patient (%s), says so and offers no adding', async (value, title, hint) => {
+      const wrapper = await mountFor(value);
+      const notice = wrapper.get('[data-testid="query-other-person"]').text();
+      expect(notice).toContain(title);
+      expect(notice).toContain(hint);
+      expect(wrapper.text()).toContain('Scoliosis');
+      expect(wrapper.find('.add-btn').exists()).toBe(false);
+    });
+
+    it.each([['proband'], [null], [undefined]])(
+      'who is the patient or not told (%s), adds results as before',
+      async (value) => {
+        const wrapper = await mountFor(value);
+        expect(wrapper.find('[data-testid="query-other-person"]').exists()).toBe(false);
+        await wrapper.get('.add-btn').trigger('click');
+        expect(wrapper.emitted('add-to-collection')[0][0]).toMatchObject({
+          hpo_id: 'HP:0002650',
+          assertion_status: 'affirmed',
+        });
+      }
+    );
+  });
 });

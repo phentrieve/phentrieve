@@ -136,7 +136,8 @@
       "copied": "{count} HPO-ID's gekopieerd",
       "clearConfirm": "Klik nogmaals om alles te wissen",
       "markExcluded": "Markeren als uitgesloten (afwezig)",
-      "markPresent": "Markeren als aanwezig"
+      "markPresent": "Markeren als aanwezig",
+      "leftOutOfPhenopacket": "Niet opgenomen in het Phenopacket, omdat aanwezig noch afwezig: {terms}"
     },
     "advancedOptions": {
       "title": "Geavanceerde opties",
@@ -315,7 +316,10 @@
     },
     "current": "Actueel",
     "historical": "Voorgeschiedenis",
-    "conflictingReports": "Tegenstrijdige vermeldingen. Ook vermeld als: {reports}"
+    "conflictingReports": "Tegenstrijdige vermeldingen. Ook vermeld als: {reports}",
+    "notPatientHint": "Deze resultaten gaan niet over de patiënt en kunnen daarom niet aan de verzameling worden toegevoegd.",
+    "personUnclear": "Persoon onduidelijk",
+    "personUnclearHint": "Het is niet duidelijk of deze resultaten over de patiënt gaan. Zoek alleen naar de bevinding van de patiënt om ze toe te voegen."
   },
   "logViewer": {
     "title": "Applicatielogboeken",

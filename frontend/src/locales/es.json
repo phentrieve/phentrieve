@@ -136,7 +136,8 @@
       "copied": "{count} ID HPO copiados",
       "clearConfirm": "Haga clic de nuevo para borrar todo",
       "markExcluded": "Marcar como excluido (ausente)",
-      "markPresent": "Marcar como presente"
+      "markPresent": "Marcar como presente",
+      "leftOutOfPhenopacket": "No se incluye en el Phenopacket por no constar como presente ni ausente: {terms}"
     },
     "advancedOptions": {
       "title": "Opciones avanzadas",
@@ -315,7 +316,10 @@
     },
     "current": "Actual",
     "historical": "Antecedente",
-    "conflictingReports": "Datos contradictorios. También consta como: {reports}"
+    "conflictingReports": "Datos contradictorios. También consta como: {reports}",
+    "notPatientHint": "Estos resultados no se refieren al paciente, por lo que no se pueden añadir a la colección.",
+    "personUnclear": "Persona no determinada",
+    "personUnclearHint": "No está claro que estos resultados se refieran al paciente. Para añadirlos, busque solo el hallazgo del paciente."
   },
   "logViewer": {
     "title": "Registros de la aplicación",

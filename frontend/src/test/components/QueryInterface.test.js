@@ -347,6 +347,7 @@ describe('QueryInterface (characterization)', () => {
     it('are told apart by their findings once their text is gone', async () => {
       const { wrapper, store } = await mountWithTurns(
         { type: 'query', response: { ...hit('Scoliosis'), query_assertion_status: 'negated' } },
+        { type: 'query', response: { ...hit('Epilepsy'), query_experiencer: 'family_history' } },
         {
           response: {
             aggregated_hpo_terms: [
@@ -362,7 +363,7 @@ describe('QueryInterface (characterization)', () => {
       );
       const summaries = () =>
         wrapper.findAll('.turn-summary__text').map((summary) => summary.text());
-      expect(summaries()).toEqual(['note 2', 'note 1', 'note 0']);
+      expect(summaries()).toEqual(['note 3', 'note 2', 'note 1', 'note 0']);
 
       // As after a reload
       store.queryHistory.forEach((item) => {
@@ -373,8 +374,9 @@ describe('QueryInterface (characterization)', () => {
       await flushPromises();
       expect(summaries()).toEqual([
         expect.stringContaining('not shown again after a reload'),
-        // An absent finding must not read as a present one
+        // An absent finding, or one of a relative, must not read as present in the patient
         'Seizure, Ataxia, Hypotonia (Negated)',
+        'Epilepsy (Family history)',
         'Scoliosis (Negated)',
       ]);
     });

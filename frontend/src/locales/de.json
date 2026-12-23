@@ -136,7 +136,8 @@
       "copied": "{count} HPO-IDs kopiert",
       "clearConfirm": "Erneut klicken, um alles zu löschen",
       "markExcluded": "Als ausgeschlossen markieren (nicht vorhanden)",
-      "markPresent": "Als vorhanden markieren"
+      "markPresent": "Als vorhanden markieren",
+      "leftOutOfPhenopacket": "Nicht im Phenopacket enthalten, da weder vorhanden noch ausgeschlossen: {terms}"
     },
     "advancedOptions": {
       "title": "Erweiterte Optionen",
@@ -315,7 +316,10 @@
     },
     "current": "Aktuell",
     "historical": "Anamnestisch",
-    "conflictingReports": "Widersprüchliche Angaben. Auch angegeben als: {reports}"
+    "conflictingReports": "Widersprüchliche Angaben. Auch angegeben als: {reports}",
+    "notPatientHint": "Diese Ergebnisse betreffen nicht den Patienten und können daher nicht zur Sammlung hinzugefügt werden.",
+    "personUnclear": "Person unklar",
+    "personUnclearHint": "Es ist nicht klar, ob diese Ergebnisse den Patienten betreffen. Um sie hinzuzufügen, suchen Sie nur nach dem Befund des Patienten."
   },
   "logViewer": {
     "title": "Anwendungsprotokolle",

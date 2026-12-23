@@ -136,7 +136,8 @@
       "copied": "Copied {count} HPO IDs",
       "clearConfirm": "Click again to clear all",
       "markExcluded": "Mark as excluded (absent)",
-      "markPresent": "Mark as present"
+      "markPresent": "Mark as present",
+      "leftOutOfPhenopacket": "Not part of the Phenopacket, because neither present nor absent: {terms}"
     },
     "advancedOptions": {
       "title": "Advanced options",
@@ -315,7 +316,10 @@
     },
     "current": "Current",
     "historical": "Historical",
-    "conflictingReports": "Conflicting reports. Also reported as: {reports}"
+    "conflictingReports": "Conflicting reports. Also reported as: {reports}",
+    "notPatientHint": "These results are not about the patient, so they cannot be added to the collection.",
+    "personUnclear": "Person unclear",
+    "personUnclearHint": "It is not clear that these results are about the patient. To add them, search for the patient's finding on its own."
   },
   "errors": {
     "api": {
