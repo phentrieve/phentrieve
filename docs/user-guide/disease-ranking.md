@@ -112,7 +112,13 @@ cat profile.json | phentrieve disease rank - --output-format jsonl
 
 Accepted inputs are GA4GH Phenopacket v2 JSON (`phenotypicFeatures`), HPO profile JSON
 (`terms`, `aggregated_hpo_terms`, `hpo_terms`, `hpo_ids`, or a bare JSON list), `.jsonl`
-batches, directories of `*.json`, or `-` for stdin.
+batches, directories of `*.json`, or `-` for stdin. Saved results of `text process`, of
+REST `/text/process` and of the MCP extract tools work as well.
+
+A term may carry `assertion`, `excluded` and `experiencer`. Findings of other people are
+left out with a warning. Fields that state the polarity or the person in another way,
+such as `"negated": true` or `"person": "mother"`, are an error, and so are fields that
+contradict each other. Other extra fields, such as notes, are ignored.
 
 Key options:
 
