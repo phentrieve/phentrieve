@@ -231,12 +231,12 @@ def test_compare_models_includes_new_metrics(
 
 
 def test_compare_models_with_significance_workflow(
-    mock_test_data_tiny, temp_results_dir, available_model
+    mock_test_data_tiny, temp_results_dir
 ):
     """Full workflow: run 2 models, compare with significance tests."""
     # Run evaluation for first model
     results_a = run_evaluation(
-        model_name=available_model,
+        model_name="sentence-transformers/LaBSE",
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=False,
@@ -245,7 +245,7 @@ def test_compare_models_with_significance_workflow(
 
     # Simulate second model results (slightly different)
     results_b = run_evaluation(
-        model_name=available_model,
+        model_name="sentence-transformers/LaBSE",
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=False,
