@@ -261,6 +261,7 @@ def load_retrieval_asset_identity(
     data_dir: Path | None = None,
 ) -> RetrievalAssetIdentity:
     """Read the identity of the installed retrieval bundle."""
+    from phentrieve.analysis.embedding_cache import remove_legacy_cache
     from phentrieve.data_processing.bundle_downloader import (
         get_installed_bundle_info,
     )
@@ -312,6 +313,7 @@ def load_retrieval_asset_identity(
             "Installed retrieval bundle is missing required checksum entries: "
             + ", ".join(missing_checksums)
         )
+    remove_legacy_cache(bundle_dir / "indexes")
     verified_inventory = _verify_bundle_checksums(manifest, bundle_dir)
     content_sha256 = _canonical_sha256(
         [
