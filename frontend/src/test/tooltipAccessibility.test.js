@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 
 const tooltipFiles = [
   'src/App.vue',
+  'src/components/AppFooter.vue',
   'src/components/AdvancedOptionsPanel.vue',
   'src/components/ConversationSettings.vue',
   'src/components/ConversationTurn.vue',
@@ -32,8 +33,10 @@ describe('tooltip accessibility markup', () => {
   });
 
   it('does not use the tooltip directive in App footer icons', () => {
-    const appSource = readFileSync(resolve(import.meta.dirname, '../../src/App.vue'), 'utf8');
+    for (const relativePath of ['src/App.vue', 'src/components/AppFooter.vue']) {
+      const source = readFileSync(resolve(import.meta.dirname, '../../', relativePath), 'utf8');
 
-    expect(appSource).not.toContain(' v-tooltip=');
+      expect(source).not.toContain(' v-tooltip=');
+    }
   });
 });
