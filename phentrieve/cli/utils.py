@@ -5,6 +5,7 @@ This module contains shared utility functions used by the CLI commands.
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 import typer
@@ -90,6 +91,37 @@ def resolve_multi_vector(model_name: str, requested: bool | None = None) -> bool
         err=True,
     )
     return not DEFAULT_MULTI_VECTOR
+
+
+def export_phenopacket(
+    aggregated_results: list[dict[str, Any]],
+    *,
+    embedding_model: str | None,
+    input_text: str | None,
+    include_annotation_sidecar: bool = False,
+) -> dict[str, Any]:
+    """Build a Phenopacket bundle and list left-out findings on stderr.
+
+    A Phenopacket only holds findings that the patient has or does not have, so
+    the exporter leaves out relatives' and unclear findings.
+    """
+    from phentrieve.phenopackets.utils import export_phenopacket_bundle
+
+    bundle = export_phenopacket_bundle(
+        aggregated_results=aggregated_results,
+        embedding_model=embedding_model,
+        input_text=input_text,
+        include_annotation_sidecar=include_annotation_sidecar,
+    )
+    dropped = bundle.get("dropped_phenotypes") or []
+    if dropped:
+        listed = ", ".join(f"{item['hpo_id']} ({item['reason']})" for item in dropped)
+        typer.secho(
+            f"Warning: {len(dropped)} finding(s) are not in the Phenopacket: {listed}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    return bundle
 
 
 def load_text_from_input(text_arg: str | None, file_arg: Path | None) -> str:

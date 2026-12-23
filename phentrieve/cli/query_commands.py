@@ -5,20 +5,25 @@ This module contains commands for querying HPO terms.
 
 import traceback
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
+import click
 import typer
 
 from phentrieve.cli._profile import apply_profile_callback
-from phentrieve.cli.utils import emit_research_use_notice
+from phentrieve.cli.utils import (
+    emit_research_use_notice,
+    export_phenopacket,
+    resolve_multi_vector,
+)
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
     DEFAULT_MODEL,
-    DEFAULT_MULTI_VECTOR,
     DEFAULT_OUTPUT_FORMAT_QUERY,
     DEFAULT_TOP_K,
     MIN_SIMILARITY_THRESHOLD,
 )
+from phentrieve.config_schema import QueryOutputFormat
 from phentrieve.retrieval.aggregation import AggregationStrategy
 from phentrieve.retrieval.output_formatters import (
     format_results_as_json,
@@ -57,7 +62,52 @@ def enrich_query_results_with_details(
     return structured_query_results
 
 
-def _format_interactive_results(
+def _format_phenopacket(
+    query_results: list[dict[str, Any]],
+    embedding_model: str | None,
+    input_text: str | None,
+) -> str:
+    """Export the best match of every query segment as a Phenopacket.
+
+    A Phenopacket states what the patient has or does not have, so only the top
+    match is exported: the lower ranks are alternative readings of the same
+    phrase. Segments whose assertion could not be determined are left out
+    instead of being reported as present.
+    """
+    aggregated_results: list[dict[str, Any]] = []
+    unknown_assertion = 0
+    for result_set in query_results:
+        matches = result_set.get("results") or []
+        if not matches:
+            continue
+        status = result_set.get("original_query_assertion_status")
+        if not status:
+            unknown_assertion += 1
+            continue
+        best = matches[0]
+        aggregated_results.append(
+            {
+                "id": best["hpo_id"],
+                "name": best.get("label") or best.get("name"),
+                "confidence": best["similarity"],
+                "rank": len(aggregated_results) + 1,
+                "assertion_status": status,
+            }
+        )
+    if unknown_assertion:
+        typer.secho(
+            f"Warning: left out {unknown_assertion} result(s) because it could not "
+            "be determined whether the finding is present or absent.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    bundle = export_phenopacket(
+        aggregated_results, embedding_model=embedding_model, input_text=input_text
+    )
+    return str(bundle["phenopacket_json"])
+
+
+def _format_query_results(
     query_results: list[dict[str, Any]],
     output_format: str,
     sentence_mode: bool = False,
@@ -90,31 +140,7 @@ def _format_interactive_results(
     elif output_format.lower() == "json_lines":
         return format_results_as_jsonl(query_results)
     elif output_format.lower() == "phenopacket_v2_json":
-        from phentrieve.phenopackets.utils import format_as_phenopacket_v2
-
-        # For query command, we use aggregated results with rankings
-        results_to_format = query_results if sentence_mode else [query_results[0]]
-
-        if results_to_format:
-            matches = results_to_format[0]["results"]
-
-            aggregated_results = []
-            for i, match in enumerate(matches):
-                aggregated_results.append(
-                    {
-                        "id": match["hpo_id"],
-                        "name": match.get("label") or match.get("name"),
-                        "confidence": match["similarity"],
-                        "rank": i + 1,
-                    }
-                )
-
-            return format_as_phenopacket_v2(
-                aggregated_results=aggregated_results,
-                embedding_model=embedding_model,
-                input_text=input_text,
-            )
-        return format_as_phenopacket_v2(input_text=input_text)
+        return _format_phenopacket(query_results, embedding_model, input_text)
     else:
         return format_results_as_text(query_results, sentence_mode=sentence_mode)
 
@@ -196,11 +222,15 @@ def query_hpo(
         ),
     ] = None,
     output_format: Annotated[
-        str | None,
+        QueryOutputFormat | None,
         typer.Option(
             "--output-format",
             "-F",
-            help="Format for the output (text, json, json_lines, phenopacket_v2_json). Default is 'text'.",
+            help=(
+                "Format for the output. Default is 'text'. phenopacket_v2_json "
+                "exports the best match per query (per sentence with "
+                "--sentence-mode) and always detects negation."
+            ),
             case_sensitive=False,
         ),
     ] = None,
@@ -242,8 +272,12 @@ def query_hpo(
     multi_vector: Annotated[
         bool | None,
         typer.Option(
-            "--multi-vector",
-            help="Use multi-vector index with component-level aggregation",
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Use the multi-vector index with component-level aggregation, or "
+                "the single-vector index. Default: multi_vector.enabled in "
+                "phentrieve.yaml, or whichever index is installed."
+            ),
         ),
     ] = None,
     aggregation_strategy: Annotated[
@@ -280,9 +314,7 @@ def query_hpo(
     emit_research_use_notice()
 
     # Optional: print resolved configuration to stderr for debugging.
-    import click as _click
-
-    _ctx = _click.get_current_context(silent=True)
+    _ctx = click.get_current_context(silent=True)
     if (
         _ctx is not None
         and isinstance(_ctx.obj, dict)
@@ -303,15 +335,18 @@ def query_hpo(
         if similarity_threshold is not None
         else MIN_SIMILARITY_THRESHOLD
     )
-    multi_vector = multi_vector if multi_vector is not None else DEFAULT_MULTI_VECTOR
+    multi_vector = resolve_multi_vector(model_name, multi_vector)
     aggregation_strategy = (
         aggregation_strategy
         if aggregation_strategy is not None
         else DEFAULT_AGGREGATION_STRATEGY
     )
-    output_format = (
-        output_format if output_format is not None else DEFAULT_OUTPUT_FORMAT_QUERY
-    )
+    if output_format is None:
+        output_format = cast(QueryOutputFormat, DEFAULT_OUTPUT_FORMAT_QUERY)
+    if output_format == "phenopacket_v2_json":
+        # A Phenopacket marks findings as present or excluded, so "no seizures"
+        # must not be exported without looking at the negation.
+        detect_query_assertion = True
 
     # Determine device based on CPU flag
     device_override = "cpu" if cpu else None
@@ -327,21 +362,24 @@ def query_hpo(
         typer.echo("Enter research text to find matching HPO terms.")
         typer.echo("Type 'exit', 'quit', or 'q' to exit the program.\n")
 
-        # Initialize the retriever once for all queries
-        try:
-            success = orchestrate_query(
+        def set_up_session(*, detect_assertion: bool) -> Any:
+            return orchestrate_query(
                 interactive_setup=True,
                 model_name=model_name,
                 trust_remote_code=trust_remote_code,
                 device_override=device_override,
                 debug=debug,
                 output_func=typer_echo,
-                detect_query_assertion=detect_query_assertion,
+                detect_query_assertion=detect_assertion,
                 query_assertion_language=query_assertion_language,
                 query_assertion_preference=query_assertion_preference,
                 multi_vector=multi_vector,
                 aggregation_strategy=aggregation_strategy,
             )
+
+        # Initialize the retriever once for all queries
+        try:
+            success = set_up_session(detect_assertion=detect_query_assertion)
         except Exception as e:
             typer.secho(
                 f"Error initializing retriever: {e}",
@@ -376,6 +414,13 @@ def query_hpo(
                 # Handle toggle command
                 if user_input.lower() in ["!t", "toggle"]:
                     if interactive_output_format.lower() == "text":
+                        if not detect_query_assertion:
+                            if not set_up_session(detect_assertion=True):
+                                raise RuntimeError(
+                                    "could not enable negation detection, which "
+                                    "phenopacket output needs"
+                                )
+                            detect_query_assertion = True
                         interactive_output_format = "phenopacket_v2_json"
                         typer.secho(
                             "Switched to phenopacket output format",
@@ -439,7 +484,7 @@ def query_hpo(
 
                 # Format and display the results
                 if query_results and isinstance(query_results, list):
-                    formatted_output = _format_interactive_results(
+                    formatted_output = _format_query_results(
                         query_results,
                         interactive_output_format,
                         sentence_mode,
@@ -454,7 +499,8 @@ def query_hpo(
                         dim=True,
                     )
 
-            except KeyboardInterrupt:
+            except (EOFError, KeyboardInterrupt, click.Abort):
+                # click turns end of input and Ctrl-C at the prompt into Abort
                 typer.echo("\nExiting.")
                 break
             except Exception as e:
@@ -479,17 +525,6 @@ def query_hpo(
                 fg=typer.colors.CYAN,
                 err=True,
             )
-
-        # Validate output format
-        SUPPORTED_OUTPUT_FORMATS = ["text", "json", "json_lines", "phenopacket_v2_json"]
-        if output_format.lower() not in SUPPORTED_OUTPUT_FORMATS:
-            typer.secho(
-                f"Error: Unsupported output format '{output_format}'. "
-                f"Supported formats: {', '.join(SUPPORTED_OUTPUT_FORMATS)}",
-                fg=typer.colors.RED,
-                err=True,
-            )
-            raise typer.Exit(code=1)
 
         typer.echo(
             f"Querying for HPO terms with input length: {len(text)} characters",
@@ -538,48 +573,12 @@ def query_hpo(
         # Format the results based on the selected output format
         formatted_output = ""
         if all_query_results and isinstance(all_query_results, list):
-            if output_format.lower() == "text":
-                formatted_output = format_results_as_text(
-                    all_query_results, sentence_mode=sentence_mode
-                )
-            elif output_format.lower() == "json":
-                formatted_output = format_results_as_json(
-                    all_query_results, sentence_mode=sentence_mode
-                )
-            elif output_format.lower() == "json_lines":
-                formatted_output = format_results_as_jsonl(all_query_results)
-            elif output_format.lower() == "phenopacket_v2_json":
-                from phentrieve.phenopackets.utils import format_as_phenopacket_v2
-
-                # Take the first result set if not in sentence mode
-                results_to_format = (
-                    all_query_results if sentence_mode else [all_query_results[0]]
-                )
-
-                # For query command, we use aggregated results with rankings
-                # since these are direct HPO lookups without text chunks
-                if results_to_format:
-                    matches = results_to_format[0]["results"]
-
-                    aggregated_results = []
-                    for i, match in enumerate(matches):
-                        aggregated_results.append(
-                            {
-                                "id": match["hpo_id"],
-                                "name": match.get("label") or match.get("name"),
-                                "confidence": match["similarity"],
-                                "rank": i + 1,
-                            }
-                        )
-
-                    # Pass as aggregated_results (first positional parameter)
-                    # since query results are not chunk-based
-                    formatted_output = format_as_phenopacket_v2(
-                        aggregated_results=aggregated_results,
-                        embedding_model=model_name,
-                    )
-                else:
-                    formatted_output = format_as_phenopacket_v2()
+            formatted_output = _format_query_results(
+                all_query_results,
+                output_format,
+                sentence_mode,
+                embedding_model=model_name,
+            )
 
         # Output the results (to file or console)
         if output_file:
