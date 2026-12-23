@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import api.config as api_config
+from api.sqlite_wal import enable_wal
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -292,7 +293,7 @@ class DailyQuotaStore:
             if resolved in _INITIALIZED_QUOTA_DB_PATHS and self.db_path.exists():
                 return
             with closing(self._connect()) as connection:
-                connection.execute("PRAGMA journal_mode = WAL")
+                enable_wal(connection)
                 connection.execute(CREATE_LLM_DAILY_QUOTA_TABLE_SQL)
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS idx_llm_daily_quota_usage_date "

@@ -26,6 +26,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+from api.sqlite_wal import enable_wal
+
 RevokedReason = Literal["rotated", "logout", "reset", "verify", "reclaim", "reuse"]
 
 _INITIALIZED_DB_PATHS: set[Path] = set()
@@ -126,7 +128,7 @@ class UserStore:
     def _migrate(self) -> None:
         """Create missing tables, indexes and columns in place."""
         with closing(self._connect()) as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
+            enable_wal(connection)
             # One write transaction, so two workers starting together cannot
             # both see a missing column and both try to add it.
             connection.execute("BEGIN IMMEDIATE")
