@@ -1631,7 +1631,6 @@ def test_pipeline_skips_single_group_grouped_large_after_output_truncation(
             },
             {"parsed": {"phenotypes": []}, "request_count": 1},
             {"parsed": {"phenotypes": []}, "request_count": 1},
-            {"parsed": {"phenotypes": []}, "request_count": 1},
         ],
         provider_name="openai",
     )
@@ -1660,10 +1659,11 @@ def test_pipeline_skips_single_group_grouped_large_after_output_truncation(
         "ungrouped",
         "grouped_small",
     ]
+    assert [group["chunk_ids"] for group in phase1_trace["groups"]] == [[1], [2, 3]]
     assert phase1_trace["final_mode"] == "grouped_small"
     assert phase1_trace["failure_class"] == "structured_json_invalid"
     assert result.meta.phase_counts["phase1_fallbacks"] == 1
-    assert result.meta.phase_request_counts["phase1_requests"] == 4
+    assert result.meta.phase_request_counts["phase1_requests"] == 3
 
 
 def test_pipeline_keeps_multi_group_grouped_large_after_output_truncation(
@@ -1717,8 +1717,8 @@ def test_pipeline_keeps_multi_group_grouped_large_after_output_truncation(
     assert result.meta.phase_request_counts["phase1_requests"] == 3
 
 
-# Issue #395 scenario: the ungrouped request truncates, then the last
-# grouped_small window ([3, 4], holding the dense negated list) truncates too.
+# Issue #395 scenario: the ungrouped request truncates, then the second half
+# ([3, 4], holding the dense negated list) truncates too.
 _TRUNCATION_CHUNKS = [
     {"chunk_id": 1, "text": "Recurrent seizures."},
     {"chunk_id": 2, "text": "Normal EEG."},
@@ -1752,13 +1752,6 @@ def _run_truncation_scenario(monkeypatch, last_group_responses):
                 "parsed": {
                     "phenotypes": [
                         grounded_phenotype("recurrent seizures", "Abnormal"),
-                    ]
-                },
-                "request_count": 1,
-            },
-            {
-                "parsed": {
-                    "phenotypes": [
                         grounded_phenotype(
                             "hypotonia", "Normal", chunk_ids=[3], assertion="absent"
                         ),
@@ -1810,13 +1803,13 @@ def test_truncated_grouped_small_group_is_retried_once_at_the_ceiling(
     budgets = [call["max_output_tokens"] for call in provider.structured_calls]
     # The runaway guard is intact: every first attempt uses the scaled budget;
     # only the truncated grouped_small group is retried, once, at the ceiling.
-    assert budgets == [2048, 2048, 2048, 2048, 65536]
+    assert budgets == [2048, 2048, 2048, 65536]
     assert provider.responses == []
     counts = result.meta.phase_counts
     assert counts["phase1_truncation_retries"] == 1
     assert counts["phase1_unrecovered_groups"] == 0
     assert counts["phase1_failed_groups"] == 0
-    retried_group = result.meta.trace["phase1"]["groups"][2]
+    retried_group = result.meta.trace["phase1"]["groups"][1]
     assert retried_group["status"] == "completed"
     assert retried_group["truncation_retry"] is True
     assert retried_group["request_count"] == 2
@@ -1835,7 +1828,6 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
         2048,
         2048,
         2048,
-        2048,
         65536,
     ]
     # ... but the lost group is counted, so callers can flag the result.
@@ -1843,7 +1835,7 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
     assert counts["phase1_unrecovered_groups"] == 1
     assert counts["phase1_truncation_retries"] == 1
     assert counts["phase1_failed_groups"] == 1
-    failed_group = result.meta.trace["phase1"]["groups"][2]
+    failed_group = result.meta.trace["phase1"]["groups"][1]
     assert failed_group["status"] == "failed"
     assert failed_group["truncation_retry"] is True
     assert failed_group["chunk_ids"] == [3, 4]

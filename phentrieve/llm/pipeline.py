@@ -25,6 +25,8 @@ from phentrieve.llm.config import (
     DEFAULT_PHASE1_FALLBACK_ENABLED,
     DEFAULT_PHASE1_GROUP_MAX_WORKERS,
     DEFAULT_PHASE1_LARGE_GROUP_MAX_PROMPT_TOKENS,
+    DEFAULT_PHASE1_MAX_CONSECUTIVE_TIMEOUTS,
+    DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS,
     DEFAULT_PHASE1_MAX_OUTPUT_TOKENS,
     DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS,
     DEFAULT_QUERY_RESULTS_PER_PHRASE,
@@ -121,9 +123,6 @@ from phentrieve.llm.pipeline_retry import (
 )
 from phentrieve.llm.pipeline_retry import (
     group_source_chunk_ids as _group_source_chunk_ids,
-)
-from phentrieve.llm.pipeline_retry import (
-    next_phase1_mode as _next_phase1_mode,
 )
 from phentrieve.llm.pipeline_trace import (
     annotate_mapping_trace_with_provenance,
@@ -312,6 +311,27 @@ def _run_indexed_batches(
 
     indexed_results.sort(key=lambda pair: pair[0])
     return [result for _index, result in indexed_results]
+
+
+class _TimeoutBreaker:
+    """Opens for good after consecutive phase-1 group timeouts of one document.
+
+    Every timed-out group already used up all transport retries, so a provider
+    that stopped answering would otherwise cost minutes per remaining group.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._consecutive_timeouts = 0
+        self.is_open = False
+
+    def record(self, *, timed_out: bool) -> None:
+        with self._lock:
+            self._consecutive_timeouts = (
+                self._consecutive_timeouts + 1 if timed_out else 0
+            )
+            if self._consecutive_timeouts >= DEFAULT_PHASE1_MAX_CONSECUTIVE_TIMEOUTS:
+                self.is_open = True
 
 
 @dataclass
@@ -540,8 +560,8 @@ class TwoPhaseLLMPipeline:
         phase1_carried_extracted: list[dict[str, Any]] = []
         extracted: list[dict[str, Any]] = []
         current_phase1_mode = phase1_initial_mode
-        current_grounded_chunks = list(grounded_chunks)
         current_extraction_groups = list(extraction_groups)
+        timeout_breaker = _TimeoutBreaker()
 
         while True:
             try:
@@ -554,20 +574,20 @@ class TwoPhaseLLMPipeline:
                 ) = self._run_phase1_mode(
                     mode=current_phase1_mode,
                     text=text,
-                    grounded_chunks=current_grounded_chunks,
+                    grounded_chunks=grounded_chunks,
                     extraction_groups=current_extraction_groups,
                     extraction_prompt=extraction_prompt,
                     capture_phase1_debug=config.capture_phase1_debug,
                     extract_modifiers=extract_modifiers,
+                    timeout_breaker=timeout_breaker,
                 )
                 (
-                    retry_grounded_chunks,
+                    retry_groups,
                     retry_failure_class,
                     retained_groups_trace,
                     terminal_failure_class,
-                ) = self._phase1_partial_retry_chunks(
+                ) = self._phase1_retry_groups(
                     mode=current_phase1_mode,
-                    grounded_chunks=current_grounded_chunks,
                     groups_trace=attempt_phase1_groups_trace,
                 )
                 if terminal_failure_class is not None:
@@ -585,7 +605,7 @@ class TwoPhaseLLMPipeline:
                 phase1_request_count += attempt_phase1_request_count
                 phase1_elapsed = round(phase1_elapsed + attempt_phase1_elapsed, 6)
                 phase1_final_mode = current_phase1_mode
-                if retry_grounded_chunks:
+                if retry_groups:
                     if phase1_failure_class is None:
                         phase1_failure_class = retry_failure_class
                     phase1_carried_extracted.extend(extracted)
@@ -602,8 +622,7 @@ class TwoPhaseLLMPipeline:
                     )
                     phase1_fallback_count += 1
                     current_phase1_mode = "grouped_small"
-                    current_grounded_chunks = retry_grounded_chunks
-                    current_extraction_groups = []
+                    current_extraction_groups = retry_groups
                     continue
                 extracted = self._deduplicate_phase1_extractions(
                     phase1_carried_extracted + extracted
@@ -642,24 +661,43 @@ class TwoPhaseLLMPipeline:
                         failure_class=failure_class,
                     )
                 )
-                next_mode = _next_phase1_mode(current_phase1_mode)
-                if self._should_fallback_phase1(
-                    failure_class=failure_class,
-                    grounded_chunks=current_grounded_chunks,
-                    next_mode=next_mode,
-                ):
-                    assert next_mode is not None
-                    if next_mode == "grouped_large":
-                        next_mode, current_extraction_groups = (
+                if current_phase1_mode == "ungrouped" and grounded_chunks:
+                    if self._can_split_phase1_failure(failure_class):
+                        current_phase1_mode, current_extraction_groups = (
                             self._plan_grouped_large_fallback(
                                 text=text,
-                                grounded_chunks=current_grounded_chunks,
+                                grounded_chunks=grounded_chunks,
                                 extraction_prompt=extraction_prompt,
                             )
                         )
-                    phase1_fallback_count += 1
-                    current_phase1_mode = next_mode
-                    continue
+                        phase1_fallback_count += 1
+                        continue
+                elif current_phase1_mode == "grouped_large":
+                    (
+                        retry_groups,
+                        _,
+                        retained_groups_trace,
+                        terminal_failure_class,
+                    ) = self._phase1_retry_groups(
+                        mode=current_phase1_mode, groups_trace=exc.groups_trace
+                    )
+                    if retry_groups and terminal_failure_class is None:
+                        phase1_carried_groups_trace.extend(retained_groups_trace)
+                        current_phase1_mode = "grouped_small"
+                        current_extraction_groups = retry_groups
+                        phase1_fallback_count += 1
+                        continue
+                elif any(
+                    group.get("status") == "completed"
+                    for group in phase1_carried_groups_trace
+                ):
+                    # The groups that answered before the fallback are kept; the
+                    # lost ones count as unrecovered below.
+                    phase1_final_mode = current_phase1_mode
+                    extracted = self._deduplicate_phase1_extractions(
+                        phase1_carried_extracted
+                    )
+                    break
                 self._attach_phase1_failure_context(
                     exc=exc,
                     initial_mode=phase1_initial_mode,
@@ -669,6 +707,9 @@ class TwoPhaseLLMPipeline:
                     final_groups_trace=phase1_groups_trace,
                     attempts_trace=phase1_attempts_trace,
                 )
+                # Of all attempts, not only the last one.
+                exc.usage = phase1_usage
+                exc.request_count = phase1_request_count
                 raise
         if phase1_failure_class is None:
             phase1_failure_class = self._phase1_failure_class_from_groups(
@@ -801,7 +842,9 @@ class TwoPhaseLLMPipeline:
             # Groups whose failure no later fallback recovered: their findings
             # are missing from this (still successful) result (#395).
             phase_counts["phase1_unrecovered_groups"] = sum(
-                1 for group in phase1_groups_trace if group.get("status") == "failed"
+                1
+                for group in phase1_groups_trace
+                if group.get("status") == "failed" and "split_into" not in group
             )
         resolved_family: list[LLMPhenotype] = []
         resolved_other_person: list[LLMPhenotype] = []
@@ -1506,9 +1549,195 @@ class TwoPhaseLLMPipeline:
         extraction_groups: list[dict[str, Any]],
         extraction_prompt,
         capture_debug: bool = False,
-        retry_truncated_groups: bool = False,
         extract_modifiers: bool = False,
+        timeout_breaker: _TimeoutBreaker | None = None,
+        bisect_groups: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
+        """Extract from every group; with ``bisect_groups``, from their halves.
+
+        ``bisect_groups`` takes groups whose request already failed, sends each
+        in two halves and keeps halving the parts that fail again, so one bad
+        passage costs a few requests instead of one per chunk pair. At most
+        ``DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS`` groups are sent; groups beyond
+        that are recorded as failed.
+        """
+        phase1_started = time.perf_counter()
+        breaker = timeout_breaker or _TimeoutBreaker()
+        extracted: list[dict[str, Any]] = []
+        usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+        request_count = 0
+        groups_trace: list[dict[str, Any]] = []
+        first_error: LLMPipelinePhaseError | None = None
+        send_budget = len(extraction_groups)
+        retry_budget: threading.Semaphore | None = None
+        pending = [dict(group) for group in extraction_groups]
+        if bisect_groups:
+            send_budget = DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS
+            retry_budget = threading.Semaphore(
+                DEFAULT_GROUNDED_PHASE1_MAX_TRUNCATION_RETRIES
+            )
+            pending = self._split_phase1_groups(
+                pending, grounded_chunks=grounded_chunks, first_group_id=1
+            )
+
+        while pending:
+            to_send, unsent = pending[:send_budget], pending[send_budget:]
+            send_budget -= len(to_send)
+            (
+                level_extracted,
+                level_usage,
+                level_requests,
+                level_trace,
+                level_error,
+            ) = self._run_phase1_groups(
+                to_send,
+                text=text,
+                grounded_chunks=grounded_chunks,
+                extraction_prompt=extraction_prompt,
+                capture_debug=capture_debug,
+                extract_modifiers=extract_modifiers,
+                retry_budget=retry_budget,
+                breaker=breaker,
+            )
+            extracted.extend(level_extracted)
+            usage = _sum_usage_dicts(usage, level_usage)
+            request_count += level_requests
+            groups_trace.extend(level_trace)
+            groups_trace.extend(
+                self._skipped_phase1_group_trace(
+                    group,
+                    reason="request_budget",
+                    failure_class=group.get("failure_class"),
+                )
+                for group in unsent
+            )
+            first_error = first_error or level_error
+            if not bisect_groups or send_budget <= 0 or breaker.is_open:
+                break
+            pending = self._split_phase1_groups(
+                [
+                    group
+                    for group in level_trace
+                    if len(group["chunk_ids"]) > self._min_phase1_group_chunks()
+                    and self._can_split_phase1_failure(group.get("failure_class"))
+                ],
+                grounded_chunks=grounded_chunks,
+                first_group_id=len(groups_trace) + 1,
+            )
+
+        if extraction_groups and not any(
+            group["status"] == "completed" for group in groups_trace
+        ):
+            raise LLMPipelinePhaseError(
+                "phase1",
+                "Structured extraction failed for all extraction groups",
+                usage=usage,
+                request_count=request_count,
+                elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
+                groups_trace=groups_trace,
+            ) from first_error
+
+        return (
+            self._deduplicate_phase1_extractions(extracted),
+            usage,
+            request_count,
+            round(time.perf_counter() - phase1_started, 6),
+            groups_trace,
+        )
+
+    @staticmethod
+    def _min_phase1_group_chunks() -> int:
+        return max(int(DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS), 1)
+
+    def _split_phase1_groups(
+        self,
+        failed_groups: list[dict[str, Any]],
+        *,
+        grounded_chunks: list[dict[str, Any]],
+        first_group_id: int,
+    ) -> list[dict[str, Any]]:
+        """Two halves per failed group, sharing one chunk for context.
+
+        A group of the minimum size comes back whole, to be sent once more (the
+        first request may have failed on its output budget). The halves are noted
+        on the failed group as ``split_into``.
+        """
+        chunk_lookup = {int(chunk["chunk_id"]): chunk for chunk in grounded_chunks}
+        min_chunks = self._min_phase1_group_chunks()
+        overlap = 1 if min_chunks > 1 else 0
+        group_id_by_chunk_ids: dict[tuple[int, ...], int] = {}
+        parts: list[dict[str, Any]] = []
+        for failed in failed_groups:
+            chunk_ids = _group_source_chunk_ids(failed)
+            halves = [chunk_ids]
+            if len(chunk_ids) > min_chunks:
+                middle = len(chunk_ids) // 2
+                halves = [chunk_ids[: middle + overlap], chunk_ids[middle:]]
+            failed["split_into"] = []
+            for half in halves:
+                key = tuple(half)
+                if key not in group_id_by_chunk_ids:
+                    group_id_by_chunk_ids[key] = first_group_id + len(parts)
+                    parts.append(
+                        {
+                            "group_id": group_id_by_chunk_ids[key],
+                            "chunk_ids": half,
+                            "text": self._render_chunk_index(
+                                [
+                                    chunk_lookup[chunk_id]
+                                    for chunk_id in half
+                                    if chunk_id in chunk_lookup
+                                ]
+                            ),
+                            "estimated_prompt_tokens": 0,
+                            "failure_class": failed.get("failure_class"),
+                        }
+                    )
+                failed["split_into"].append(group_id_by_chunk_ids[key])
+        return parts
+
+    @staticmethod
+    def _skipped_phase1_group_trace(
+        group: dict[str, Any], *, reason: str, failure_class: Phase1FailureClass
+    ) -> dict[str, Any]:
+        chunk_ids = [int(chunk_id) for chunk_id in group.get("chunk_ids", [])]
+        return {
+            "group_id": group.get("group_id"),
+            "chunk_ids": chunk_ids,
+            "source_chunk_ids": chunk_ids,
+            "status": "failed",
+            "error_code": "phase1_group_skipped",
+            "error": "Grouped phase 1 extraction not attempted",
+            "skipped": reason,
+            "failure_class": failure_class,
+            "extracted_count": 0,
+            "extracted": [],
+            "elapsed_seconds": 0.0,
+        }
+
+    def _run_phase1_groups(
+        self,
+        extraction_groups: list[dict[str, Any]],
+        *,
+        text: str,
+        grounded_chunks: list[dict[str, Any]],
+        extraction_prompt,
+        capture_debug: bool,
+        extract_modifiers: bool,
+        retry_budget: threading.Semaphore | None,
+        breaker: _TimeoutBreaker,
+    ) -> tuple[
+        list[dict[str, Any]],
+        dict[str, int],
+        int,
+        list[dict[str, Any]],
+        LLMPipelinePhaseError | None,
+    ]:
+        """Run the groups in parallel; failures are traced, not raised."""
         extracted: list[dict[str, Any]] = []
         grouped_usage: dict[str, int] = {
             "prompt_tokens": 0,
@@ -1518,7 +1747,6 @@ class TwoPhaseLLMPipeline:
         total_request_count = 0
         phase1_groups_trace: list[dict[str, Any]] = []
         chunk_lookup = {chunk["chunk_id"]: chunk for chunk in grounded_chunks}
-        phase1_started = time.perf_counter()
         indexed_groups = [
             {"group_index": index, **dict(group)}
             for index, group in enumerate(extraction_groups)
@@ -1529,11 +1757,6 @@ class TwoPhaseLLMPipeline:
                 resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS),
             )
             or 1
-        )
-        retry_budget = (
-            threading.Semaphore(DEFAULT_GROUNDED_PHASE1_MAX_TRUNCATION_RETRIES)
-            if retry_truncated_groups
-            else None
         )
 
         def _run_group(
@@ -1548,6 +1771,12 @@ class TwoPhaseLLMPipeline:
             LLMPipelinePhaseError | None,
             bool,
         ]:
+            if breaker.is_open:
+                skipped = LLMPipelinePhaseError(
+                    "phase1", "Skipped after consecutive provider timeouts"
+                )
+                skipped.failure_class = "provider_timeout"
+                return (group, None, None, 0, 0.0, None, skipped, False)
             try:
                 (
                     group_extracted,
@@ -1557,7 +1786,13 @@ class TwoPhaseLLMPipeline:
                     phase1_debug,
                     truncation_retried,
                 ) = self._run_phase1_group_with_truncation_retry(
-                    retry_budget=retry_budget,
+                    # A larger group is halved instead of resent at the ceiling.
+                    retry_budget=(
+                        retry_budget
+                        if len(group.get("chunk_ids", []))
+                        <= self._min_phase1_group_chunks()
+                        else None
+                    ),
                     extraction_group=group,
                     text=text,
                     extraction_prompt=extraction_prompt,
@@ -1566,6 +1801,9 @@ class TwoPhaseLLMPipeline:
                     extract_modifiers=extract_modifiers,
                 )
             except LLMPipelinePhaseError as exc:
+                breaker.record(
+                    timed_out=_classify_phase1_failure(exc) == "provider_timeout"
+                )
                 return (
                     group,
                     None,
@@ -1576,6 +1814,7 @@ class TwoPhaseLLMPipeline:
                     exc,
                     exc.truncation_retried,
                 )
+            breaker.record(timed_out=False)
             return (
                 group,
                 group_extracted,
@@ -1606,6 +1845,15 @@ class TwoPhaseLLMPipeline:
         ) in group_results:
             group_chunk_ids = [int(chunk_id) for chunk_id in group.get("chunk_ids", [])]
             retry_trace = {"truncation_retry": True} if truncation_retried else {}
+            if group_error is not None and group_usage_opt is None:
+                phase1_groups_trace.append(
+                    self._skipped_phase1_group_trace(
+                        group,
+                        reason="provider_timeouts",
+                        failure_class="provider_timeout",
+                    )
+                )
+                continue
             if group_error is not None:
                 if first_group_error is None:
                     first_group_error = group_error
@@ -1665,27 +1913,12 @@ class TwoPhaseLLMPipeline:
                 }
             )
 
-        any_group_succeeded = any(
-            group.get("status") == "completed" for group in phase1_groups_trace
-        )
-        if extraction_groups and not any_group_succeeded:
-            raise LLMPipelinePhaseError(
-                "phase1",
-                "Structured extraction failed for all extraction groups",
-                usage=grouped_usage,
-                request_count=total_request_count,
-                elapsed_seconds=round(time.perf_counter() - phase1_started, 6),
-                groups_trace=phase1_groups_trace,
-            ) from first_group_error
-
-        extracted = self._deduplicate_phase1_extractions(extracted)
-
         return (
             extracted,
             grouped_usage,
             total_request_count,
-            round(time.perf_counter() - phase1_started, 6),
             phase1_groups_trace,
+            first_group_error,
         )
 
     def _run_phase1_group_with_truncation_retry(
@@ -1698,7 +1931,7 @@ class TwoPhaseLLMPipeline:
     ]:
         """Run one phase-1 group; retry it ONCE at a fixed ceiling if truncated.
 
-        Only the last fallback level (``grouped_small``) retries: there is no
+        Only groups of the minimum size retry: there is no
         smaller group left to fall back to, so without the retry a group whose
         findings legitimately exceed the scaled budget would be dropped (#395).
         The first request keeps the scaled budget, so a runaway generation is
@@ -1810,6 +2043,7 @@ class TwoPhaseLLMPipeline:
         extraction_prompt: PromptTemplate,
         capture_phase1_debug: bool = False,
         extract_modifiers: bool = False,
+        timeout_breaker: _TimeoutBreaker | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int], int, float, list[dict[str, Any]]]:
         phase1_started = time.perf_counter()
         try:
@@ -1862,27 +2096,21 @@ class TwoPhaseLLMPipeline:
                     groups_trace,
                 )
 
-            active_extraction_groups = (
-                extraction_groups
-                if mode == "grouped_large" and extraction_groups
-                else self._build_large_extraction_groups(
+            if mode == "grouped_large" and not extraction_groups:
+                extraction_groups = self._build_large_extraction_groups(
                     text=text,
                     grounded_chunks=grounded_chunks,
                     extraction_prompt=extraction_prompt,
                 )
-                if mode == "grouped_large"
-                else self._build_small_extraction_groups(
-                    grounded_chunks=grounded_chunks
-                )
-            )
             return self._extract_grouped_phase1_phenotypes(
                 text=text,
                 grounded_chunks=grounded_chunks,
-                extraction_groups=active_extraction_groups,
+                extraction_groups=extraction_groups,
                 extraction_prompt=extraction_prompt,
                 capture_debug=capture_phase1_debug,
-                retry_truncated_groups=mode == "grouped_small",
                 extract_modifiers=extract_modifiers,
+                timeout_breaker=timeout_breaker,
+                bisect_groups=mode == "grouped_small",
             )
         except LLMPipelinePhaseError as exc:
             if exc.elapsed_seconds is None:
@@ -1900,11 +2128,10 @@ class TwoPhaseLLMPipeline:
                 groups_trace=[],
             ) from exc
 
-    def _phase1_partial_retry_chunks(
+    def _phase1_retry_groups(
         self,
         *,
         mode: Phase1Mode,
-        grounded_chunks: list[dict[str, Any]],
         groups_trace: list[dict[str, Any]],
     ) -> tuple[
         list[dict[str, Any]],
@@ -1912,64 +2139,37 @@ class TwoPhaseLLMPipeline:
         list[dict[str, Any]],
         Phase1FailureClass,
     ]:
+        """Failed groups to bisect, their class, the other groups, terminal class.
+
+        A timed-out group is neither resent in parts (that multiplies the load on
+        a provider that does not answer) nor terminal: the other groups' findings
+        are kept and the group counts as unrecovered.
+        """
         if mode != "grouped_large":
             return [], None, list(groups_trace), None
-
-        next_mode = _next_phase1_mode(mode)
-        retry_chunk_ids: set[int] = set()
+        retry_groups: list[dict[str, Any]] = []
         retained_groups_trace: list[dict[str, Any]] = []
-        retry_failure_class: Phase1FailureClass = None
-        terminal_failure_class: Phase1FailureClass = None
-
         for group in groups_trace:
             if group.get("status") != "failed":
                 retained_groups_trace.append(group)
                 continue
-
             failure_class = group.get("failure_class")
-            if self._should_fallback_phase1(
-                failure_class=failure_class,
-                grounded_chunks=grounded_chunks,
-                next_mode=next_mode,
-            ):
-                if retry_failure_class is None:
-                    retry_failure_class = failure_class
-                retry_chunk_ids.update(_group_source_chunk_ids(group))
+            if self._can_split_phase1_failure(failure_class):
+                retry_groups.append(group)
                 continue
+            if failure_class != "provider_timeout":
+                return [], None, list(groups_trace), failure_class
             retained_groups_trace.append(group)
-            if terminal_failure_class is None:
-                terminal_failure_class = failure_class
-
-        if terminal_failure_class is not None:
-            return [], None, list(groups_trace), terminal_failure_class
-        if not retry_chunk_ids:
-            return [], None, list(groups_trace), None
-
-        retry_grounded_chunks = [
-            chunk
-            for chunk in grounded_chunks
-            if int(chunk.get("chunk_id", 0)) in retry_chunk_ids
-        ]
         return (
-            retry_grounded_chunks,
-            retry_failure_class,
+            retry_groups,
+            retry_groups[0]["failure_class"] if retry_groups else None,
             retained_groups_trace,
             None,
         )
 
-    def _should_fallback_phase1(
-        self,
-        *,
-        failure_class: Phase1FailureClass,
-        grounded_chunks: list[dict[str, Any]],
-        next_mode: Phase1Mode | None,
-    ) -> bool:
-        if not DEFAULT_PHASE1_FALLBACK_ENABLED:
-            return False
-        if next_mode is None or not grounded_chunks:
-            return False
-        return failure_class in {
-            "provider_timeout",
+    @staticmethod
+    def _can_split_phase1_failure(failure_class: Phase1FailureClass) -> bool:
+        return DEFAULT_PHASE1_FALLBACK_ENABLED and failure_class in {
             "structured_json_invalid",
             "structured_schema_validation_failed",
         }
@@ -1986,7 +2186,7 @@ class TwoPhaseLLMPipeline:
         A single large group holding every chunk re-sends essentially the same
         request (only the list rendering differs), so it would repeat the
         failure, whether that was a truncation or an invalid response. In that
-        case go straight to small groups.
+        case go straight to bisecting it.
         """
         try:
             large_groups = self._build_large_extraction_groups(
@@ -2003,7 +2203,7 @@ class TwoPhaseLLMPipeline:
                 "would resend all %d chunks as one group",
                 len(grounded_chunks),
             )
-            return "grouped_small", []
+            return "grouped_small", large_groups
         return "grouped_large", large_groups
 
     def _build_large_extraction_groups(
@@ -2050,32 +2250,6 @@ class TwoPhaseLLMPipeline:
                 "estimated_prompt_tokens": 0,
             }
         ]
-
-    def _build_small_extraction_groups(
-        self,
-        *,
-        grounded_chunks: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        if not grounded_chunks:
-            return []
-
-        max_chunks = max(int(DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS), 1)
-        groups: list[dict[str, Any]] = []
-        start_index = 0
-        while start_index < len(grounded_chunks):
-            group_chunks = grounded_chunks[start_index : start_index + max_chunks]
-            groups.append(
-                {
-                    "group_id": len(groups) + 1,
-                    "chunk_ids": [int(chunk["chunk_id"]) for chunk in group_chunks],
-                    "text": self._render_chunk_index(group_chunks),
-                    "estimated_prompt_tokens": 0,
-                }
-            )
-            if start_index + max_chunks >= len(grounded_chunks):
-                break
-            start_index += max_chunks - 1 if max_chunks > 1 else 1
-        return groups
 
     @staticmethod
     def _phase1_failure_class_from_groups(

@@ -163,14 +163,6 @@ def classify_phase1_failure(exc: Exception) -> Phase1FailureClass:
     return "provider_execution_error"
 
 
-def next_phase1_mode(current_mode: Phase1Mode) -> Phase1Mode | None:
-    if current_mode == "ungrouped":
-        return "grouped_large"
-    if current_mode == "grouped_large":
-        return "grouped_small"
-    return None
-
-
 def group_source_chunk_ids(group_trace: dict[str, Any]) -> list[int]:
     chunk_ids = group_trace.get("source_chunk_ids")
     if not isinstance(chunk_ids, list):

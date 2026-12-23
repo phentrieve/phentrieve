@@ -24,6 +24,12 @@ DEFAULT_PROVIDER_STRUCTURED_RETRY_TOKEN_MULTIPLIER = 2
 DEFAULT_PHASE1_FALLBACK_ENABLED = True
 DEFAULT_PHASE1_LARGE_GROUP_MAX_PROMPT_TOKENS = 30000
 DEFAULT_PHASE1_SMALL_GROUP_MAX_CHUNKS = 2
+# Group requests one document may send while bisecting failed phase-1 requests.
+# Isolating one bad chunk among N takes 2 to 4 * log2(N) of them, so this covers
+# one bad chunk among about 300. When every request fails, bisecting stops here.
+DEFAULT_PHASE1_MAX_FALLBACK_REQUESTS = 32
+# Consecutive group timeouts after which the remaining groups are not sent.
+DEFAULT_PHASE1_MAX_CONSECUTIVE_TIMEOUTS = 2
 # Max concurrent provider calls when extracting phase-1 groups. The real provider
 # is stateless so concurrency is safe; tests with a sequential fake provider can
 # pin this to 1 for deterministic response consumption.
