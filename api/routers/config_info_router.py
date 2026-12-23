@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
+from api.dependencies import is_serving_model
 from api.disease_index_state import disease_ranking_status
 from api.schemas.config_info_schemas import (
     ChunkingConfig,
@@ -98,7 +99,7 @@ async def get_phentrieve_info():
     try:
         # Build embedding models list
         embedding_models = []
-        for model_id in phentrieve_config.BENCHMARK_MODELS:
+        for model_id in filter(is_serving_model, phentrieve_config.BENCHMARK_MODELS):
             description = (
                 "Domain-specific biomedical model"
                 if "BioLORD" in model_id

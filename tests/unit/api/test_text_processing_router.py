@@ -674,9 +674,8 @@ def test_text_processing_router_returns_standard_extraction_backend_contract(
     assert body["meta"]["extraction_backend"] == "standard"
     assert body["meta"]["effective_language"] == "en"
     assert body["meta"]["effective_retrieval_model"] == "FremyCompany/BioLORD-2023-M"
-    assert (
-        body["meta"]["request_parameters"]["text"] == "Patient had recurrent seizures."
-    )
+    assert body["meta"]["request_parameters"]["extraction_backend"] == "standard"
+    assert "text" not in body["meta"]["request_parameters"]
     assert body["meta"]["num_processed_chunks"] == 1
     assert body["processed_chunks"][0]["hpo_matches"][0]["hpo_id"] == "HP:0001250"
     assert body["aggregated_hpo_terms"][0]["hpo_id"] == "HP:0001250"
@@ -1495,3 +1494,23 @@ def test_cancelled_llm_request_refunds_only_before_paid_calls(
         )
 
     assert release.called is expect_refund
+
+
+def test_dangling_chunk_reference_does_not_discard_a_finished_result(caplog) -> None:
+    """The mismatch is logged as an error; the caller still gets the findings."""
+    from api.services.text_processing_execution import (
+        adapt_shared_service_response_to_api,
+    )
+
+    response = adapt_shared_service_response_to_api(
+        {
+            "processed_chunks": [{"chunk_id": 1, "text": "c", "status": "affirmed"}],
+            "aggregated_hpo_terms": [
+                {"id": "HP:0001250", "name": "Seizure", "source_chunk_ids": [7]}
+            ],
+        },
+        request=TextProcessingRequest(text="Seizure.", extraction_backend="llm"),
+    )
+
+    assert [term.id for term in response.aggregated_hpo_terms] == ["HP:0001250"]
+    assert "Inconsistent chunk references" in caplog.text

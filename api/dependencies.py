@@ -9,13 +9,17 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 from sentence_transformers import SentenceTransformer
 
+import api.config as api_config
 from api.config import SBERT_LOAD_TIMEOUT
 from phentrieve.config import DEFAULT_DEVICE, DEFAULT_MODEL, DEFAULT_MULTI_VECTOR
 
 # Core loader functions
 from phentrieve.embeddings import clear_model_registry, load_embedding_model
 from phentrieve.retrieval.dense_retriever import DenseRetriever
-from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+from phentrieve.retrieval.model_policy import (
+    RetrievalModelPolicy,
+    resolve_retrieval_model_policy,
+)
 from phentrieve.utils import sanitize_log_value
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,27 @@ MODEL_LOAD_FAILED_AT: dict[str, float] = {}
 MODEL_LOAD_RETRY_COOLDOWN_SECONDS = 30.0
 # Track active loading tasks to enable awaiting
 MODEL_LOADING_TASKS: dict[str, asyncio.Task] = {}
+
+
+def is_serving_model(model_name: str) -> bool:
+    """Whether the operator lets this server load ``model_name`` at all."""
+    serving = api_config.PHENTRIEVE_SERVING_MODELS
+    return not serving or model_name == DEFAULT_MODEL or model_name in serving
+
+
+def resolve_serving_model_policy(model_name: str | None) -> RetrievalModelPolicy:
+    """Resolve a requested model, limited to ``PHENTRIEVE_SERVING_MODELS`` if set.
+
+    Raises:
+        ValueError: If the model is not allowlisted or not served here.
+    """
+    policy = resolve_retrieval_model_policy(model_name)
+    if not is_serving_model(policy.model_name):
+        raise ValueError(
+            f"Model {policy.model_name} is not served by this server "
+            "(PHENTRIEVE_SERVING_MODELS)."
+        )
+    return policy
 
 
 def _get_lock_for_model(model_name: str) -> asyncio.Lock:
@@ -278,7 +303,7 @@ async def get_dense_retriever_dependency(
     multi_vector: bool = DEFAULT_MULTI_VECTOR,  # Use multi-vector index by default
 ) -> DenseRetriever:
     try:
-        model_policy = resolve_retrieval_model_policy(sbert_model_name_for_retriever)
+        model_policy = resolve_serving_model_policy(sbert_model_name_for_retriever)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     sbert_model_name_for_retriever = model_policy.model_name
