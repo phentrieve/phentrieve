@@ -15,6 +15,7 @@ from phentrieve.text_processing.assertion_detection import (
     load_context_cues,
     retrieval_text_for_assertion,
 )
+from phentrieve.text_processing.cleaners import same_length_lower
 from phentrieve.text_processing.resource_loader import load_language_resource
 from phentrieve.utils import sanitize_log_value as _sanitize
 
@@ -222,7 +223,11 @@ def detect_query_assertion_multilingual(
         if (
             not explicit_language
             and assertion_language != "en"
-            and _language_cue_pattern(assertion_language).search(text) is None
+            and _language_cue_pattern(assertion_language).search(
+                # Folds typographic apostrophes: "pas d\u2019ataxie"
+                same_length_lower(text)
+            )
+            is None
         ):
             continue
         logger.info(

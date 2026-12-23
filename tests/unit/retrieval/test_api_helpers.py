@@ -475,3 +475,12 @@ class TestExecuteHpoRetrievalForApi:
 
         status, _details = detect_query_assertion_multilingual(query, language="auto")
         assert status.value == "negated"
+
+
+@pytest.mark.parametrize("query", ["pas d'ataxie", "pas d\u2019ataxie"])
+def test_auto_language_query_negation_accepts_both_apostrophes(query):
+    from phentrieve.retrieval.api_helpers import detect_query_assertion_multilingual
+    from phentrieve.text_processing.assertion_detection import AssertionStatus
+
+    status, _ = detect_query_assertion_multilingual(query, "auto")
+    assert status == AssertionStatus.NEGATED
