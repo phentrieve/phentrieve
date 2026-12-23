@@ -287,6 +287,102 @@
       "category": "FAMILY",
       "direction": "FORWARD",
       "metadata": {"source": "phentrieve-issue-400", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "ni",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "neither/nor"}
+    },
+    {
+      "literal": "frères",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "sœurs",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "soeurs",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "cousins",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "cousines",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "tantes",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "oncles",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "grands-parents",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "demi-frère",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "demi-sœur",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "non apparentés",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "non apparenté",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "non consanguins",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "non consanguin",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "non consanguines",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
     }
   ]
 }

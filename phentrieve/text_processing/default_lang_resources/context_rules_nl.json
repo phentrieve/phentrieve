@@ -251,6 +251,102 @@
       "category": "FAMILY",
       "direction": "FORWARD",
       "metadata": {"source": "phentrieve-issue-400", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "noch",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "paired": true, "note": "Counts as noch ... noch only: German noch means still"}
+    },
+    {
+      "literal": "niet waargenomen",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "niet vastgesteld",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "niet gevonden",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "niet gezien",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "niet aangetoond",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "niet aanwezig",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "grootouders",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "ooms",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "tantes",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "halfbroer",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "halfzus",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "niet verwant",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "niet verwante",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "niet consanguine",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "niet consanguin",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "nl", "note": "About the parents' kinship"}
     }
   ]
 }
