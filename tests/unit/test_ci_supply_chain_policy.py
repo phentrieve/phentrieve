@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.unit
 
@@ -61,3 +62,13 @@ def test_api_image_ships_cpu_torch_of_the_locked_version() -> None:
     assert "nvidia-[a-z0-9-]+" in text
     assert "https://download.pytorch.org/whl/cpu" in text
     assert '"torch==${TORCH}+cpu"' in text
+
+
+def test_dependabot_updates_the_uv_lock() -> None:
+    """The "pip" ecosystem leaves uv.lock alone, so locked packages went stale."""
+    config = yaml.safe_load(
+        (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    )
+    root = {u["package-ecosystem"] for u in config["updates"] if u["directory"] == "/"}
+    assert "uv" in root
+    assert "pip" not in root
