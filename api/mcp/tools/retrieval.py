@@ -79,6 +79,10 @@ _EXTRACT_TRIM_ORDER = (
 )
 
 
+# Share of the budget that family and other-person findings each keep on long notes.
+_OTHER_PEOPLE_SHARE = 0.1
+
+
 def _standard_timeout_seconds(text: str) -> float:
     """Timeout of a local (non-LLM) run, the same ladder as REST /text/process."""
     if len(text) < 500:
@@ -94,7 +98,9 @@ def _budget_extract_payload(
     """Trim extract lists in reverse clinical priority under mode or 256 KiB cap.
 
     ``processed_chunks`` is the evidence view, repeats the findings and is usually
-    the largest list, so it goes first; the patient's own terms go last.
+    the largest list, so it goes first; the patient's own terms go last, but
+    findings of other people keep a small share, so that a long note cannot hide
+    that there are any.
     """
     budget_override: int | None = None
     if (
@@ -106,7 +112,13 @@ def _budget_extract_payload(
     trunc_meta: dict[str, Any] = {}
     for list_field, meta_key in _EXTRACT_TRIM_ORDER:
         shaped, trunc = enforce_budget(
-            shaped, mode, list_field=list_field, budget_override=budget_override
+            shaped,
+            mode,
+            list_field=list_field,
+            budget_override=budget_override,
+            reserved_share=_OTHER_PEOPLE_SHARE
+            if list_field in ("other_person_findings", "family_history_findings")
+            else 0.0,
         )
         if trunc:
             trunc_meta[meta_key] = trunc
@@ -123,10 +135,10 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
         output_schema=SEARCH_SCHEMA,
         description=(
             "Map a short phenotype phrase to ranked HPO candidates by dense "
-            "retrieval (single phrases, not documents). Returns "
-            "query_assertion_status (a negated query still returns its term), "
-            "confidence_band and no_high_confidence_match (<0.7). Research "
-            "use only; not for clinical use."
+            "retrieval (phrases, not documents). A negated query or one "
+            "about a relative still returns its term: see query_assertion_status "
+            "and query_experiencer. no_high_confidence_match: best score "
+            "<0.7. Research use only; not for clinical use."
         ),
     )
     async def search_hpo_terms(
@@ -159,7 +171,9 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
             shaped, trunc = enforce_budget(shaped, mode, list_field="results")
             meta: dict[str, Any] = {
                 "next_commands": after_search(
-                    shaped.get("results", []), raw.get("query_assertion_status")
+                    shaped.get("results", []),
+                    raw.get("query_assertion_status"),
+                    raw.get("query_experiencer"),
                 )
             }
             if trunc:

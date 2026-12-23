@@ -125,6 +125,73 @@ def test_unrecognized_values_are_rejected_with_the_allowed_ones(fields, field):
 
 
 @pytest.mark.parametrize(
+    "fields",
+    [
+        {"negated": True},
+        {"present": False},
+        {"polarity": "negative"},
+        {"person": "mother"},
+        {"Experiencer": "mother"},
+        {"assertion": "affirmed", "status": "negated"},
+        {"assertion": "negated", "excluded": False},
+    ],
+)
+def test_unknown_keys_and_contradictions_are_rejected(fields):
+    envelope = _export(_seizure(**fields))
+    assert envelope["success"] is False
+    assert envelope["error_code"] == "invalid_input"
+    assert envelope["field"].startswith("phenotypes[0]")
+
+
+@pytest.mark.parametrize("empty", [None, "", " "])
+def test_an_empty_assertion_was_not_determined(empty):
+    envelope = _export(_seizure(assertion=empty))
+    assert _features(envelope) == []
+    assert envelope["_meta"]["dropped_phenotypes"] == [
+        {"hpo_id": "HP:0001250", "reason": "unknown_assertion"}
+    ]
+
+
+def test_every_field_of_an_extracted_term_is_accepted():
+    """Raw and projected terms of both backends can be handed over unchanged."""
+    from api.mcp.projection import project_aggregated_terms_for_mcp
+    from phentrieve.text_processing._hpo_extraction_helpers import aggregate_and_rank
+
+    evidence = {
+        "score": 0.9,
+        "chunk_idx": 0,
+        "text": "seizures",
+        "name": "Seizure",
+        "status": "affirmed",
+        "text_attributions": [],
+    }
+    standard = aggregate_and_rank(
+        evidence_map={"HP:0001250": [evidence]},
+        min_confidence_for_aggregated=0.0,
+        hpo_synonyms_cache={},
+        hpo_definitions_cache={},
+        include_details=True,
+    )
+    llm = _seizure(
+        status="affirmed",
+        experiencer="proband",
+        temporality=None,
+        excluded=False,
+        evidence="seizures",
+        evidence_records=[],
+        invalid_chunk_reference_count=0,
+        max_score_from_evidence=0.9,
+        negated_qualifier="fever",
+        qualifier_surface_text="fever",
+        warnings=[],
+        modifiers=[],
+    )
+    for term in (*standard, llm):
+        for record in (term, *project_aggregated_terms_for_mcp([term])):
+            assert _features(_export(record)) == [("HP:0001250", False)]
+
+
+@pytest.mark.parametrize(
     "args,field",
     [
         ({"phenotypes": [{"hpo_id": "seizure", "label": "x"}]}, "phenotypes[0].hpo_id"),

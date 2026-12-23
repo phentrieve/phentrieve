@@ -15,7 +15,8 @@ embedding retrieval, optional LLM-assisted extraction, ontology similarity).
   default `compact`) to control token cost. Over-budget list results are
   truncated and report `_meta.truncated`. An extract trims `processed_chunks`
   first, then `other_person_findings`, `family_history_findings` and, last,
-  `aggregated_hpo_terms`; each cut has its own `_meta.<list>_truncated` entry.
+  `aggregated_hpo_terms`. The lists about other people always keep a few entries.
+  Each cut has its own `_meta.<list>_truncated` entry.
 - **Discovery:** call `get_capabilities` for tools, limits, response
   modes, error codes, and the citation contract. Compare the returned
   `capabilities_version` to the value echoed in `_meta`; skip re-fetching when

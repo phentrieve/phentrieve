@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from phentrieve.assertion_vocab import AFFIRMED, UNKNOWN, canonicalize_assertion
+from phentrieve.assertion_vocab import (
+    AFFIRMED,
+    PROBAND,
+    UNKNOWN,
+    canonicalize_assertion,
+)
 
 # Term fields the exporter writes into the packet or its sidecar.
 _EXPORT_DETAIL_KEYS = ("experiencer", "temporality", "certainty", "modifiers")
@@ -21,14 +26,18 @@ def cmd(tool: str, **arguments: Any) -> dict[str, Any]:
 
 
 def after_search(
-    results: list[dict[str, Any]], query_assertion_status: str | None = AFFIRMED
+    results: list[dict[str, Any]],
+    query_assertion_status: str | None = AFFIRMED,
+    query_experiencer: str | None = PROBAND,
 ) -> list[dict[str, Any]]:
     """After search: compare the top hits, or export the single hit.
 
     Every step is executable from the data already returned -- no free-text
     placeholder the client cannot fill (defect L2). The single hit carries the
     query's assertion, so a search for "no seizures" is not exported as observed;
-    when that is unknown the client has to state it.
+    when that is unknown the client has to state it. A query about a relative
+    ("brother has scoliosis") gets no export step, and one that names both persons
+    leaves the experiencer to the client.
     """
     hits = [r for r in results if r.get("hpo_id")]
     if len(hits) >= 2:
@@ -39,7 +48,7 @@ def after_search(
                 term2_id=hits[1]["hpo_id"],
             )
         ]
-    if not hits:
+    if not hits or query_experiencer not in (PROBAND, UNKNOWN, None):
         return [cmd("get_capabilities", details=["sample_calls"])]
     top = hits[0]
     assertion = canonicalize_assertion(query_assertion_status)
@@ -54,6 +63,11 @@ def after_search(
                     "assertion": "<affirmed|negated|uncertain>"
                     if query_assertion_status is None or assertion == UNKNOWN
                     else assertion,
+                    **(
+                        {}
+                        if query_experiencer == PROBAND
+                        else {"experiencer": "<proband|family_history|other>"}
+                    ),
                 }
             ],
         )

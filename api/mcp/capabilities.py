@@ -157,7 +157,8 @@ def _descriptor_body(details: tuple[str, ...]) -> dict[str, Any]:
             "other than the patient; such a match is not a patient finding. When "
             "a response is over its response_mode budget, processed_chunks are "
             "trimmed first, then other_person_findings, then "
-            "family_history_findings, and aggregated_hpo_terms last. Every cut is "
+            "family_history_findings, and aggregated_hpo_terms last; the two lists "
+            "about other people always keep a few entries. Every cut is "
             "reported: _meta.truncated is about aggregated_hpo_terms, and "
             "_meta.<list>_truncated about the other lists."
         ),
@@ -167,7 +168,10 @@ def _descriptor_body(details: tuple[str, ...]) -> dict[str, Any]:
             "rules": (
                 "Common synonyms are accepted (absent / denied / ruled out -> "
                 "negated; mother / relative -> family_history); any other value is "
-                "rejected with invalid_input and allowed_values. Only affirmed and "
+                "rejected with invalid_input and allowed_values, and so are unknown "
+                "keys (e.g. negated, person) and assertion fields that contradict "
+                "each other. Without an assertion a phenotype counts as affirmed; "
+                "with a null or empty one it is unknown. Only affirmed and "
                 "negated/normal findings of the proband enter the packet; "
                 "everything left out is listed in _meta.dropped_phenotypes as "
                 "{hpo_id, reason}."
@@ -175,8 +179,12 @@ def _descriptor_body(details: tuple[str, ...]) -> dict[str, Any]:
         },
         "search_output_contract": (
             "query_assertion_status is the assertion of the query text (affirmed / "
-            "negated / normal / uncertain / unknown). results name the concept in "
-            "the query, so for a negated query they are not observed findings."
+            "negated / normal, or unknown if detection failed). Hedged wording "
+            "('possible seizures') is not detected and reads as affirmed. "
+            "query_experiencer says whose finding the query is (proband / "
+            "family_history, or unknown if it names both or detection failed). "
+            "results name the concept in the query, so for a negated query or one "
+            "about a relative they are not observed findings of the patient."
         ),
         "llm_modes": ["two_phase"],
         "llm_internal_modes": ["whole_document_grounded", "whole_document_legacy"],

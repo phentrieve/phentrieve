@@ -52,7 +52,10 @@ def envelope_schema(**properties: Any) -> dict[str, Any]:
 
 
 SEARCH_SCHEMA = envelope_schema(
-    results=_ARR, query_assertion_status=_STR, no_high_confidence_match=_BOOL
+    results=_ARR,
+    query_assertion_status=_STR,
+    query_experiencer=_STR,
+    no_high_confidence_match=_BOOL,
 )
 EXTRACT_SCHEMA = envelope_schema(
     meta=_OBJ,
