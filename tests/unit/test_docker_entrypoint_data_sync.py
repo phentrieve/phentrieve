@@ -21,6 +21,7 @@ def _write_data(
     hpo_version: str = "v1",
     model: str = "org/a",
     collections: tuple[str, ...] = ("phentrieve_a",),
+    created_by: str = "phentrieve",
 ) -> None:
     """A minimal bundle layout whose files name their origin (*label*)."""
     indexes = root / "indexes"
@@ -39,6 +40,7 @@ def _write_data(
                 "hpo_version": hpo_version,
                 "model": {"name": model},
                 "created_at": label,
+                "created_by": created_by,
                 "checksums": {"indexes/": label},
             }
         ),
@@ -61,7 +63,10 @@ def image(tmp_path: Path) -> Path:
 
 
 def _boot(
-    tmp_path: Path, stubs: dict[str, str] | None = None, **env: str
+    tmp_path: Path,
+    stubs: dict[str, str] | None = None,
+    command: tuple[str, ...] = ("echo", "API-STARTED"),
+    **env: str,
 ) -> subprocess.CompletedProcess[str]:
     """Start the entrypoint as the image's non-root user (`id` is stubbed)."""
     bash = shutil.which("bash")
@@ -73,7 +78,7 @@ def _boot(
         (bin_dir / name).write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return subprocess.run(  # noqa: S603
-        [bash, str(ENTRYPOINT), "echo", "API-STARTED"],
+        [bash, str(ENTRYPOINT), *command],
         env={
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "PHENTRIEVE_DATA_ROOT_DIR": str(tmp_path / "volume"),
@@ -163,6 +168,60 @@ def test_data_changed_after_a_sync_is_not_replaced_again(
     _boot(tmp_path)
     assert _origin(volume) == {"newer image"}
     assert _origin(_backups(volume)[0]) == {"mine"}
+
+
+@pytest.mark.parametrize(("hpo_version", "expected"), [("v1", "mine"), ("v0", "image")])
+def test_locally_built_index_is_kept_for_the_same_hpo_version(
+    hpo_version: str, expected: str, tmp_path, volume, image
+) -> None:
+    shutil.rmtree(volume)
+    _write_data(
+        volume,
+        "mine",
+        hpo_version=hpo_version,
+        model="org/mine",
+        created_by="phentrieve index build",
+    )
+    _boot(tmp_path)
+    assert _origin(volume) == {expected}
+
+
+def test_image_with_self_built_index_is_applied(tmp_path, volume, image) -> None:
+    """An image built with BUILD_INDEXES=true also says `phentrieve index build`."""
+    builder = "phentrieve index build"
+    shutil.rmtree(image)
+    _write_data(image, "image 1", model="org/a", created_by=builder)
+    _boot(tmp_path)
+    shutil.rmtree(image)
+    _write_data(image, "image 2", model="org/b", created_by=builder)
+    _boot(tmp_path)
+    assert _origin(volume) == {"image 2"}
+
+
+def test_second_container_waits_for_a_running_sync(tmp_path, volume, image) -> None:
+    flock = shutil.which("flock")
+    if flock is None:
+        pytest.skip("flock is part of the image (util-linux) but missing here")
+    log = tmp_path / "flock-args"
+    result = _boot(tmp_path, stubs={"flock": f'echo "$@" > "{log}"; exit 1'})
+    assert result.returncode == 1
+    assert "Another container is still syncing" in result.stdout
+    assert not (volume / "hpo_data.db").exists()
+
+    (tmp_path / "bin" / "flock").unlink()
+    # The lock must be released before the server replaces the entrypoint.
+    probe = ("bash", "-c", f'{flock} -n "{volume}/.sync.lock" echo LOCK-FREE')
+    assert "LOCK-FREE" in _boot(tmp_path, command=probe).stdout
+
+
+def test_only_the_cli_starts_without_data(tmp_path, volume) -> None:
+    stubs = {"phentrieve": 'echo "CLI $*"'}
+    prepare = ("phentrieve", "data", "prepare")
+    assert "CLI data prepare" in _boot(tmp_path, stubs, prepare).stdout
+
+    result = _boot(tmp_path)
+    assert result.returncode == 1
+    assert "API-STARTED" not in result.stdout
 
 
 def test_bundle_without_indexes_leaves_existing_indexes(

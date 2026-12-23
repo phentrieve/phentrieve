@@ -88,6 +88,21 @@ PY
     fi
 }
 
+# True if the mounted index was built on this volume for the HPO version of the image.
+# `phentrieve index build` names itself in the manifest. A manifest equal to the last
+# applied bundle came from an image that was itself built with BUILD_INDEXES=true.
+is_current_local_build() {
+    [ "$2" != "$(cat "$SYNC_MARKER" 2>/dev/null)" ] || return 1
+    python3 - "$1" "$EMBEDDED_DATA_DIR/manifest.json" <<'PY' 2>/dev/null
+import json
+import sys
+
+mounted, embedded = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:])
+local = mounted.get("created_by") == "phentrieve index build"
+sys.exit(0 if local and mounted["hpo_version"] == embedded["hpo_version"] else 1)
+PY
+}
+
 # Function to get full manifest info for logging
 get_manifest_info() {
     local manifest_path="$1"
@@ -311,6 +326,12 @@ check_data_sync() {
         return 1
     fi
 
+    if is_current_local_build "$mounted_manifest" "$mounted_id"; then
+        log_info "Mounted index was built here for the same HPO version - keeping it"
+        log_info "Set PHENTRIEVE_DATA_FORCE_SYNC=true to replace it with the embedded data"
+        return 1
+    fi
+
     log_info "Embedded data differs from mounted data - sync needed"
     return 0
 }
@@ -361,6 +382,18 @@ verify_data() {
     return 0
 }
 
+# Stop if the command cannot work without data. The CLI may be about to create it:
+# `docker compose run --rm phentrieve_api phentrieve data prepare`.
+verify_data_for() {
+    verify_data && return 0
+    if [ "${1:-}" = "phentrieve" ]; then
+        log_warn "Running 'phentrieve' without prepared data"
+        return 0
+    fi
+    log_error "Data verification failed - exiting"
+    exit 1
+}
+
 # Build the disease index when disease ranking is enabled and the index is missing.
 # Non-fatal: without an index the API starts and the ranking endpoint returns 503.
 # Pin the inputs with PHENTRIEVE_DISEASE_HPO_VERSION / PHENTRIEVE_DISEASE_MONDO_VERSION.
@@ -408,6 +441,12 @@ main() {
     log_info "Starting Phentrieve API entrypoint..."
     log_info "Running as: $(id)"
 
+    # One sync at a time: `docker compose run` may start next to a booting API, and must
+    # not take that container's running swap for an interrupted one.
+    if command -v flock >/dev/null && { exec 9> "$DATA_DIR/.sync.lock"; } 2>/dev/null; then
+        flock -w 600 9 || { log_error "Another container is still syncing $DATA_DIR"; exit 1; }
+    fi
+
     # Must come first: half-swapped data must never be compared, verified or served
     if ! restore_interrupted_sync; then
         log_error "Could not restore the data of an interrupted sync - see $SYNC_BACKUP_ROOT"
@@ -443,11 +482,8 @@ main() {
                 log_warn "Could not fix MCP permissions - may affect MCP HTTP endpoint"
         fi
 
-        # Verify required data exists
-        if ! verify_data; then
-            log_error "Data verification failed - exiting"
-            exit 1
-        fi
+        exec 9>&- # release the sync lock
+        verify_data_for "$@"
 
         prepare_disease_index gosu phentrieve
 
@@ -469,11 +505,8 @@ main() {
             fi
         fi
 
-        # Verify data exists
-        if ! verify_data; then
-            log_error "Data verification failed - exiting"
-            exit 1
-        fi
+        exec 9>&- # release the sync lock
+        verify_data_for "$@"
 
         prepare_disease_index
 
