@@ -26,7 +26,7 @@ together:
 - Vector indexes are stored in `<data directory>/indexes`. Indexes in `~/.phentrieve/hpo_chroma_index` are still read, with a warning.
 - `phentrieve.yaml` is validated: invalid values stop commands with a message, unknown keys warn. `default_language` applies to short or ambiguous texts and no longer switches language detection off; use `--language` or a profile to force a language.
 - API: `/query` and `/diseases/rank` reject unknown fields, and `semantic_model_name` is limited to the models the server offers.
-- MCP `export_phenopacket` rejects unknown keys and contradictory assertion fields. `disease rank` rejects those contradictions and term-search output, and fails if an input has only findings of other people. A null or empty assertion counts as unknown and is neither exported nor scored.
+- MCP `export_phenopacket` rejects unknown keys and contradictory assertion fields. `disease rank` rejects those contradictions, term-search output, and term fields such as `"negated": true` or `"person": "mother"` that it ignored before, and fails if an input has only findings of other people. A null or empty assertion counts as unknown and is neither exported nor scored.
 - Docker: a custom `BUNDLE_URL` requires `BUNDLE_SHA256`, and `sync_backups/` must not be a separate mount.
 - Opening an index with the encoder of another model raises an error. Release models load at their pinned revision by default.
 - Removed: `phentrieve.utils.load_translation_text`, `BundleManifest.verify_checksum`, `AdaptiveRechunkingResult.aggregated_results`, `local_match_threshold` of `TwoPhaseLLMPipeline`, `ToolExecutor.execute`, `LLMToolCall`, `LLMResponse.tool_calls`, the agentic judge prompts, and the unused `server:` block in `api.yaml`.
