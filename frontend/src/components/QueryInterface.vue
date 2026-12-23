@@ -565,6 +565,11 @@ fetchAvailableModels();
   .search-bar-container--sticky {
     padding-top: 48px !important;
   }
+
+  /* Let the last findings scroll clear of the collection button as well as the footer */
+  .conversation-container {
+    margin-bottom: 152px;
+  }
 }
 
 /* Accessibility & General UI Polish */
