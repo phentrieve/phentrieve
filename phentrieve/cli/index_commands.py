@@ -3,12 +3,13 @@
 This module contains commands for managing vector indexes.
 """
 
+import sqlite3
 from typing import Annotated
 
 import typer
 
-from phentrieve.cli.utils import DefaultCommandGroup
-from phentrieve.config import DEFAULT_MULTI_VECTOR
+from phentrieve.cli.utils import DefaultCommandGroup, warn_if_index_unused
+from phentrieve.config import BENCHMARK_MODELS, DEFAULT_MODEL, DEFAULT_MULTI_VECTOR
 
 # Create the Typer app for this command group
 app = typer.Typer(cls=DefaultCommandGroup, no_args_is_help=True)
@@ -34,6 +35,43 @@ def _normalize_index_roots(raw_roots: list[str] | None) -> list[str] | None:
         return sorted(_normalize_roots(parts))
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--index-roots'") from exc
+
+
+def _record_index(
+    model_names: list[str],
+    multi_vector: bool,
+    index_dir_option: str | None,
+    data_dir_option: str | None,
+) -> None:
+    """Write manifest.json for a new index and warn if commands will not find it."""
+    from phentrieve.data_processing.bundle_packager import write_local_manifest
+    from phentrieve.utils import (
+        generate_collection_name,
+        get_default_data_dir,
+        get_default_index_dir,
+        resolve_data_path,
+    )
+
+    data_dir = resolve_data_path(
+        data_dir_option, "data_dir", get_default_data_dir, ensure_exists=False
+    )
+    index_dir = resolve_data_path(
+        index_dir_option, "index_dir", get_default_index_dir, ensure_exists=False
+    )
+    suffix = "_multi" if multi_vector else ""
+    collections = [f"{generate_collection_name(name)}{suffix}" for name in model_names]
+    warn_if_index_unused(index_dir, collections[0])
+    try:
+        for collection in collections:
+            if write_local_manifest(data_dir, index_dir, collection) is not None:
+                break
+    except (OSError, ValueError, sqlite3.Error) as error:
+        # The index itself is complete and usable
+        typer.secho(
+            f"Warning: could not write {data_dir / 'manifest.json'}: {error}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
 
 @app.command("build")
@@ -153,6 +191,12 @@ def build_index(
         )
 
     if success:
+        _record_index(
+            BENCHMARK_MODELS if all_models else [model_name or DEFAULT_MODEL],
+            multi_vector,
+            index_dir,
+            data_dir,
+        )
         typer.secho("Index building completed successfully!", fg=typer.colors.GREEN)
     else:
         typer.secho(

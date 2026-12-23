@@ -29,10 +29,14 @@ from urllib.request import Request, urlopen
 from phentrieve.config import DEFAULT_DATA_RELEASE_REPOSITORY
 from phentrieve.data_processing.bundle_manifest import (
     SLUG_TO_MODEL,
+    BundleInstallError,
     get_model_slug,
 )
-from phentrieve.data_processing.bundle_packager import extract_bundle
-from phentrieve.utils import get_default_data_dir
+from phentrieve.data_processing.bundle_packager import (
+    extract_bundle,
+    refuse_collection_loss,
+)
+from phentrieve.utils import generate_collection_name, get_default_data_dir
 
 if TYPE_CHECKING:
     from phentrieve.data_processing.bundle_manifest import BundleManifest
@@ -352,6 +356,7 @@ def download_and_extract_bundle(
     verify_checksums: bool = True,
     progress_callback: Callable[[int, int], None] | None = None,
     multi_vector: bool = False,
+    force: bool = False,
 ) -> BundleManifest | None:
     """
     Download and extract a bundle to the data directory.
@@ -365,9 +370,14 @@ def download_and_extract_bundle(
         verify_checksums: Verify checksums after extraction
         progress_callback: Optional callback(bytes_downloaded, total_bytes)
         multi_vector: Select multivector bundle instead of single-vector bundle
+        force: Replace the indexes even if other collections are deleted
 
     Returns:
         BundleManifest if successful, None if bundle not found or download failed
+
+    Raises:
+        BundleInstallError: If the bundle needs a newer Phentrieve version, or if
+            other collections would be deleted
 
     Example:
         >>> from phentrieve.data_processing.bundle_downloader import download_and_extract_bundle
@@ -386,6 +396,15 @@ def download_and_extract_bundle(
 
     target_data_dir = target_data_dir or get_default_data_dir()
 
+    # Check before a long download; extract_bundle checks the real content again
+    bundle_model = SLUG_TO_MODEL.get(bundle.model_slug or "")
+    if bundle_model is not None and not force:
+        collection = generate_collection_name(bundle_model)
+        refuse_collection_loss(
+            target_data_dir / "indexes",
+            {f"{collection}_multi" if bundle.multi_vector else collection},
+        )
+
     # Download to temp directory
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
@@ -402,6 +421,7 @@ def download_and_extract_bundle(
                 bundle_path,
                 target_dir=target_data_dir,
                 verify_checksums=verify_checksums,
+                force=force,
             )
 
             logger.info(
@@ -411,6 +431,8 @@ def download_and_extract_bundle(
 
             return manifest
 
+        except BundleInstallError:
+            raise
         except Exception as e:
             logger.error(f"Failed to download and extract bundle: {e}")
             return None

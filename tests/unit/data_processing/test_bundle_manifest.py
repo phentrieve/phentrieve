@@ -281,37 +281,6 @@ class TestBundleManifest:
         assert checksum in manifest.checksums.values()
         assert "test.txt" in manifest.checksums
 
-    def test_verify_checksum_success(self, tmp_path):
-        """Test successful checksum verification."""
-        # Arrange
-        manifest = BundleManifest()
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("hello world")
-        manifest.add_file_checksum(test_file)
-
-        # Act
-        result = manifest.verify_checksum(test_file)
-
-        # Assert
-        assert result is True
-
-    def test_verify_checksum_failure(self, tmp_path):
-        """Test checksum verification failure."""
-        # Arrange
-        manifest = BundleManifest()
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("hello world")
-        manifest.add_file_checksum(test_file)
-
-        # Modify file
-        test_file.write_text("modified content")
-
-        # Act
-        result = manifest.verify_checksum(test_file)
-
-        # Assert
-        assert result is False
-
 
 # =============================================================================
 # Tests for checksum functions

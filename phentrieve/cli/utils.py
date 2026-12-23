@@ -49,6 +49,31 @@ def emit_research_use_notice() -> None:
     typer.secho(RESEARCH_USE_NOTICE, fg=typer.colors.YELLOW, err=True)
 
 
+def active_index_dir(collection_name: str) -> Path:
+    """Directory in which commands look for a collection by default."""
+    from phentrieve.utils import get_default_index_dir, resolve_data_path
+
+    return resolve_data_path(
+        None,
+        "index_dir",
+        lambda: get_default_index_dir(collection_name),
+        ensure_exists=False,
+    )
+
+
+def warn_if_index_unused(index_dir: Path, collection_name: str) -> None:
+    """Tell the user when a new index is not where commands will look for it."""
+    active = active_index_dir(collection_name)
+    if active != index_dir.resolve():
+        typer.secho(
+            f"Warning: this index is in {index_dir}, but commands read indexes from "
+            f"{active}. Set PHENTRIEVE_INDEX_DIR or 'index_dir' in phentrieve.yaml "
+            f"to {index_dir} to use it.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+
+
 def resolve_multi_vector(model_name: str, requested: bool | None = None) -> bool:
     """Decide whether to read the multi-vector or the single-vector index.
 
@@ -59,26 +84,15 @@ def resolve_multi_vector(model_name: str, requested: bool | None = None) -> bool
     import sqlite3
 
     from phentrieve.config import DEFAULT_MULTI_VECTOR
-    from phentrieve.utils import (
-        generate_collection_name,
-        get_default_index_dir,
-        list_index_collections,
-        resolve_data_path,
-    )
+    from phentrieve.utils import generate_collection_name, list_index_collections
 
     if requested is not None:
         return requested
     single = generate_collection_name(model_name)
     names = {False: single, True: f"{single}_multi"}
     preferred = names[DEFAULT_MULTI_VECTOR]
-    index_dir = resolve_data_path(
-        None,
-        "index_dir",
-        lambda: get_default_index_dir(preferred),
-        ensure_exists=False,
-    )
     try:
-        installed = list_index_collections(index_dir)
+        installed = list_index_collections(active_index_dir(preferred))
     except sqlite3.OperationalError:  # locked: let the retriever report it
         return DEFAULT_MULTI_VECTOR
     if preferred in installed or names[not DEFAULT_MULTI_VECTOR] not in installed:
