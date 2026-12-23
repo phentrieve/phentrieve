@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -18,6 +19,7 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TIMEOUT_SECONDS,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
+from phentrieve.llm.pipeline_retry import LLMStructuredRefusalError
 from phentrieve.llm.providers.base import (
     LLMProvider,
     _render_messages,
@@ -27,6 +29,15 @@ from phentrieve.llm.providers.base import (
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
+
+
+# The model families that accept ``temperature``. Opus 4.7 and later, and every
+# model of the 5 generation, answer it with a 400, so unknown (newer) models are
+# called without it.
+_SAMPLING_PARAMETER_MODELS = re.compile(
+    r"^claude-(?:instant|2|3-"
+    r"|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:[-@](?:\d{8}|latest))?$)"
+)
 
 
 def _without_max_items(schema: Any) -> Any:
@@ -193,8 +204,17 @@ class AnthropicStructuredOutputProvider(LLMProvider):
         }
 
     def _supports_sampling_parameters(self) -> bool:
-        # Claude Opus 4.7 and later reject explicit sampling parameters entirely.
-        return not self.model_name.startswith("claude-opus-4-7")
+        # The 1.x and later SDKs no longer take ``temperature`` for any model.
+        sdk_version = str(getattr(_load_anthropic_module(), "__version__", "0"))
+        return (
+            sdk_version.startswith("0")
+            and _SAMPLING_PARAMETER_MODELS.match(self.model_name) is not None
+        )
+
+    def _repeats_deterministically(self, exc: Exception) -> bool:
+        return self._supports_sampling_parameters() and (
+            super()._repeats_deterministically(exc)
+        )
 
     def _create_message_with_transient_retry(
         self,
@@ -327,7 +347,9 @@ class AnthropicStructuredOutputProvider(LLMProvider):
     ) -> BaseModel:
         refusal = self._extract_finish_reason(response)
         if refusal is not None and "refusal" in refusal.lower():
-            raise RuntimeError(f"Anthropic structured output refusal: {refusal}")
+            raise LLMStructuredRefusalError(
+                f"Anthropic structured output refusal: {refusal}"
+            )
         content = self._extract_text_content(response)
         if not content.strip():
             raise RuntimeError("Anthropic returned no structured response payload.")

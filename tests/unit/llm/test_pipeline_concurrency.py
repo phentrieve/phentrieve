@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from phentrieve.llm import batching
 from phentrieve.llm import pipeline as pipeline_module
 from phentrieve.llm.config import (
     DEFAULT_PHASE1_GROUP_MAX_WORKERS,
@@ -295,8 +296,16 @@ def test_modifier_mapping_batches_run_concurrently_and_match_sequential(
             "total_tokens": 460,
         }
     )
-    assert par_outcome.prompt_tokens == seq_outcome.prompt_tokens == 400
-    assert par_outcome.completion_tokens == seq_outcome.completion_tokens == 60
+    assert (
+        par_outcome.token_usage["prompt_tokens"]
+        == seq_outcome.token_usage["prompt_tokens"]
+        == 400
+    )
+    assert (
+        par_outcome.token_usage["completion_tokens"]
+        == seq_outcome.token_usage["completion_tokens"]
+        == 60
+    )
     assert par_outcome.request_count == seq_outcome.request_count == 2
     assert par_outcome.phase2b_llm_requests == seq_outcome.phase2b_llm_requests == 2
     assert par_outcome.llm_mapped == seq_outcome.llm_mapped == 4
@@ -310,7 +319,7 @@ def test_modifier_mapping_single_batch_and_single_worker_avoid_thread_pool(
     def _forbid_pool(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("ThreadPoolExecutor should not be created")
 
-    monkeypatch.setattr(pipeline_module, "ThreadPoolExecutor", _forbid_pool)
+    monkeypatch.setattr(batching, "ThreadPoolExecutor", _forbid_pool)
 
     def _ok_handler(call: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int], int]:
         items = _extract_payload_items(call["user_prompt"])

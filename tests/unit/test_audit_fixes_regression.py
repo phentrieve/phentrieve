@@ -26,7 +26,7 @@ from phentrieve.evaluation.metrics import (
     precision_at_k,
 )
 from phentrieve.evaluation.statistics import paired_permutation_test
-from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
+from phentrieve.llm.phase1_dedup import deduplicate_phase1_extractions
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_mapping_prompt,
@@ -214,7 +214,7 @@ def test_phase1_dedup_preserves_negated_qualifier() -> None:
             "negated_qualifier": "without fever",
         },
     ]
-    deduped = TwoPhaseLLMPipeline._deduplicate_phase1_extractions(items)
+    deduped = deduplicate_phase1_extractions(items)
     assert len(deduped) == 1
     assert deduped[0]["negated_qualifier"] == "without fever"
 

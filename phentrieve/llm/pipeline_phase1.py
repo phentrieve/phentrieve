@@ -84,15 +84,33 @@ def tokenize(text: str) -> set[str]:
     }
 
 
-def clean_text(text: str) -> str:
-    text = PHRASE_PARENTHESES_PATTERN.sub("", text or "")
-    text = text.replace("_", " ").replace("-", " ").lower().strip()
+def normalize_phrase_text(text: str) -> str:
+    """Case-, hyphen- and whitespace-normalized text with parentheses kept."""
+    text = (text or "").replace("_", " ").replace("-", " ").lower()
     return " ".join(text.split())
+
+
+def clean_text(text: str) -> str:
+    """``normalize_phrase_text`` without parenthesized text.
+
+    Not an identity key: "Cysts (kidney)" and "Cysts (liver)" clean to the same
+    string. Compare findings with ``normalize_phrase_text``.
+    """
+    return normalize_phrase_text(PHRASE_PARENTHESES_PATTERN.sub("", text or ""))
 
 
 def phase1_chunk_text(chunk: dict[str, Any]) -> str:
     """Chunk text for the extraction prompt, keeping context cleanup dropped."""
     return str(chunk.get("prompt_text") or chunk.get("text", ""))
+
+
+def render_chunk_index(grounded_chunks: list[dict[str, Any]]) -> str:
+    if not grounded_chunks:
+        return "[]"
+    return "\n".join(
+        f"- chunk_id={chunk['chunk_id']}: {phase1_chunk_text(chunk)}"
+        for chunk in grounded_chunks
+    )
 
 
 def render_phase1_user_prompt(
@@ -106,13 +124,7 @@ def render_phase1_user_prompt(
         chunk_index = chunk_index_text or "[]"
         return extraction_prompt.render_grounded_user_prompt(chunk_index=chunk_index)
     if grounded_chunks:
-        chunk_index = (
-            "\n".join(
-                f"- chunk_id={chunk['chunk_id']}: {phase1_chunk_text(chunk)}"
-                for chunk in grounded_chunks
-            )
-            or "[]"
-        )
+        chunk_index = render_chunk_index(grounded_chunks)
         return extraction_prompt.render_grounded_user_prompt(chunk_index=chunk_index)
     return extraction_prompt.render_user_prompt(text, chunk_index="[]")
 
@@ -236,7 +248,9 @@ def sorted_chunk_ids(chunk_ids: list[Any]) -> list[int]:
 
 
 def normalized_evidence_text(item: dict[str, Any]) -> str:
-    return clean_text(str(item.get("evidence_text") or item.get("phrase") or ""))
+    return normalize_phrase_text(
+        str(item.get("evidence_text") or item.get("phrase") or "")
+    )
 
 
 def prefer_richer_text(current: str | None, incoming: str | None) -> str | None:

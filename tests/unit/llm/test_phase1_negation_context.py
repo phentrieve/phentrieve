@@ -12,6 +12,7 @@ from typing import Any
 from phentrieve.benchmark.llm_benchmark import _build_grounded_chunks
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
 from phentrieve.llm.pipeline_phase1 import (
+    render_chunk_index,
     render_group_chunk_index_text,
     render_phase1_user_prompt,
 )
@@ -249,7 +250,7 @@ def test_phase1_user_prompt_renders_prompt_text() -> None:
 
 
 def test_runtime_group_chunk_index_renders_prompt_text() -> None:
-    rendered = TwoPhaseLLMPipeline._render_chunk_index(_dict_chunks())
+    rendered = render_chunk_index(_dict_chunks())
 
     assert "- chunk_id=2: we found no axillary" in rendered.splitlines()
 
@@ -288,7 +289,7 @@ def test_precomputed_extraction_groups_render_prompt_text() -> None:
 def test_rebuilt_large_groups_keep_prompt_text() -> None:
     pipeline = TwoPhaseLLMPipeline(provider=_CountingProvider(), tool_executor=None)
 
-    groups = pipeline._build_large_extraction_groups(
+    groups = pipeline._phase1_runner().build_large_groups(
         text=SOURCE,
         grounded_chunks=_dict_chunks(),
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),

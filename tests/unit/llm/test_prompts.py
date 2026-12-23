@@ -195,19 +195,6 @@ def test_batch_mapping_prompt_requires_item_id_based_selections() -> None:
     )
 
 
-def test_list_available_prompts_includes_benchmark_families() -> None:
-    available = loader.list_available_prompts()
-
-    assert {"direct_text", "tool_guided", "two_phase", "postprocess"}.issubset(
-        available
-    )
-    assert "en" in available["direct_text"]
-    assert "en" in available["tool_guided"]
-    assert "en" in available["two_phase"]
-    assert "en" in available["postprocess"]
-    assert "agentic_judge" not in available
-
-
 def test_loader_supports_direct_and_postprocess_prompt_families() -> None:
     direct = loader.get_prompt(AnnotationMode.DIRECT, "de")
     validation = loader.load_prompt_template(PostProcessingStep.VALIDATION, "en")

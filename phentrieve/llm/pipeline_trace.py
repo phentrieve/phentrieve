@@ -19,22 +19,41 @@ def incomplete_extraction_signal(observability: Any) -> dict[str, Any]:
     """Top-level warning keys for a successful but partial LLM extraction.
 
     ``observability`` is the LLM backend's ``meta.observability`` block. When a
-    phase-1 group failed and no fallback recovered it, the result still
-    succeeds without that group's findings (#395); REST and MCP responses add
-    the returned keys so callers can tell. Returns ``{}`` for a complete result.
+    phase-1 group failed and no fallback recovered it (#395), or a later step
+    lost negated qualifiers or modifiers, the result still succeeds without
+    them; REST and MCP responses add the returned keys so callers can tell.
+    Returns ``{}`` for a complete result.
     """
     if not isinstance(observability, dict):
         return {}
-    unrecovered = int(observability.get("phase1_unrecovered_groups", 0) or 0)
-    if unrecovered <= 0:
-        return {}
-    return {
-        "incomplete": True,
-        "incomplete_reason": (
+
+    def _count(key: str) -> int:
+        return int(observability.get(key, 0) or 0)
+
+    reasons: list[str] = []
+    unrecovered = _count("phase1_unrecovered_groups")
+    if unrecovered > 0:
+        reasons.append(
             f"LLM phase-1 extraction failed for {unrecovered} chunk group(s) "
             "after all retries; findings from that text may be missing."
-        ),
-    }
+        )
+    if _count("negated_qualifier_failures") > 0:
+        reasons.append(
+            "Resolving negated qualifiers failed; excluded findings may be missing."
+        )
+    if _count("modifier_retrieval_failed") > 0:
+        reasons.append(
+            "Modifier retrieval failed; findings are reported without modifiers."
+        )
+    failed_batches = _count("modifier_failed_batches")
+    if failed_batches > 0:
+        reasons.append(
+            f"LLM mapping failed for {failed_batches} modifier batch(es); some "
+            "findings may lack modifiers."
+        )
+    if not reasons:
+        return {}
+    return {"incomplete": True, "incomplete_reason": " ".join(reasons)}
 
 
 def phase1_extracted_trace_items(
