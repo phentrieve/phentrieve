@@ -1,8 +1,10 @@
 """Policy checks for the Docker image's embedded HPO data release."""
 
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.unit
 
@@ -13,6 +15,49 @@ DEFAULT_BUNDLE_URL = (
     "phentrieve-data-v2026-09-01-biolord-multivec.tar.gz"
 )
 
+DEFAULT_BUNDLE_SHA256 = (
+    "3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8"
+)
+
+
+def _interpolate(value: str, env: dict[str, str]) -> str:
+    """Resolve one `${VAR-default}` / `${VAR:-default}` the way Docker Compose does."""
+    match = re.fullmatch(r"\$\{(\w+)(:?-)(.*)\}", value)
+    assert match is not None, value
+    name, operator, default = match.groups()
+    if name not in env or (operator == ":-" and not env[name]):
+        return default
+    return env[name]
+
+
+def _api_build_args(env: dict[str, str]) -> dict[str, str]:
+    compose = yaml.safe_load(
+        (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    args = compose["services"]["phentrieve_api"]["build"]["args"]
+    return {
+        name: _interpolate(args[name], env)
+        for name in ("BUNDLE_URL", "BUNDLE_SHA256", "BUILD_INDEXES")
+    }
+
+
+def test_compose_defaults_to_the_verified_bundle() -> None:
+    assert _api_build_args({}) == {
+        "BUNDLE_URL": DEFAULT_BUNDLE_URL,
+        "BUNDLE_SHA256": DEFAULT_BUNDLE_SHA256,
+        "BUILD_INDEXES": "false",
+    }
+
+
+def test_compose_can_select_the_build_modes_without_a_bundle() -> None:
+    """`${VAR:-default}` replaced an explicitly empty URL with the default bundle."""
+    args = _api_build_args(
+        {"PHENTRIEVE_BUNDLE_URL": "", "PHENTRIEVE_BUILD_INDEXES": "true"}
+    )
+
+    assert args["BUNDLE_URL"] == ""
+    assert args["BUILD_INDEXES"] == "true"
+
 
 def test_docker_builds_default_to_the_current_verified_data_release() -> None:
     """Standalone and published API images must embed the same verified bundle."""
@@ -22,7 +67,10 @@ def test_docker_builds_default_to_the_current_verified_data_release() -> None:
     ).read_text(encoding="utf-8")
 
     assert f'ARG BUNDLE_URL="{DEFAULT_BUNDLE_URL}"' in api_dockerfile
-    assert f"BUNDLE_URL={DEFAULT_BUNDLE_URL}" in publish_workflow
+    assert f'ARG BUNDLE_SHA256="{DEFAULT_BUNDLE_SHA256}"' in api_dockerfile
+    urls = publish_workflow.count(f"BUNDLE_URL={DEFAULT_BUNDLE_URL}\n")
+    assert urls > 0
+    assert publish_workflow.count(f"BUNDLE_SHA256={DEFAULT_BUNDLE_SHA256}\n") == urls
 
 
 def test_docker_compose_and_template_align_proxy_cidrs_and_runtime_env_vars() -> None:
