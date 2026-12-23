@@ -323,7 +323,7 @@ def check_modifier_term(
     return ModifierGuardDecision(accepted=under_modifier)
 
 
-def _merge_modifier_segments(
+def merge_modifier_segments(
     existing: Sequence[ModifierSegment], incoming: Sequence[ModifierSegment]
 ) -> list[ModifierSegment]:
     merged: list[ModifierSegment] = []
@@ -364,12 +364,12 @@ def validate_finding_modifiers(
             index_by_term[modifier.term_id] = len(deduped)
             deduped.append(
                 modifier.model_copy(
-                    update={"segments": _merge_modifier_segments(modifier.segments, ())}
+                    update={"segments": merge_modifier_segments(modifier.segments, ())}
                 )
             )
         else:
             current = deduped[existing_idx]
-            merged_segments = _merge_modifier_segments(
+            merged_segments = merge_modifier_segments(
                 current.segments, modifier.segments
             )
             deduped[existing_idx] = current.model_copy(

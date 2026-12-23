@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from functools import cache
 from typing import Any, TypeAlias
 
@@ -10,6 +11,7 @@ from phentrieve.llm.config import (
     PRESENT_ASSERTION,
     UNCERTAIN_ASSERTION,
 )
+from phentrieve.llm.ontology_guard import merge_modifier_segments
 from phentrieve.llm.pipeline_phase1 import (
     UNIT_TOKEN_PATTERN,
     clean_text,
@@ -33,7 +35,7 @@ from phentrieve.llm.types import (
     LLMPhenotypeEvidence,
 )
 from phentrieve.llm.utils import parse_assertion
-from phentrieve.modifier_models import ModifierSegment
+from phentrieve.modifier_models import OntologyWarning
 
 DEFAULT_MAX_MODIFIER_CANDIDATES = 5
 
@@ -764,17 +766,19 @@ def explicit_null_item_ids(
     }
 
 
-def _merge_modifier_segments_unique(
-    existing: list[ModifierSegment], incoming: list[ModifierSegment]
-) -> list[ModifierSegment]:
-    merged: list[ModifierSegment] = []
-    seen: set[tuple[int, int, str]] = set()
-    for segment in (*existing, *incoming):
-        key = (segment.start, segment.end, segment.text)
+def append_unique_warnings(
+    target: LLMPhenotype, warnings: Sequence[OntologyWarning]
+) -> None:
+    if not warnings:
+        return
+    seen = {
+        (warning.code, warning.term_id, warning.message) for warning in target.warnings
+    }
+    for warning in warnings:
+        key = (warning.code, warning.term_id, warning.message)
         if key not in seen:
             seen.add(key)
-            merged.append(segment)
-    return merged
+            target.warnings.append(warning.model_copy(deep=True))
 
 
 def _merge_term_evidence(target: LLMPhenotype, term: LLMPhenotype) -> None:
@@ -792,23 +796,14 @@ def _merge_term_evidence(target: LLMPhenotype, term: LLMPhenotype) -> None:
                 target.modifiers.append(incoming.model_copy(deep=True))
             else:
                 current = target.modifiers[existing_idx]
-                merged_segments = _merge_modifier_segments_unique(
+                merged_segments = merge_modifier_segments(
                     current.segments, incoming.segments
                 )
                 source = current.source or incoming.source
                 target.modifiers[existing_idx] = current.model_copy(
                     update={"segments": merged_segments, "source": source}
                 )
-    if term.warnings:
-        seen_warnings = {
-            (warning.code, warning.term_id, warning.message)
-            for warning in target.warnings
-        }
-        for warning in term.warnings:
-            key = (warning.code, warning.term_id, warning.message)
-            if key not in seen_warnings:
-                seen_warnings.add(key)
-                target.warnings.append(warning.model_copy(deep=True))
+    append_unique_warnings(target, term.warnings)
 
 
 def deduplicate_terms(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:

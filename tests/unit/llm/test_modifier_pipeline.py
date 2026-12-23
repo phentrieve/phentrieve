@@ -12,6 +12,11 @@ import pytest
 
 import phentrieve.llm.ontology_guard as ontology_guard
 from phentrieve.llm.evidence_offsets import EvidenceLocator, carve_modifier_span
+from phentrieve.llm.modifier_spans import (
+    attach_converted_modifier_finding,
+    reconcile_post_dedup_spans,
+    terms_are_colocated,
+)
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
 from phentrieve.llm.pipeline_phase1 import expand_combined_phase1_extractions
 from phentrieve.llm.pipeline_phase2 import (
@@ -1102,7 +1107,7 @@ def test_converted_modifier_finding_does_not_carve_chunk_span_target() -> None:
         ],
     )
 
-    TwoPhaseLLMPipeline._attach_converted_modifier_finding(
+    attach_converted_modifier_finding(
         mod_term=mod_term,
         target=target,
         text=text,
@@ -1312,7 +1317,7 @@ def test_terms_are_colocated_ignores_adjacent_chunk_span_fallbacks() -> None:
             )
         ],
     )
-    assert TwoPhaseLLMPipeline._terms_are_colocated(first, second) is False
+    assert terms_are_colocated(first, second) is False
 
 
 def test_grounded_modifier_schema_describes_evidence_text_without_changing_base() -> (
@@ -1452,7 +1457,7 @@ def test_post_dedup_reconciliation_handles_reverse_order_multi_modifiers() -> No
         ],
     )
 
-    TwoPhaseLLMPipeline._reconcile_post_dedup_spans(finding=finding, text=text)
+    reconcile_post_dedup_spans(finding=finding, text=text)
 
     assert finding.evidence_records[0].evidence_text == "hearing loss"
     assert (
