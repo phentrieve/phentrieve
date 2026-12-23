@@ -13,7 +13,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import PhentrieveService from '../services/PhentrieveService';
 import { logService } from '../services/logService';
-import { isAffirmed, isExcluded, isUncertain } from '../composables/usePhenotypeCollection';
+import { normalizeAssertionStatus } from '../utils/assertion';
 
 export const RANK_DEBOUNCE_MS = 400;
 export const RANK_TOP_K = 20;
@@ -54,12 +54,8 @@ export function buildProfile(phenotypes) {
  * closed to 'uncertain', so they are never scored as present by default.
  */
 export function toProfileTerm(phenotype) {
-  const status = phenotype?.assertion_status;
-  let assertion = 'uncertain';
-  if (isExcluded(status)) assertion = 'negated';
-  else if (isUncertain(status)) assertion = 'uncertain';
-  else if (isAffirmed(status)) assertion = 'affirmed';
-  return { hpo_id: phenotype.hpo_id, assertion };
+  const status = normalizeAssertionStatus(phenotype?.assertion_status);
+  return { hpo_id: phenotype.hpo_id, assertion: status === 'unknown' ? 'uncertain' : status };
 }
 
 export const useDiseaseRankingStore = defineStore('diseaseRanking', () => {

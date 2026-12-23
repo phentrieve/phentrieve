@@ -12,7 +12,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useFullTextCurationStore } from './fullTextCuration';
 import { useDiseaseRankingStore } from './diseaseRanking';
-import { isExcluded } from '../composables/usePhenotypeCollection';
+import { isExcluded } from '../utils/assertion';
 
 /**
  * Storage key for persistence - must match persist.key config

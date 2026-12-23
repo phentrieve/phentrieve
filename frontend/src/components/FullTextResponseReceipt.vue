@@ -119,6 +119,7 @@ import {
   deriveFindingsFromAnnotations,
   seedAnnotationsFromResponse,
 } from '../composables/useUserNoteAnnotations';
+import { normalizeFindingStatus } from '../utils/assertion';
 import { hashSlot, markColourClass } from '../utils/markColours';
 
 defineOptions({
@@ -240,7 +241,7 @@ function relatedFindingDetail(term) {
 }
 
 function isExcludedFinding(term) {
-  return normalizeAssertionStatus(term.status, term.excluded) === 'negated';
+  return normalizeFindingStatus(term.status, term.excluded) === 'negated';
 }
 
 function parseScoreValue(value) {
@@ -266,8 +267,8 @@ function matchingResponseDetails(term) {
   if (!details) {
     return null;
   }
-  const termStatus = normalizeAssertionStatus(term.status, term.excluded);
-  const detailStatus = normalizeAssertionStatus(details.status, details.excluded);
+  const termStatus = normalizeFindingStatus(term.status, term.excluded);
+  const detailStatus = normalizeFindingStatus(details.status, details.excluded);
   return termStatus === detailStatus ? details : null;
 }
 
@@ -304,33 +305,10 @@ function mapTextProcessPhenotypeToResult(term) {
     similarity: confidence ?? similarity ?? null,
     definition: details.definition || '',
     synonyms: Array.isArray(details.synonyms) ? details.synonyms : [],
-    assertion_status: normalizeAssertionStatus(term.status, term.excluded),
+    assertion_status: normalizeFindingStatus(term.status, term.excluded),
     ...(modifiers.length > 0 ? { modifiers } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
-}
-
-function normalizeAssertionStatus(status, excluded = false) {
-  // Ruled-out findings ('absent', 'normal', or flagged excluded by the API) must
-  // never reach the collection as present phenotypes (#404).
-  if (excluded === true || status === 'absent' || status === 'normal') {
-    return 'negated';
-  }
-
-  if (status === 'present') {
-    return 'affirmed';
-  }
-
-  if (
-    status === 'affirmed' ||
-    status === 'negated' ||
-    status === 'uncertain' ||
-    status === 'unknown'
-  ) {
-    return status;
-  }
-
-  return 'unknown';
 }
 
 function normalizeTextProcessPhenotype(term) {
@@ -338,7 +316,7 @@ function normalizeTextProcessPhenotype(term) {
   return {
     hpo_id: term.hpo_id,
     label: term.name,
-    assertion_status: normalizeAssertionStatus(term.status, term.excluded),
+    assertion_status: normalizeFindingStatus(term.status, term.excluded),
     ...(modifiers.length > 0 ? { modifiers } : {}),
   };
 }

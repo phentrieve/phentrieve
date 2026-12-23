@@ -339,7 +339,7 @@ import {
   isAffirmed,
   isExcluded,
   normalizeAssertionStatus as normalizeStatus,
-} from '../composables/usePhenotypeCollection';
+} from '../utils/assertion';
 import { useDiseaseRankingStore } from '../stores/diseaseRanking';
 
 export default {

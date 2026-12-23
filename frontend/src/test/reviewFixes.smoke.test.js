@@ -12,11 +12,8 @@ import axios from 'axios';
 import en from '../locales/en.json';
 import de from '../locales/de.json';
 
-import {
-  isAffirmed,
-  normalizeAssertionStatus,
-  usePhenotypeCollection,
-} from '../composables/usePhenotypeCollection';
+import { usePhenotypeCollection } from '../composables/usePhenotypeCollection';
+import { isAffirmed, normalizeAssertionStatus } from '../utils/assertion';
 import {
   buildSegmentsFromAnnotations,
   computeSelectionOffsets,

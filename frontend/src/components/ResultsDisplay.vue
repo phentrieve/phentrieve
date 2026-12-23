@@ -137,7 +137,7 @@
 import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
 import { useAuthStore } from '../stores/auth';
-import { normalizeAssertionStatus } from '../composables/usePhenotypeCollection';
+import { normalizeAssertionStatus } from '../utils/assertion';
 
 export default {
   name: 'ResultsDisplay',

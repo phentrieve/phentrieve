@@ -2,49 +2,12 @@ import { ref } from 'vue';
 import { useConversationStore } from '../stores/conversation';
 import { useFileDownload } from './useFileDownload';
 import { logService } from '../services/logService';
-
-// Mirrors the Python `is_excluded` set (B0 contract, phentrieve/assertion_vocab.py)
-// so an assertion_status of 'absent' -- and 'normal', a normalcy verdict that is a
-// ruled-out abnormality -- exports as excluded: true in the Phenopacket, not only
-// literal 'negated'.
-const EXCLUDED_ASSERTIONS = new Set([
-  'negated',
-  'negative',
-  'absent',
-  'excluded',
-  'no',
-  'denied',
-  'normal',
-]);
-export const isExcluded = (a) =>
-  EXCLUDED_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-// Mirrors the Python uncertain set: a hedged finding is neither observed nor
-// excluded, so it is left out of the Phenopacket (#399).
-const UNCERTAIN_ASSERTIONS = new Set(['uncertain', 'possible', 'suspected', 'probable']);
-export const isUncertain = (a) =>
-  UNCERTAIN_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-const AFFIRMED_ASSERTIONS = new Set(['', 'affirmed', 'present', 'yes', 'positive', 'confirmed']);
-export const isAffirmed = (a) =>
-  AFFIRMED_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-
-export function normalizeAssertionStatus(status) {
-  if (isExcluded(status)) return 'negated';
-  if (isUncertain(status)) return 'uncertain';
-  if (isAffirmed(status)) return 'affirmed';
-  return 'unknown';
-}
+import {
+  isAffirmed,
+  isExcluded,
+  normalizeAssertionStatus,
+  normalizeTemporality,
+} from '../utils/assertion';
 
 /**
  * Normalize and deduplicate clinical modifiers attached to a phenotype.

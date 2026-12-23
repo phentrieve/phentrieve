@@ -1,3 +1,5 @@
+import { normalizeFindingStatus } from '../utils/assertion';
+
 export function summarizeDocumentQuery(query) {
   if (typeof query !== 'string') {
     return '';
@@ -78,20 +80,6 @@ export function resolveMatchedTextRange(noteText, matchedText, from = 0, to = no
     start: from + match.index,
     end: from + match.index + match[0].length,
   };
-}
-
-/**
- * Map an API aggregated-term assertion status onto the curation model's
- * affirmed/negated/uncertain/unknown vocabulary. A 'normal' verdict (e.g.
- * "normal intellect") rules the abnormality out, so it maps to 'negated', as
- * does any term the API already flags with excluded === true.
- */
-export function normalizeAnnotationStatus(status, excluded = false) {
-  if (excluded === true) return 'negated';
-  if (status === 'absent' || status === 'negated' || status === 'normal') return 'negated';
-  if (status === 'uncertain') return 'uncertain';
-  if (status === 'unknown') return 'unknown';
-  return 'affirmed';
 }
 
 function parseConfidence(value) {
@@ -218,7 +206,7 @@ export function seedAnnotationsFromResponse({ note, response }) {
       id: `auto-${term.hpo_id}-${index}`,
       hpoId: term.hpo_id,
       label: term.name,
-      status: normalizeAnnotationStatus(term.status, term.excluded),
+      status: normalizeFindingStatus(term.status, term.excluded),
       spans,
       origin: 'auto',
       confidence,
