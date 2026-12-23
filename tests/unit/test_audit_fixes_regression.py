@@ -485,8 +485,8 @@ def test_pre_verification_reclaim_revokes_previous_verify_token(tmp_path: Path) 
         user_id=user.id,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    store.revoke_tokens_for_user(user.id)
-    assert store.consume_token("tok_old", purpose="verify") is None
+    assert store.reclaim_unverified_user(user.id, "hash2") is True
+    assert store.verify_user_with_token("tok_old") is False
 
 
 def test_ir_metrics_bound_on_duplicate_and_empty_inputs() -> None:

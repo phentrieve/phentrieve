@@ -4,14 +4,17 @@ from typing import Any
 from fastapi import HTTPException, status
 from fastapi.concurrency import run_in_threadpool
 
+import api.config as api_config
 from api.dependencies import (
     get_dense_retriever_dependency,
     get_sbert_model_dependency,
+    resolve_serving_model_policy,
 )
 from api.schemas.text_processing_schemas import TextProcessingRequest
 from phentrieve.config import (
     DEFAULT_ASSERTION_CONFIG,
     DEFAULT_LANGUAGE,
+    DEFAULT_MODEL,
 )
 from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
 from phentrieve.text_processing.config_resolver import needs_semantic_model
@@ -25,7 +28,7 @@ logger = logging.getLogger(__name__)
 def validate_model_name(field_name: str, model_name: str | None) -> str:
     """Validate a caller-supplied model name against the server allowlist."""
     try:
-        return resolve_retrieval_model_policy(model_name).model_name
+        return resolve_serving_model_policy(model_name).model_name
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -115,6 +118,25 @@ async def prepare_standard_text_processing_context(
 
     chunking_pipeline_cfg = get_chunking_config_for_api(request)
 
+    use_separate_semantic_model = (
+        sbert_for_chunking_name_to_load != retrieval_model_name_to_load
+        and needs_semantic_model(chunking_pipeline_cfg)
+    )
+    # A retrieval model is only loaded if the operator built its index. Nothing
+    # else bounds semantic models, and loaded models are never evicted.
+    if use_separate_semantic_model and sbert_for_chunking_name_to_load not in (
+        DEFAULT_MODEL,
+        *api_config.PHENTRIEVE_SERVING_MODELS,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Unsupported semantic_model_name: {sbert_for_chunking_name_to_load}. "
+                "Omit it to use the retrieval model, or add it to "
+                "PHENTRIEVE_SERVING_MODELS on the server."
+            ),
+        )
+
     retriever = await get_dense_retriever_dependency(
         sbert_model_name_for_retriever=retrieval_model_name_to_load
     )
@@ -124,10 +146,7 @@ async def prepare_standard_text_processing_context(
         trust_remote_code=get_trust_remote_code_for_model(retrieval_model_name_to_load),
     )
 
-    if (
-        sbert_for_chunking_name_to_load != retrieval_model_name_to_load
-        and needs_semantic_model(chunking_pipeline_cfg)
-    ):
+    if use_separate_semantic_model:
         logger.info(
             "API: Using separate semantic model for chunking: %s",
             _sanitize(sbert_for_chunking_name_to_load),

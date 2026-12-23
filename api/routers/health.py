@@ -41,7 +41,8 @@ async def readiness_check(request: Request, response: Response) -> dict:
 
     The API accepts requests while they still load in the background, and
     queries answer 503 until then; the retriever loads after the model and can
-    fail on its own (missing index). Liveness stays on the health route, so a slow
+    fail on its own (missing index). ``status`` is ``failed`` while the last
+    attempt failed and the next one is waiting. Liveness stays on the health route, so a slow
     model load does not mark the container unhealthy.
     """
     warmup_pending = bool(getattr(request.app.state, "default_warmup_pending", False))
@@ -53,4 +54,8 @@ async def readiness_check(request: Request, response: Response) -> dict:
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         response.headers["Retry-After"] = "30"
-    return {**health_payload(), "status": "ready" if ready else "loading"}
+        failed = not warmup_pending and getattr(
+            request.app.state, "default_preload_failed", False
+        )
+        return {**health_payload(), "status": "failed" if failed else "loading"}
+    return {**health_payload(), "status": "ready"}

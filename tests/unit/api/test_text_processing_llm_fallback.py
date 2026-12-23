@@ -225,7 +225,7 @@ def test_cancelled_llm_request_never_falls_back(
     response, used = _post_llm_with_fallback_and_quota(tmp_path, monkeypatch, cancelled)
 
     assert backends == ["llm"]
-    assert response.status_code == 500
+    assert response.status_code == 499
     assert used == expected_used
 
 

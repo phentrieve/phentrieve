@@ -87,6 +87,15 @@ PHENTRIEVE_INDEX_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/indexes
 PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 ```
 
+Optional limits, read from the environment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PHENTRIEVE_MAX_CONCURRENT_INFERENCE` | 2 | Full-text runs at the same time |
+| `PHENTRIEVE_MAX_CONCURRENT_QUERIES` | same as above | Extra slots reserved for `/query` |
+| `PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS` | 10 | LLM full-text runs at the same time |
+| `PHENTRIEVE_SERVING_MODELS` | unset | Comma-separated models the server may load besides the default. If unset, retrieval accepts any allowlisted model that has an index, and semantic chunking the retrieval or the default model |
+
 ## Available Endpoints
 
 ### Health Check
@@ -96,8 +105,9 @@ PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 
 ### HPO Term Query
 
-- `GET /api/v1/query/`: Query for HPO terms with GET parameters
 - `POST /api/v1/query/`: Query for HPO terms with JSON request body
+- `GET /api/v1/query/`: Deprecated. The query text becomes part of the URL, which
+  proxies and browsers record; use POST
 
 ### HPO Term Similarity
 

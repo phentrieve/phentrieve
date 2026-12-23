@@ -115,7 +115,12 @@ def _clear_session_cookies(response: Response) -> None:
 def _require_csrf(request: Request) -> None:
     cookie = request.cookies.get(CSRF_COOKIE)
     header = request.headers.get(CSRF_HEADER)
-    if not cookie or not header or not hmac.compare_digest(cookie, header):
+    # Compare bytes: compare_digest raises TypeError for a non-ASCII str.
+    if (
+        not cookie
+        or not header
+        or not hmac.compare_digest(cookie.encode("utf-8"), header.encode("utf-8"))
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed."
         )
@@ -273,49 +278,34 @@ async def refresh(request: Request, response: Response) -> LoginResponse:
     _require_csrf(request)
     raw = request.cookies.get(REFRESH_COOKIE)
 
-    def _refresh_sync() -> tuple[str, User | None, str, str, str]:
-        store = get_user_store()
-        # Claims (revokes) the presented token atomically; reuse revokes all sessions.
-        user_id = (
-            store.rotate_refresh_session(
-                tokens.hash_token(raw),
-                reuse_grace_seconds=api_config.PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS,
-            )
-            if raw
-            else None
-        )
-        if user_id is None:
-            return "invalid_session", None, "", "", ""
-        user = store.get_by_id(user_id)
-        if user is None:
-            return "unknown_user", None, "", "", ""
+    def _refresh_sync() -> tuple[User, str, str, str] | None:
+        if not raw:
+            return None
         refresh_raw = tokens.generate_refresh_token()
-        csrf_raw = tokens.generate_csrf_token()
-        expires_at = datetime.now(UTC) + timedelta(
-            seconds=api_config.PHENTRIEVE_AUTH_REFRESH_TTL_SECONDS
+        # Replaces the presented token atomically; reuse revokes all sessions.
+        user = get_user_store().rotate_refresh_session(
+            tokens.hash_token(raw),
+            new_token_hash=tokens.hash_token(refresh_raw),
+            new_expires_at=datetime.now(UTC)
+            + timedelta(seconds=api_config.PHENTRIEVE_AUTH_REFRESH_TTL_SECONDS),
+            reuse_grace_seconds=api_config.PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS,
         )
-        store.create_refresh_session(
-            tokens.hash_token(refresh_raw), user_id=user.id, expires_at=expires_at
-        )
+        if user is None:
+            return None
         access_token = tokens.create_access_token(
             user_id=user.id,
             secret=api_config.PHENTRIEVE_AUTH_JWT_SECRET,
             ttl_seconds=api_config.PHENTRIEVE_AUTH_ACCESS_TTL_SECONDS,
         )
-        return "ok", user, refresh_raw, csrf_raw, access_token
+        return user, refresh_raw, tokens.generate_csrf_token(), access_token
 
-    outcome, user, refresh_raw, csrf_raw, access_token = await run_in_threadpool(
-        _refresh_sync
-    )
-    if outcome == "invalid_session":
+    result = await run_in_threadpool(_refresh_sync)
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session.",
         )
-    if outcome == "unknown_user" or user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user."
-        )
+    user, refresh_raw, csrf_raw, access_token = result
     _set_session_cookies(response, refresh_raw=refresh_raw, csrf_raw=csrf_raw)
     return LoginResponse(
         access_token=access_token,
