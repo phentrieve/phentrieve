@@ -21,6 +21,7 @@ from phentrieve.benchmark.data_loader import (
     CANONICAL_ASSERTION_MAP,
     HPOIdentifierMap,
     canonicalize_document_gold,
+    gold_carries_assertions,
     load_benchmark_data,
     load_hpo_identifier_map,
     normalize_benchmark_assertion,
@@ -59,6 +60,16 @@ DEFAULT_METRIC_AVERAGING = "micro"
 DEFAULT_ID_ONLY_ASSERTION = "PRESENT"
 ASSERTION_PROJECTION_SCHEMA = "phentrieve-assertion-projection/v3"
 
+# Rule for gold that can only say "present". A correctly reported exclusion, doubt or
+# relative's finding cannot be in such gold, so it must not count as a false positive.
+PRESENT_ONLY_PROJECTION = "present_only"
+_PRESENT_ONLY_MAPPING: dict[str, str | None] = {
+    "PRESENT": "PRESENT",
+    "ABSENT": None,
+    "UNCERTAIN": None,
+    "FAMILY_HISTORY": None,
+}
+
 DATASET_ASSERTION_PROJECTION: dict[str, dict[str, str | None]] = {
     "GeneReviews": {
         "PRESENT": "PRESENT",
@@ -66,39 +77,39 @@ DATASET_ASSERTION_PROJECTION: dict[str, dict[str, str | None]] = {
         "UNCERTAIN": "PRESENT",
         "FAMILY_HISTORY": None,
     },
-    "CSC": {
-        "PRESENT": "PRESENT",
-        "ABSENT": None,
-        "UNCERTAIN": None,
-        "FAMILY_HISTORY": None,
-    },
-    "GSC": {
-        "PRESENT": "PRESENT",
-        "ABSENT": None,
-        "UNCERTAIN": None,
-        "FAMILY_HISTORY": None,
-    },
+    "CSC": _PRESENT_ONLY_MAPPING,
+    "GSC": _PRESENT_ONLY_MAPPING,
+    "GSC_plus": _PRESENT_ONLY_MAPPING,
+    "ID_68": _PRESENT_ONLY_MAPPING,
+    PRESENT_ONLY_PROJECTION: _PRESENT_ONLY_MAPPING,
 }
 
 
 def resolve_benchmark_dataset(
     test_path: Path, dataset: str | None
 ) -> tuple[str, str | None]:
-    """Return the dataset label of a run and the dataset whose projection applies.
+    """Return the dataset label of a run and the name of the projection to apply.
 
     The projections adapt predictions to how specific corpora were annotated. A
     directory is read as one of these corpora (GeneReviews by default). A plain
-    JSON file is only labelled with its own name and scored without a projection,
-    unless the caller names a dataset explicitly.
+    JSON file is labelled with its own name. It is scored as annotated, or
+    present-only if its gold carries no assertions. Naming a corpus explicitly
+    applies the projection of that corpus.
     """
-    if dataset is not None:
+    if dataset is not None and dataset in DATASET_ASSERTION_PROJECTION:
         return dataset, dataset
     if not test_path.is_file():
-        return DEFAULT_LLM_BENCHMARK_DATASET, DEFAULT_LLM_BENCHMARK_DATASET
+        name = dataset or DEFAULT_LLM_BENCHMARK_DATASET
+        return name, name
     payload = json.loads(test_path.read_text(encoding="utf-8"))
+    projection = (
+        dataset if gold_carries_assertions(payload) else PRESENT_ONLY_PROJECTION
+    )
+    if dataset is not None:
+        return dataset, projection
     metadata = payload.get("metadata") if isinstance(payload, dict) else None
     name = metadata.get("dataset_name") if isinstance(metadata, dict) else None
-    return str(name or test_path.stem), None
+    return str(name or test_path.stem), projection
 
 
 def resolve_dataset_assertion_projection(
@@ -118,11 +129,7 @@ def describe_dataset_assertion_projection(dataset: str | None) -> dict[str, obje
     projection = resolve_dataset_assertion_projection(dataset)
     source_mappings = (
         {
-            name: (
-                dict(DATASET_ASSERTION_PROJECTION[name])
-                if name in DATASET_ASSERTION_PROJECTION
-                else None
-            )
+            name: dict(DATASET_ASSERTION_PROJECTION[name])
             for name in ("CSC", "GSC", "GeneReviews", "GSC_plus", "ID_68")
         }
         if dataset == "all"
@@ -133,6 +140,8 @@ def describe_dataset_assertion_projection(dataset: str | None) -> dict[str, obje
         "mode": (
             "source_mapped"
             if source_mappings is not None
+            else "present_only"
+            if dataset == PRESENT_ONLY_PROJECTION
             else "mapped"
             if projection is not None
             else "normalized_passthrough"
@@ -142,9 +151,12 @@ def describe_dataset_assertion_projection(dataset: str | None) -> dict[str, obje
         "normalization": {
             "algorithm": "strip_casefold_lookup_default_v1",
             "mapping": dict(CANONICAL_ASSERTION_MAP),
-            "unknown_prediction": DEFAULT_ID_ONLY_ASSERTION,
+            "unknown_prediction": normalize_benchmark_assertion(
+                "unknown", reject_unknown=False
+            ),
             "other_prediction": "drop",
             "unknown_gold": "reject",
+            "ruled_out_in_relative": "drop",
         },
     }
 

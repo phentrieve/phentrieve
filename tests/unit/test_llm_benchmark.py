@@ -32,7 +32,9 @@ def _test_fingerprints(
         build_dataset_identity(
             test_file,
             test_file.stem,
-            projection=llm_benchmark.describe_dataset_assertion_projection(None),
+            projection=llm_benchmark.describe_dataset_assertion_projection(
+                "present_only"
+            ),
         ),
         build_prompt_bundle_identity("two_phase", "en"),
         {
@@ -57,7 +59,7 @@ def _test_fingerprints(
             "ontology_similarity_formula": "hybrid",
             "evaluation_hpo_version": "v2026-06-23",
             "assertion_projection": llm_benchmark.describe_dataset_assertion_projection(
-                None
+                "present_only"
             ),
         },
         producer_source_sha256=source_sha256,
@@ -2802,6 +2804,9 @@ def test_assertion_projection_descriptor_matches_passthrough_runtime() -> None:
     assert descriptor["mode"] == "source_mapped"
     assert descriptor["mapping"] is None
     assert descriptor["normalization"]["unknown_gold"] == "reject"
+    assert descriptor["normalization"][
+        "unknown_prediction"
+    ] == llm_benchmark._project_assertion_for_dataset(dataset=None, assertion="???")
     assert (
         llm_benchmark._project_assertion_for_dataset(dataset="all", assertion="negated")
         == "ABSENT"
@@ -2814,7 +2819,11 @@ def test_all_projection_descriptor_binds_source_specific_runtime_rules() -> None
     assert descriptor["schema_version"] == "phentrieve-assertion-projection/v3"
     assert descriptor["source_mappings"]["CSC"]["ABSENT"] is None
     assert descriptor["source_mappings"]["GSC"]["UNCERTAIN"] is None
-    assert descriptor["source_mappings"]["GSC_plus"] is None
+    # Their gold is polarity-blind as well: it only says "affirmed".
+    for corpus in ("GSC_plus", "ID_68"):
+        assert descriptor["source_mappings"][corpus]["PRESENT"] == "PRESENT"
+        assert descriptor["source_mappings"][corpus]["ABSENT"] is None
+        assert descriptor["source_mappings"][corpus]["FAMILY_HISTORY"] is None
 
 
 def test_all_projection_uses_document_source_for_predictions() -> None:
@@ -2824,12 +2833,13 @@ def test_all_projection_uses_document_source_for_predictions() -> None:
         )
         is None
     )
-    assert (
-        llm_benchmark._project_assertion_for_dataset(
-            dataset="all", source_dataset="GSC_plus", assertion="absent"
+    for assertion, scored in (("absent", None), ("present", "PRESENT")):
+        assert (
+            llm_benchmark._project_assertion_for_dataset(
+                dataset="all", source_dataset="GSC_plus", assertion=assertion
+            )
+            == scored
         )
-        == "ABSENT"
-    )
 
 
 def test_persisted_payload_sanitizes_nested_base_url_credentials(monkeypatch) -> None:

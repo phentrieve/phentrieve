@@ -234,6 +234,25 @@ def _json_list_document_ids(cases: list[Any]) -> list[str]:
     return document_ids
 
 
+def gold_carries_assertions(payload: Any) -> bool:
+    """Tell whether the gold of a benchmark file states any assertion.
+
+    Lists of cases with ``expected_hpo_ids``, and documents whose gold terms are
+    bare IDs, can only say that a phenotype is present.
+    """
+    documents = payload.get("documents") if isinstance(payload, dict) else None
+    if not isinstance(documents, list):
+        return False
+    return any(
+        bool(str(term.get("assertion") or "").strip())
+        if isinstance(term, dict)
+        else isinstance(term, (list, tuple)) and len(term) >= 2
+        for document in documents
+        if isinstance(document, dict)
+        for term in document.get("gold_hpo_terms") or []
+    )
+
+
 def _validate_document_benchmark_payload(
     payload: dict[str, Any],
     *,
