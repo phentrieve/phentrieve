@@ -9,9 +9,9 @@ import logging
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from api.error_logging import describe_exception
 from api.mcp.envelope import (
     McpToolError,
-    describe_exception,
     get_recent_errors,
     recovery_action_for,
     retryable_for,
