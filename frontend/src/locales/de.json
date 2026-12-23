@@ -3,10 +3,8 @@
     "auto": "Automatische Erkennung",
     "cancel": "Abbrechen",
     "delete": "Löschen",
-    "reset": "Zurücksetzen",
     "close": "Schließen",
-    "dismiss": "Schließen",
-    "unknown": "Unbekannt"
+    "dismiss": "Schließen"
   },
   "conversationSettings": {
     "tooltip": "Konversationseinstellungen",
@@ -32,27 +30,18 @@
     "resetConfirm": "Zurücksetzen",
     "resetTooltip": "Neu beginnen: Konversation und gesammelte Phänotypen löschen"
   },
-  "models": {
-    "biolord": "BioLORD 2023-M"
-  },
   "app": {
     "footer": {
-      "disclaimer": "Haftungsausschluss",
       "disclaimerTooltip": "Wichtige Informationen zum Haftungsausschluss und zur Nutzung anzeigen",
       "disclaimerAcknowledgedTooltip": "Bestätigt am {date}",
-      "tutorial": "Tutorial",
       "tutorialTooltip": "Geführte Tour starten",
-      "faq": "FAQ",
       "faqTooltip": "Häufig gestellte Fragen anzeigen",
-      "logs": "Protokolle",
       "logsTooltip": "Anwendungsprotokolle und Debug-Informationen anzeigen",
-      "copyright": "© {year} Phentrieve",
       "githubTooltip": "Quellcode auf GitHub anzeigen",
       "docsTooltip": "Projektdokumentation anzeigen",
       "licenseTooltip": "Projektlizenz anzeigen",
       "apiTooltip": "API-Dokumentation öffnen (OpenAPI)",
       "mcpTooltip": "KI-Agent verbinden (MCP)",
-      "homeTooltip": "Zur Startseite",
       "theme": {
         "system": "Design: folgt dem System. Klicken für hell",
         "light": "Design: hell. Klicken für dunkel",
@@ -86,40 +75,10 @@
   },
   "queryInterface": {
     "textNotStored": "Die Notiz wird nach dem Neuladen nicht mehr angezeigt. Auszüge daraus bleiben mit den Ergebnissen in diesem Browser gespeichert, bis Sie die Konversation zurücksetzen.",
-    "title": "Phentrieve",
-    "subtitle": "HPO-Begriffszuordnung für Phänotypbeschreibungen in der Forschung",
     "welcomeText": "Phentrieve ist ein KI-gestütztes Forschungswerkzeug, das Phänotyptexte für die Forschungsannotation und Wissensgewinnung standardisierten Begriffen der Human Phenotype Ontology (HPO) zuordnet.",
-    "queryModeLabel": "Abfragemodus",
-    "documentModeLabel": "Volltextmodus",
     "modeSwitch": {
       "autoFullTextNotice": "Für längere Forschungstexte wurde in den Volltextmodus gewechselt"
     },
-    "inputLabel": "Forschungstext eingeben",
-    "examples": {
-      "title": "Beispiele",
-      "loadExample": "Beispiel laden",
-      "example1": "Die Forschungsnotiz beschreibt Kleinwuchs, wiederkehrende Frakturen und blaue Skleren.",
-      "example2": "Die Forschungszusammenfassung erwähnt eine faziale Dysmorphie mit Hypertelorismus, abfallenden Lidachsen, tief sitzenden Ohren, angeborenen Herzfehlern und Entwicklungsverzögerung."
-    },
-    "formLabel": "Metadaten zum Probanden (optional)",
-    "idLabel": "Probanden-ID",
-    "sexLabel": "Geschlecht",
-    "dobLabel": "Geburtsdatum",
-    "sexOptions": {
-      "male": "Männlich",
-      "female": "Weiblich",
-      "other": "Andere",
-      "unknown": "Unbekannt"
-    },
-    "analyzeButton": "Text analysieren",
-    "clearButton": "Löschen",
-    "copyButton": "HPO-Begriffe kopieren",
-    "exportButton": "Als Phenopacket exportieren",
-    "processingMessage": "Verarbeitung läuft …",
-    "noInputError": "Bitte geben Sie einen Text zur Analyse ein",
-    "copySuccess": "HPO-Begriffe in die Zwischenablage kopiert",
-    "exportSuccess": "Phenopacket in die Zwischenablage kopiert",
-    "error": "Fehler: {message}",
     "piiReview": {
       "title": "Mögliche Kennungen erkannt",
       "description": "Phentrieve hat in diesem Text mögliche personenbezogene Kennungen gefunden. Angehakte Stellen werden in Ihrem Browser durch einen Platzhalter ersetzt, bevor der Text gesendet wird. Entfernen Sie den Haken bei allem, was keine Kennung ist.",
@@ -157,11 +116,8 @@
       "exportText": "Als Text exportieren",
       "exportError": "Das Phenopacket konnte nicht exportiert werden. Bitte versuchen Sie es erneut.",
       "clear": "Sammlung leeren",
-      "assertionToggle": "Aussagestatus umschalten",
       "assertionStatus": {
         "affirmed": "Bejaht",
-        "present": "Vorhanden",
-        "absent": "Nicht vorhanden",
         "negated": "Verneint",
         "uncertain": "Unsicher",
         "unknown": "Unbekannt"
@@ -213,15 +169,9 @@
       "splitThreshold": "Aufspaltungsschwelle",
       "minSegmentLength": "Min. Segmentlänge",
       "numResultsPerChunk": "Ergebnisse pro Textabschnitt",
-      "topTermPerChunk": "Nur den besten HPO-Begriff pro Textabschnitt behalten",
-      "strategies": {
-        "sliding_window_punct_cleaned": "Gleitendes Fenster + Interpunktion + Bereinigung",
-        "sliding_window_punct_conj_cleaned": "Gleitendes Fenster + Interpunktion + Konjunktionen + Bereinigung"
-      }
+      "topTermPerChunk": "Nur den besten HPO-Begriff pro Textabschnitt behalten"
     },
     "tooltips": {
-      "advancedOptions": "Erweiterte Sucheinstellungen konfigurieren",
-      "phenotypeCollection": "Gesammelte Phänotypen anzeigen und verwalten",
       "embeddingModel": "KI-Modell für das Text-Embedding auswählen",
       "similarityThreshold": "Mindest-Ähnlichkeitswert für Ergebnisse festlegen",
       "includeDetails": "Definitionen und Synonyme der HPO-Begriffe in die Suchergebnisse aufnehmen (zugunsten der Leistung auf 20 Ergebnisse begrenzt)",
@@ -290,8 +240,6 @@
   "annotatedDocumentPane": {
     "actions": {
       "title": "Annotationswerkzeuge",
-      "inspect": "Prüfen",
-      "addToCase": "Zum Fall hinzufügen",
       "changeTerm": "Begriff ändern",
       "removeAnnotation": "Annotation entfernen",
       "annotateSelection": "Auswahl annotieren",
@@ -303,7 +251,6 @@
       "action": "Rückgängig"
     },
     "origin": {
-      "auto": "Automatisch",
       "manual": "Manuell"
     },
     "spanAriaLabel": "Annotation bearbeiten: {label}",
@@ -329,15 +276,6 @@
     "assertionUncertain": "Unsicher"
   },
   "resultsDisplay": {
-    "title": "Extrahierte HPO-Begriffe",
-    "termCountLabel": "{count} Begriffe gefunden",
-    "noResultsMessage": "Keine HPO-Begriffe gefunden. Formulieren Sie den Text um oder senken Sie die Ähnlichkeitsschwelle.",
-    "termIdHeader": "HPO-ID",
-    "termNameHeader": "Begriffsname",
-    "confidenceHeader": "Konfidenz",
-    "actionsHeader": "Aktionen",
-    "removeTermTooltip": "Diesen Begriff entfernen",
-    "confidenceTooltip": "Konfidenzwert: {score}",
     "viewTermLink": "Auf HPO-Website anzeigen",
     "modelLabel": "Modell",
     "languageLabel": "Sprache",
@@ -364,10 +302,6 @@
     "defaultError": "Bei der Verarbeitung Ihrer Anfrage ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut.",
     "addToCollectionTooltip": "HPO-Begriff {id} zur Sammlung hinzufügen",
     "alreadyInCollectionTooltip": "HPO-Begriff {id} ist bereits in Ihrer Sammlung",
-    "confidenceScoreTooltip": "Konfidenzwert: {score}",
-    "sourceChunksTooltip": "In {count} Textabschnitten gefunden",
-    "maxScoreTooltip": "Höchste Konfidenz: {score}",
-    "topEvidenceTooltip": "Beste Evidenz in Abschnitt #{id}",
     "addToCollectionAriaLabel": "{label} ({id}) zur Sammlung hinzufügen",
     "alreadyInCollectionAriaLabel": "{label} ({id}) ist bereits in der Sammlung",
     "showDetails": "Details anzeigen",
@@ -377,31 +311,7 @@
     "modifiersLabel": "Modifikatoren",
     "warningsLabel": "Extraktionswarnungen",
     "textProcess": {
-      "title": "Volltextanalyse",
-      "chunksTitle": "Verarbeitete Textabschnitte & HPO-Begriffe pro Abschnitt",
-      "aggregatedTitle": "Aggregierte Phänotypen des Dokuments",
-      "chunksLabel": "Abschnitte",
-      "strategyLabel": "Strategie",
-      "chunkLabel": "Abschnitt",
-      "chunkHPOTerms": "In diesem Abschnitt identifizierte HPO-Begriffe:",
-      "noChunkHPOTerms": "Für diesen Abschnitt wurden keine HPO-Begriffe identifiziert.",
-      "hpoInChunkTitle": "In diesem Abschnitt gefundene HPO-Begriffe:",
-      "noChunkHPOTermsMatched": "Für diesen Abschnitt hat kein HPO-Begriff die Abrufschwelle erreicht.",
-      "avgConfidenceTooltip": "Durchschnittlicher Konfidenzwert aus allen Evidenzabschnitten",
-      "maxScoreTooltip": "Höchster Wert aus einem Abschnitt",
-      "evidenceFromChunksShort": "Abschnitte:",
-      "hitsText": "Treffer",
-      "evidenceCountTooltip": "Anzahl der Abschnitte, die Evidenz liefern",
-      "evidenceTooltip": "Quellabschnitte. Klicken, um den Abschnitt mit der besten Evidenz anzuzeigen.",
-      "confidenceTooltip": "Durchschnittlicher Konfidenzwert aus allen Evidenzabschnitten",
-      "sourceChunks": "Quellabschnitte",
-      "topEvidence": "Beste Evidenz",
-      "llmLimitedNotice": "Eingeschränkte Demo-Version: {quotaLimit} LLM-Analysen pro Tag.",
-      "noChunksProcessed": "Es wurden keine Textabschnitte verarbeitet.",
-      "noAggregatedTerms": "Keine aggregierten HPO-Begriffe gefunden.",
-      "strategyUnknown": "Unbekannte Strategie",
-      "assertionDetail": "Methode der Aussageerkennung:",
-      "finalStatus": "Endgültiger Status:"
+      "noChunksProcessed": "Es wurden keine Textabschnitte verarbeitet."
     },
     "current": "Aktuell",
     "historical": "Anamnestisch",
@@ -414,9 +324,7 @@
     "emptyLogsMessage": "Keine Protokolle zum Anzeigen",
     "searchPlaceholder": "Protokolle durchsuchen",
     "logLevels": "Protokollebenen",
-    "timestamp": "Zeitstempel",
     "level": "Stufe",
-    "message": "Nachricht",
     "details": "Details",
     "stats": {
       "received": "Empfangen",
@@ -441,11 +349,9 @@
       "clientSide": "Beim {context} ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut.",
       "badRequest": "Der Server konnte diese Anfrage nicht verarbeiten. Bitte prüfen Sie Ihre Eingabe und versuchen Sie es erneut. (Status: {status})",
       "validation": "Die Eingabe wurde abgelehnt. Bitte prüfen Sie sie und beachten Sie die Größenlimits: 50.000 Zeichen für Volltext, 10.000 für eine einzelne Abfrage. (Status: {status})",
-      "badRequestModel": "Das ausgewählte Modell ist ungültig oder wird nicht unterstützt. Wählen Sie in den Einstellungen ein anderes Modell und versuchen Sie es erneut. (Status: {status})",
       "unauthorized": "Dafür müssen Sie angemeldet sein. Bitte melden Sie sich an und versuchen Sie es erneut. (Status: {status})",
       "forbidden": "Sie haben keine Berechtigung, auf diese Ressource zuzugreifen. (Status: {status})",
       "notFound": "Die angeforderte Ressource konnte nicht gefunden werden. (Status: {status})",
-      "notFoundModel": "Das ausgewählte Modell ist auf dem Server nicht verfügbar. Wählen Sie in den Einstellungen ein anderes Modell und versuchen Sie es erneut. (Status: {status})",
       "serverError": "Ein Serverfehler ist aufgetreten. Bitte versuchen Sie es später erneut. (Status: {status})",
       "serviceUnavailable": "Der Dienst ist vorübergehend nicht verfügbar. Bitte versuchen Sie es später erneut. (Status: {status})",
       "llmQuotaExceeded": "Sie haben das heutige Limit für LLM-Volltextanalysen erreicht. Versuchen Sie es morgen erneut oder stellen Sie in den Einstellungen das Extraktions-Backend auf Standard um.",
@@ -492,10 +398,6 @@
       "previous": "Zurück",
       "skip": "Tour überspringen",
       "finish": "Tour beenden"
-    },
-    "tooltips": {
-      "startTour": "Geführte Tour starten",
-      "restartTour": "Tour neu starten"
     }
   },
   "faq": {

@@ -3,10 +3,8 @@
     "auto": "Automatische detectie",
     "cancel": "Annuleren",
     "delete": "Verwijderen",
-    "reset": "Resetten",
     "close": "Sluiten",
-    "dismiss": "Sluiten",
-    "unknown": "Onbekend"
+    "dismiss": "Sluiten"
   },
   "conversationSettings": {
     "tooltip": "Gespreksinstellingen",
@@ -32,27 +30,18 @@
     "resetConfirm": "Resetten",
     "resetTooltip": "Opnieuw beginnen: gesprek en verzamelde fenotypen wissen"
   },
-  "models": {
-    "biolord": "BioLORD 2023-M"
-  },
   "app": {
     "footer": {
-      "disclaimer": "Disclaimer",
       "disclaimerTooltip": "Bekijk belangrijke disclaimer- en gebruiksinformatie",
       "disclaimerAcknowledgedTooltip": "Geaccepteerd op {date}",
-      "tutorial": "Tutorial",
       "tutorialTooltip": "Begeleide rondleiding door Phentrieve",
-      "faq": "FAQ",
       "faqTooltip": "Bekijk veelgestelde vragen",
-      "logs": "Logboeken",
       "logsTooltip": "Bekijk applicatielogboeken en debuginformatie",
-      "copyright": "© {year} Phentrieve",
       "githubTooltip": "Bekijk broncode op GitHub",
       "docsTooltip": "Bekijk projectdocumentatie",
       "licenseTooltip": "Bekijk projectlicentie",
       "apiTooltip": "API-documentatie openen (OpenAPI)",
       "mcpTooltip": "Een AI-agent verbinden (MCP)",
-      "homeTooltip": "Ga naar startpagina",
       "theme": {
         "system": "Thema: volgt systeem. Klik voor licht",
         "light": "Thema: licht. Klik voor donker",
@@ -86,40 +75,10 @@
   },
   "queryInterface": {
     "textNotStored": "De notitie wordt na herladen niet meer getoond. Fragmenten ervan blijven samen met de resultaten in deze browser bewaard totdat u het gesprek reset.",
-    "title": "Phentrieve",
-    "subtitle": "HPO-termmapping voor fenotypebeschrijvingen in onderzoek",
     "welcomeText": "Phentrieve is een door AI aangedreven onderzoekstool die fenotypetekst koppelt aan gestandaardiseerde Human Phenotype Ontology (HPO)-termen, voor annotatie in onderzoek en kennisontdekking.",
-    "queryModeLabel": "Modus zoekopdracht",
-    "documentModeLabel": "Modus volledige tekst",
     "modeSwitch": {
       "autoFullTextNotice": "Overgeschakeld naar volledige tekst vanwege langere onderzoekstekst"
     },
-    "inputLabel": "Voer een onderzoeksbeschrijving in",
-    "examples": {
-      "title": "Voorbeelden",
-      "loadExample": "Voorbeeld laden",
-      "example1": "De onderzoeksnotitie beschrijft een kleine lengte, recidiverende fracturen en blauwe sclerae.",
-      "example2": "De onderzoekssamenvatting vermeldt faciale dysmorfie met hypertelorisme, schuin naar beneden lopende ooglidspleten, laag ingeplante oren, aangeboren hartafwijkingen en ontwikkelingsachterstand."
-    },
-    "formLabel": "Metadata van de onderzoeksdeelnemer (optioneel)",
-    "idLabel": "Deelnemer-ID",
-    "sexLabel": "Geslacht",
-    "dobLabel": "Geboortedatum",
-    "sexOptions": {
-      "male": "Man",
-      "female": "Vrouw",
-      "other": "Anders",
-      "unknown": "Onbekend"
-    },
-    "analyzeButton": "Tekst analyseren",
-    "clearButton": "Wissen",
-    "copyButton": "HPO-termen kopiëren",
-    "exportButton": "Exporteren als Phenopacket",
-    "processingMessage": "Verwerken...",
-    "noInputError": "Voer tekst in om te analyseren",
-    "copySuccess": "HPO-termen gekopieerd naar klembord",
-    "exportSuccess": "Phenopacket gekopieerd naar het klembord",
-    "error": "Fout: {message}",
     "piiReview": {
       "title": "Mogelijke identificerende gegevens gevonden",
       "description": "Phentrieve heeft mogelijke persoonsgegevens in deze tekst gevonden. Aangevinkte items worden in uw browser door een plaatsaanduiding vervangen voordat de tekst wordt verzonden. Vink uit wat geen persoonsgegeven is.",
@@ -157,11 +116,8 @@
       "exportText": "Exporteren als tekst",
       "exportError": "Het Phenopacket kon niet worden geëxporteerd. Probeer het opnieuw.",
       "clear": "Verzameling wissen",
-      "assertionToggle": "Assertiestatus wijzigen",
       "assertionStatus": {
         "affirmed": "Bevestigd",
-        "present": "Aanwezig",
-        "absent": "Afwezig",
         "negated": "Ontkend",
         "uncertain": "Onzeker",
         "unknown": "Onbekend"
@@ -213,15 +169,9 @@
       "splitThreshold": "Splitsingsdrempel",
       "minSegmentLength": "Min. segmentlengte",
       "numResultsPerChunk": "Resultaten per fragment",
-      "topTermPerChunk": "Alleen de beste HPO-term per fragment behouden",
-      "strategies": {
-        "sliding_window_punct_cleaned": "Schuivend venster + interpunctie + opschoning",
-        "sliding_window_punct_conj_cleaned": "Schuivend venster + interpunctie + voegwoorden + opschoning"
-      }
+      "topTermPerChunk": "Alleen de beste HPO-term per fragment behouden"
     },
     "tooltips": {
-      "advancedOptions": "Geavanceerde zoekinstellingen configureren",
-      "phenotypeCollection": "Verzamelde fenotypen bekijken en beheren",
       "embeddingModel": "Selecteer het AI-model dat tekst omzet in embeddings",
       "similarityThreshold": "Stel de minimale gelijkenisscore in die resultaten moeten halen",
       "includeDetails": "HPO-termdefinities en synoniemen opnemen in zoekresultaten (om prestatieredenen beperkt tot 20 resultaten)",
@@ -290,8 +240,6 @@
   "annotatedDocumentPane": {
     "actions": {
       "title": "Annotatiehulpmiddelen",
-      "inspect": "Inspecteren",
-      "addToCase": "Aan casus toevoegen",
       "changeTerm": "Term wijzigen",
       "removeAnnotation": "Annotatie verwijderen",
       "annotateSelection": "Selectie annoteren",
@@ -303,7 +251,6 @@
       "action": "Ongedaan maken"
     },
     "origin": {
-      "auto": "Automatisch",
       "manual": "Handmatig"
     },
     "spanAriaLabel": "Annotatie bewerken: {label}",
@@ -329,17 +276,8 @@
     "assertionUncertain": "Onzeker"
   },
   "resultsDisplay": {
-    "title": "Geëxtraheerde HPO-termen",
-    "termCountLabel": "{count} termen gevonden",
-    "noResultsMessage": "Geen HPO-termen gevonden. Formuleer de tekst anders of verlaag de gelijkenisdrempel.",
-    "termIdHeader": "HPO-ID",
-    "termNameHeader": "Termnaam",
     "similarityLabel": "Gelijkenisscore",
     "confidenceLabel": "Betrouwbaarheidsscore",
-    "confidenceHeader": "Betrouwbaarheid",
-    "actionsHeader": "Acties",
-    "removeTermTooltip": "Deze term verwijderen",
-    "confidenceTooltip": "Betrouwbaarheidsscore: {score}",
     "viewTermLink": "Bekijk op HPO-website",
     "modelLabel": "Model",
     "languageLabel": "Taal",
@@ -364,10 +302,6 @@
     "defaultError": "Er is een fout opgetreden bij het verwerken van uw verzoek. Probeer het opnieuw.",
     "addToCollectionTooltip": "HPO-term {id} aan uw verzameling toevoegen",
     "alreadyInCollectionTooltip": "HPO-term {id} staat al in uw verzameling",
-    "confidenceScoreTooltip": "Betrouwbaarheidsscore: {score}",
-    "sourceChunksTooltip": "Gevonden in {count} tekstfragmenten",
-    "maxScoreTooltip": "Hoogste betrouwbaarheid: {score}",
-    "topEvidenceTooltip": "Sterkste bewijs in fragment #{id}",
     "addToCollectionAriaLabel": "{label} ({id}) aan verzameling toevoegen",
     "alreadyInCollectionAriaLabel": "{label} ({id}) staat al in de verzameling",
     "showDetails": "Details tonen",
@@ -377,31 +311,7 @@
     "modifiersLabel": "Modifiers",
     "warningsLabel": "Extractiewaarschuwingen",
     "textProcess": {
-      "title": "Analyse van volledige tekst",
-      "chunksTitle": "Verwerkte fragmenten en HPO-termen per fragment",
-      "aggregatedTitle": "Geaggregeerde fenotypen van het document",
-      "chunksLabel": "Fragmenten",
-      "strategyLabel": "Strategie",
-      "chunkLabel": "Fragment",
-      "chunkHPOTerms": "HPO-termen geïdentificeerd in dit fragment:",
-      "noChunkHPOTerms": "Er zijn geen HPO-termen geïdentificeerd voor dit fragment.",
-      "hpoInChunkTitle": "HPO-termen gevonden in dit fragment:",
-      "noChunkHPOTermsMatched": "Geen enkele HPO-term haalde de ophaaldrempel voor dit fragment.",
-      "avgConfidenceTooltip": "Gemiddelde betrouwbaarheidsscore van alle bewijsfragmenten",
-      "maxScoreTooltip": "Maximale score van één fragment",
-      "evidenceFromChunksShort": "Fragmenten:",
-      "hitsText": "treffers",
-      "evidenceCountTooltip": "Aantal fragmenten dat bewijs levert",
-      "evidenceTooltip": "Bronfragmenten. Klik om het beste bewijsfragment te zien.",
-      "confidenceTooltip": "Gemiddelde betrouwbaarheidsscore van alle bewijsfragmenten",
-      "sourceChunks": "Bronfragmenten",
-      "topEvidence": "Beste bewijs",
-      "llmLimitedNotice": "Beperkte demoversie: {quotaLimit} LLM-analyses per dag.",
-      "noChunksProcessed": "Er zijn geen tekstfragmenten verwerkt.",
-      "noAggregatedTerms": "Geen geaggregeerde HPO-termen gevonden.",
-      "strategyUnknown": "Onbekende strategie",
-      "assertionDetail": "Assertiemethode:",
-      "finalStatus": "Uiteindelijke status:"
+      "noChunksProcessed": "Er zijn geen tekstfragmenten verwerkt."
     },
     "current": "Actueel",
     "historical": "Voorgeschiedenis",
@@ -414,9 +324,7 @@
     "emptyLogsMessage": "Geen logboeken om weer te geven",
     "searchPlaceholder": "Logboeken zoeken",
     "logLevels": "Logboekniveaus",
-    "timestamp": "Tijdstempel",
     "level": "Niveau",
-    "message": "Bericht",
     "details": "Details",
     "stats": {
       "received": "Ontvangen",
@@ -441,11 +349,9 @@
       "clientSide": "Er is een fout opgetreden ({context}). Probeer het opnieuw.",
       "badRequest": "De server kon dit verzoek niet verwerken. Controleer uw invoer en probeer het opnieuw. (Status: {status})",
       "validation": "De invoer is geweigerd. Controleer deze en let op de limieten: 50.000 tekens voor volledige tekst, 10.000 voor een enkele zoekopdracht. (Status: {status})",
-      "badRequestModel": "Het geselecteerde model is ongeldig of wordt niet ondersteund. Kies een ander model in Instellingen en probeer het opnieuw. (Status: {status})",
       "unauthorized": "Hiervoor moet u ingelogd zijn. Log in en probeer het opnieuw. (Status: {status})",
       "forbidden": "U heeft geen toegang tot deze bron. (Status: {status})",
       "notFound": "De gevraagde bron kon niet worden gevonden. (Status: {status})",
-      "notFoundModel": "Het geselecteerde model is niet beschikbaar op de server. Kies een ander model in Instellingen en probeer het opnieuw. (Status: {status})",
       "serverError": "Er is een serverfout opgetreden. Probeer het later opnieuw. (Status: {status})",
       "serviceUnavailable": "De dienst is tijdelijk niet beschikbaar. Probeer het later opnieuw. (Status: {status})",
       "llmQuotaExceeded": "U hebt de daglimiet voor LLM-analyse van volledige tekst bereikt. Probeer het morgen opnieuw of kies in Instellingen Standaard als extractie-backend.",
@@ -529,10 +435,6 @@
       "previous": "Vorige",
       "skip": "Rondleiding overslaan",
       "finish": "Rondleiding afsluiten"
-    },
-    "tooltips": {
-      "startTour": "Begeleide rondleiding starten",
-      "restartTour": "Rondleiding herstarten"
     }
   },
   "phenopacket": {

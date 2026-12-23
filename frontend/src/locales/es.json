@@ -3,10 +3,8 @@
     "auto": "Detección automática",
     "cancel": "Cancelar",
     "delete": "Eliminar",
-    "reset": "Restablecer",
     "close": "Cerrar",
-    "dismiss": "Descartar",
-    "unknown": "Desconocido"
+    "dismiss": "Descartar"
   },
   "conversationSettings": {
     "tooltip": "Configuración de la conversación",
@@ -32,27 +30,18 @@
     "resetConfirm": "Reiniciar",
     "resetTooltip": "Empezar de nuevo: borrar la conversación y los fenotipos recopilados"
   },
-  "models": {
-    "biolord": "BioLORD 2023-M"
-  },
   "app": {
     "footer": {
-      "disclaimer": "Aviso legal",
       "disclaimerTooltip": "Ver el aviso importante y la información de uso",
       "disclaimerAcknowledgedTooltip": "Aceptado el {date}",
-      "tutorial": "Tutorial",
       "tutorialTooltip": "Ver el tutorial guiado",
-      "faq": "FAQ",
       "faqTooltip": "Ver preguntas frecuentes",
-      "logs": "Registros",
       "logsTooltip": "Ver registros de la aplicación e información de depuración",
-      "copyright": "© {year} Phentrieve",
       "githubTooltip": "Ver código fuente en GitHub",
       "docsTooltip": "Ver documentación del proyecto",
       "licenseTooltip": "Ver licencia del proyecto",
       "apiTooltip": "Abrir la documentación de la API (OpenAPI)",
       "mcpTooltip": "Conectar un agente de IA (MCP)",
-      "homeTooltip": "Ir al inicio",
       "theme": {
         "system": "Tema: según el sistema. Clic para claro",
         "light": "Tema: claro. Clic para oscuro",
@@ -86,40 +75,10 @@
   },
   "queryInterface": {
     "textNotStored": "La nota no se vuelve a mostrar tras recargar la página. Fragmentos de ella se conservan en este navegador junto con los resultados hasta que reinicie la conversación.",
-    "title": "Phentrieve",
-    "subtitle": "Mapeo de términos HPO para descripciones de fenotipos en investigación",
     "welcomeText": "Phentrieve es una herramienta de investigación impulsada por IA que mapea texto de fenotipos a términos estandarizados de la Ontología de Fenotipos Humanos (HPO) para la anotación en investigación y el descubrimiento de conocimiento.",
-    "queryModeLabel": "Modo de consulta",
-    "documentModeLabel": "Modo de texto completo",
     "modeSwitch": {
       "autoFullTextNotice": "Se cambió al modo de texto completo para textos de investigación más largos"
     },
-    "inputLabel": "Introduzca texto de investigación",
-    "examples": {
-      "title": "Ejemplos",
-      "loadExample": "Cargar ejemplo",
-      "example1": "La nota de investigación describe talla baja, fracturas recurrentes y escleróticas azules.",
-      "example2": "El resumen de investigación menciona dismorfia facial con hipertelorismo, hendiduras palpebrales de oblicuidad descendente, orejas de implantación baja, cardiopatías congénitas y retraso del desarrollo."
-    },
-    "formLabel": "Metadatos del sujeto de investigación (opcional)",
-    "idLabel": "ID del sujeto",
-    "sexLabel": "Sexo",
-    "dobLabel": "Fecha de nacimiento",
-    "sexOptions": {
-      "male": "Masculino",
-      "female": "Femenino",
-      "other": "Otro",
-      "unknown": "Desconocido"
-    },
-    "analyzeButton": "Analizar texto",
-    "clearButton": "Borrar",
-    "copyButton": "Copiar términos HPO",
-    "exportButton": "Exportar como Phenopacket",
-    "processingMessage": "Procesando...",
-    "noInputError": "Por favor, introduzca algún texto para analizar",
-    "copySuccess": "Términos HPO copiados al portapapeles",
-    "exportSuccess": "Phenopacket copiado al portapapeles",
-    "error": "Error: {message}",
     "piiReview": {
       "title": "Posibles identificadores detectados",
       "description": "Phentrieve encontró posibles identificadores personales en este texto. Los elementos marcados se sustituyen por un marcador en su navegador antes de enviar el texto. Desmarque lo que no sea un identificador.",
@@ -157,11 +116,8 @@
       "exportText": "Exportar como texto",
       "exportError": "No se pudo exportar el Phenopacket. Inténtelo de nuevo.",
       "clear": "Borrar colección",
-      "assertionToggle": "Cambiar estado de aserción",
       "assertionStatus": {
         "affirmed": "Afirmado",
-        "present": "Presente",
-        "absent": "Ausente",
         "negated": "Negado",
         "uncertain": "Incierto",
         "unknown": "Desconocido"
@@ -213,15 +169,9 @@
       "splitThreshold": "Umbral de división",
       "minSegmentLength": "Longitud mínima de segmento",
       "numResultsPerChunk": "Resultados por fragmento",
-      "topTermPerChunk": "Mantener solo el mejor término HPO por fragmento",
-      "strategies": {
-        "sliding_window_punct_cleaned": "Ventana deslizante + puntuación + limpieza",
-        "sliding_window_punct_conj_cleaned": "Ventana deslizante + puntuación + conjunciones + limpieza"
-      }
+      "topTermPerChunk": "Mantener solo el mejor término HPO por fragmento"
     },
     "tooltips": {
-      "advancedOptions": "Configurar opciones avanzadas de búsqueda",
-      "phenotypeCollection": "Ver y gestionar fenotipos recopilados",
       "embeddingModel": "Seleccionar el modelo de IA que genera los embeddings del texto",
       "similarityThreshold": "Establecer la puntuación de similitud mínima requerida para los resultados",
       "includeDetails": "Incluir definiciones y sinónimos de términos HPO en los resultados de búsqueda (limitado a 20 resultados por rendimiento)",
@@ -290,8 +240,6 @@
   "annotatedDocumentPane": {
     "actions": {
       "title": "Herramientas de anotación",
-      "inspect": "Inspeccionar",
-      "addToCase": "Añadir al caso",
       "changeTerm": "Cambiar término",
       "removeAnnotation": "Eliminar anotación",
       "annotateSelection": "Anotar selección",
@@ -303,7 +251,6 @@
       "action": "Deshacer"
     },
     "origin": {
-      "auto": "Automático",
       "manual": "Manual"
     },
     "spanAriaLabel": "Editar anotación: {label}",
@@ -329,15 +276,6 @@
     "assertionUncertain": "Incierto"
   },
   "resultsDisplay": {
-    "title": "Términos HPO extraídos",
-    "termCountLabel": "{count} términos encontrados",
-    "noResultsMessage": "No se encontraron términos HPO. Pruebe a reformular el texto o a reducir el umbral de similitud.",
-    "termIdHeader": "ID HPO",
-    "termNameHeader": "Nombre del término",
-    "confidenceHeader": "Confianza",
-    "actionsHeader": "Acciones",
-    "removeTermTooltip": "Eliminar este término",
-    "confidenceTooltip": "Puntuación de confianza: {score}",
     "viewTermLink": "Ver en el sitio web de HPO",
     "modelLabel": "Modelo",
     "languageLabel": "Idioma",
@@ -364,10 +302,6 @@
     "defaultError": "Se produjo un error al procesar su solicitud. Inténtelo de nuevo.",
     "addToCollectionTooltip": "Añadir el término HPO {id} a su colección",
     "alreadyInCollectionTooltip": "El término HPO {id} ya está en su colección",
-    "confidenceScoreTooltip": "Puntuación de confianza: {score}",
-    "sourceChunksTooltip": "Encontrado en {count} fragmentos de texto",
-    "maxScoreTooltip": "Confianza máxima: {score}",
-    "topEvidenceTooltip": "Mejor evidencia en el fragmento #{id}",
     "addToCollectionAriaLabel": "Añadir {label} ({id}) a la colección",
     "alreadyInCollectionAriaLabel": "{label} ({id}) ya está en la colección",
     "showDetails": "Mostrar detalles",
@@ -377,31 +311,7 @@
     "modifiersLabel": "Modificadores",
     "warningsLabel": "Advertencias de extracción",
     "textProcess": {
-      "title": "Análisis de texto completo",
-      "chunksTitle": "Fragmentos procesados y términos HPO por fragmento",
-      "aggregatedTitle": "Fenotipos agregados del documento",
-      "chunksLabel": "Fragmentos",
-      "strategyLabel": "Estrategia",
-      "chunkLabel": "Fragmento",
-      "chunkHPOTerms": "Términos HPO identificados en este fragmento:",
-      "noChunkHPOTerms": "No se identificaron términos HPO para este fragmento.",
-      "hpoInChunkTitle": "Términos HPO encontrados en este fragmento:",
-      "noChunkHPOTermsMatched": "Ningún término HPO alcanzó el umbral de recuperación para este fragmento específico.",
-      "avgConfidenceTooltip": "Puntuación de confianza promedio de todos los fragmentos de evidencia",
-      "maxScoreTooltip": "Puntuación máxima en un solo fragmento",
-      "evidenceFromChunksShort": "Fragmentos:",
-      "hitsText": "coincidencias",
-      "evidenceCountTooltip": "Número de fragmentos que proporcionan evidencia",
-      "evidenceTooltip": "Fragmentos fuente. Haga clic para ver el mejor fragmento de evidencia.",
-      "confidenceTooltip": "Puntuación de confianza promedio de todos los fragmentos de evidencia",
-      "sourceChunks": "Fragmentos fuente",
-      "topEvidence": "Mejor evidencia",
-      "llmLimitedNotice": "Demostración limitada: {quotaLimit} análisis LLM al día.",
-      "noChunksProcessed": "No se procesaron fragmentos de texto.",
-      "noAggregatedTerms": "No se encontraron términos HPO agregados.",
-      "strategyUnknown": "Estrategia desconocida",
-      "assertionDetail": "Método de aserción:",
-      "finalStatus": "Estado final:"
+      "noChunksProcessed": "No se procesaron fragmentos de texto."
     },
     "current": "Actual",
     "historical": "Antecedente",
@@ -414,9 +324,7 @@
     "emptyLogsMessage": "No hay registros para mostrar",
     "searchPlaceholder": "Buscar en registros",
     "logLevels": "Niveles de registro",
-    "timestamp": "Marca de tiempo",
     "level": "Nivel",
-    "message": "Mensaje",
     "details": "Detalles",
     "stats": {
       "received": "Recibidos",
@@ -441,11 +349,9 @@
       "clientSide": "Se ha producido un error al {context}. Inténtelo de nuevo.",
       "badRequest": "El servidor no pudo procesar esta solicitud. Revise los datos introducidos e inténtelo de nuevo. (Estado: {status})",
       "validation": "La entrada fue rechazada. Revísela y tenga en cuenta los límites de tamaño: 50.000 caracteres para texto completo, 10.000 para una consulta individual. (Estado: {status})",
-      "badRequestModel": "El modelo seleccionado no es válido o no es compatible. Seleccione otro modelo en Ajustes e inténtelo de nuevo. (Estado: {status})",
       "unauthorized": "Debe iniciar sesión para realizar esta acción. Inicie sesión e inténtelo de nuevo. (Estado: {status})",
       "forbidden": "No tiene permiso para acceder a este recurso. (Estado: {status})",
       "notFound": "No se pudo encontrar el recurso solicitado. (Estado: {status})",
-      "notFoundModel": "El modelo seleccionado no está disponible en el servidor. Seleccione otro modelo en Ajustes e inténtelo de nuevo. (Estado: {status})",
       "serverError": "Se ha producido un error en el servidor. Por favor, inténtelo más tarde. (Estado: {status})",
       "serviceUnavailable": "El servicio no está disponible temporalmente. Por favor, inténtelo más tarde. (Estado: {status})",
       "llmQuotaExceeded": "Ha alcanzado el límite diario de análisis de texto completo con LLM. Inténtelo de nuevo mañana o cambie el backend de extracción a Estándar en Ajustes.",
@@ -492,10 +398,6 @@
       "previous": "Anterior",
       "skip": "Omitir recorrido",
       "finish": "Finalizar recorrido"
-    },
-    "tooltips": {
-      "startTour": "Iniciar recorrido guiado",
-      "restartTour": "Reiniciar recorrido"
     }
   },
   "faq": {
