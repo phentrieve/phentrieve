@@ -459,6 +459,30 @@ class ParagraphChunker(TextChunker):
         return all_paragraph_chunks
 
 
+# pysbd rescans the whole text for each abbreviation, so its cost grows with the
+# square of the length. Longer segments are cut at a sentence end first.
+_MAX_SENTENCE_SPLITTER_CHARS = 5000
+# A sentence end no splitter disputes: a line break, or a word of four or more
+# lowercase letters (no abbreviation), a period and a capitalised word.
+_CERTAIN_SENTENCE_END = re.compile(
+    r"\n|(?<=[^\W\d_A-Z]{4}\.)\s+(?=[^\W\d_a-z][^\W\d_A-Z])"
+)
+
+
+def _split_long_segment(text: str) -> list[str]:
+    """Cut a long segment into parts of about 5 kB at certain sentence ends."""
+    parts = []
+    start = 0
+    while len(text) - start > _MAX_SENTENCE_SPLITTER_CHARS:
+        cut = _CERTAIN_SENTENCE_END.search(text, start + _MAX_SENTENCE_SPLITTER_CHARS)
+        if cut is None:
+            break
+        parts.append(text[start : cut.end()])
+        start = cut.end()
+    parts.append(text[start:])
+    return parts
+
+
 class SentenceChunker(TextChunker):
     """
     Chunker that splits text into individual sentences using pysbd.
@@ -480,10 +504,8 @@ class SentenceChunker(TextChunker):
                 logger.debug("SentenceChunker: Skipping empty segment.")
                 continue
 
-            sentences_from_segment = self._segment_into_sentences(
-                segment_str, self.language
-            )
-            all_sentences.extend(sentences_from_segment)
+            for part in _split_long_segment(segment_str):
+                all_sentences.extend(self._segment_into_sentences(part, self.language))
 
         logger.debug(
             "SentenceChunker produced %s sentences from %s input segments.",
@@ -579,9 +601,13 @@ class FineGrainedPunctuationChunker(TextChunker):
             segments = _FINE_GRAINED_PUNCT_SPLIT_PATTERN.split(segment_str)
 
             # Restore abbreviations and decimal numbers
-            for i, _segment in enumerate(segments):
-                for placeholder, original in placeholders.items():
-                    segments[i] = segments[i].replace(placeholder, original)
+            segments = [
+                _FINE_GRAINED_PLACEHOLDER_PATTERN.sub(
+                    lambda m, store=placeholders: store.get(m.group(0), m.group(0)),
+                    segment,
+                )
+                for segment in segments
+            ]
 
             # Remove empty strings and whitespace
             fine_grained_chunks = [s.strip() for s in segments if s.strip()]
@@ -643,7 +669,8 @@ class ConjunctionChunker(TextChunker):
             # Pattern to split *before* " conjunction " (case-insensitive)
             # Using word boundaries (\b) is important
             self.split_pattern = re.compile(
-                r"\s+(?=(\b(?:" + "|".join(escaped_conjunctions) + r")\b\s+))",
+                # The lookbehind keeps long whitespace runs linear.
+                r"(?<!\s)\s+(?=(\b(?:" + "|".join(escaped_conjunctions) + r")\b\s+))",
                 re.IGNORECASE,
             )
             logger.info(
@@ -715,7 +742,9 @@ _FINE_GRAINED_ABBR_PATTERN = re.compile(
         ]
     )
 )
-_FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"\d+[.,]\d+")
+# The lookbehind keeps long digit runs linear: only their start can match.
+_FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"(?<!\d)\d+[.,]\d+")
+_FINE_GRAINED_PLACEHOLDER_PATTERN = re.compile(r"__ABBR\d+__")
 _FINE_GRAINED_PUNCT_SPLIT_PATTERN = re.compile(r"[.,:;?!]\s+")
 
 # Multi-word progression/transition markers that introduce a second clinical

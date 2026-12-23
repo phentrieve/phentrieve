@@ -156,6 +156,7 @@ def clean_internal_newlines_and_extra_spaces(text_chunk: str) -> str:
     """
     if not text_chunk:
         return ""
-    cleaned = re.sub(r"\s*\n\s*", " ", text_chunk)
+    # The lookbehind keeps a long whitespace run linear: only its start can match.
+    cleaned = re.sub(r"(?<!\s)\s*\n\s*", " ", text_chunk)
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     return cleaned.strip()
