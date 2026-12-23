@@ -10,7 +10,7 @@ Tests the full evaluation pipeline:
 
 Note: These tests require ChromaDB indexes to be built.
 Tests will automatically skip if indexes are not available.
-To build indexes: phentrieve index build --model sentence-transformers/LaBSE
+To build indexes: phentrieve index build --model-name sentence-transformers/LaBSE
 """
 
 import json
@@ -163,11 +163,11 @@ def test_run_evaluation_includes_new_metrics(
 
 
 def test_run_evaluation_includes_confidence_intervals(
-    mock_test_data_tiny, temp_results_dir
+    mock_test_data_tiny, temp_results_dir, available_model
 ):
     """run_evaluation should calculate bootstrap CIs for all metrics."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=True,
@@ -194,11 +194,13 @@ def test_run_evaluation_includes_confidence_intervals(
     assert "map_dense@1" in ci
 
 
-def test_compare_models_includes_new_metrics(mock_test_data_tiny, temp_results_dir):
+def test_compare_models_includes_new_metrics(
+    mock_test_data_tiny, temp_results_dir, available_model
+):
     """compare_models should include new metrics in comparison table."""
     # Run evaluation for single model
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3, 5),
         save_results=False,
@@ -229,12 +231,12 @@ def test_compare_models_includes_new_metrics(mock_test_data_tiny, temp_results_d
 
 
 def test_compare_models_with_significance_workflow(
-    mock_test_data_tiny, temp_results_dir
+    mock_test_data_tiny, temp_results_dir, available_model
 ):
     """Full workflow: run 2 models, compare with significance tests."""
     # Run evaluation for first model
     results_a = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=False,
@@ -243,7 +245,7 @@ def test_compare_models_with_significance_workflow(
 
     # Simulate second model results (slightly different)
     results_b = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=False,
@@ -282,10 +284,10 @@ def test_compare_models_with_significance_workflow(
 # ============================================================================
 
 
-def test_metrics_values_are_bounded(mock_test_data_tiny):
+def test_metrics_values_are_bounded(mock_test_data_tiny, available_model):
     """All metrics should be in valid ranges [0, 1]."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3, 5),
         save_results=False,
@@ -315,10 +317,10 @@ def test_metrics_values_are_bounded(mock_test_data_tiny):
             assert 0.0 <= value <= 1.0, f"{key} out of bounds: {value}"
 
 
-def test_confidence_intervals_are_valid(mock_test_data_tiny):
+def test_confidence_intervals_are_valid(mock_test_data_tiny, available_model):
     """All confidence intervals should satisfy: lower <= point <= upper."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3),
         save_results=False,
@@ -343,10 +345,10 @@ def test_confidence_intervals_are_valid(mock_test_data_tiny):
         assert 0.0 <= upper <= 1.0
 
 
-def test_recall_increases_with_k(mock_test_data_tiny):
+def test_recall_increases_with_k(mock_test_data_tiny, available_model):
     """Recall@K should monotonically increase as K increases."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3, 5, 10),
         save_results=False,
@@ -363,10 +365,10 @@ def test_recall_increases_with_k(mock_test_data_tiny):
     assert recall_1 <= recall_3 <= recall_5 <= recall_10
 
 
-def test_ndcg_bounded_by_one(mock_test_data_tiny):
+def test_ndcg_bounded_by_one(mock_test_data_tiny, available_model):
     """NDCG@K should never exceed 1.0 (perfect ranking)."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1, 3, 5),
         save_results=False,
@@ -380,10 +382,10 @@ def test_ndcg_bounded_by_one(mock_test_data_tiny):
             assert 0.0 <= ndcg <= 1.0, f"NDCG@{k} out of bounds: {ndcg}"
 
 
-def test_precision_at_1_binary(mock_test_data_tiny):
+def test_precision_at_1_binary(mock_test_data_tiny, available_model):
     """Precision@1 should be either 0.0 or 1.0 (binary for single result)."""
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(mock_test_data_tiny),
         k_values=(1,),
         save_results=False,
@@ -401,7 +403,7 @@ def test_precision_at_1_binary(mock_test_data_tiny):
 # ============================================================================
 
 
-def test_single_query_benchmark(benchmark_data_dir, temp_results_dir):
+def test_single_query_benchmark(benchmark_data_dir, temp_results_dir, available_model):
     """Benchmark should work with single query (edge case for bootstrap)."""
     # Create single-query test file
     single_query_file = temp_results_dir / "single_query.json"
@@ -418,7 +420,7 @@ def test_single_query_benchmark(benchmark_data_dir, temp_results_dir):
         )
 
     results = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
+        model_name=available_model,
         test_file=str(single_query_file),
         k_values=(1,),
         save_results=False,
