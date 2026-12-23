@@ -94,6 +94,45 @@ class TestPhenopacketExport:
         )
         assert query.calls[-1]["detect_query_assertion"] is True
 
+    @pytest.mark.parametrize("status", ["affirmed", "negated"])
+    def test_a_relatives_finding_is_left_out_and_named(self, query, status):
+        about_brother = _result_set(status, SEIZURE)
+        about_brother["query_text_processed"] = "Her brother has seizures."
+        about_patient = _result_set("affirmed", FEVER)
+        about_patient["query_text_processed"] = "She has a fever."
+
+        result = query(
+            [about_brother, about_patient],
+            "text",
+            "--sentence-mode",
+            "-F",
+            "phenopacket_v2_json",
+        )
+
+        assert result.exit_code == 0, result.output
+        assert _features(result.stdout) == {FEVER[0]: False}
+        assert f"{SEIZURE[0]} (family_history)" in result.stderr
+
+    def test_query_about_two_people_is_left_out(self, query):
+        both = _result_set("affirmed", SEIZURE)
+        both["query_text_processed"] = "She has ataxia. Her mother has seizures."
+        result = query([both], "text", "-F", "phenopacket_v2_json")
+        assert _features(result.stdout) == {}
+        assert f"{SEIZURE[0]} (unknown_experiencer)" in result.stderr
+        assert "--sentence-mode" in result.stderr
+
+    @pytest.mark.parametrize("output_format", ["json", "json_lines", "text"])
+    def test_other_formats_name_the_person(self, query, output_format):
+        about_brother = _result_set("negated", SEIZURE)
+        about_brother["query_text_processed"] = "Her brother has no seizures."
+        args = ("text", "--detect-query-assertion", "-F", output_format)
+        result = query([about_brother], *args)
+        assert "family_history" in result.stdout.lower()
+
+        result = query([_result_set("negated", SEIZURE)], *args)
+        assert "family_history" not in result.stdout.lower()
+        assert "Warning" not in result.stderr
+
     def test_unknown_assertion_is_never_exported_as_present(self, query):
         result = query(
             [_result_set(None, SEIZURE), _result_set("affirmed", FEVER)],

@@ -185,4 +185,12 @@ class QueryResponse(BaseModel):
     model_used_for_retrieval: str
     # Assertion status from query text
     query_assertion_status: str | None = None
+    query_experiencer: str | None = Field(
+        default=None,
+        description=(
+            "Whose finding the query describes: 'proband', 'family_history' or "
+            "'unknown' (it names both). Null when assertion detection is off. Only "
+            "for 'proband' are the results about the patient."
+        ),
+    )
     results: list[HPOResultItem]

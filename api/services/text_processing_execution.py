@@ -312,6 +312,7 @@ def adapt_shared_service_response_to_api(
                         hpo_id=str(match.get("hpo_id") or match.get("id") or ""),
                         name=match.get("name", ""),
                         score=match.get("score", 0.0),
+                        assertion_status=match.get("assertion_status"),
                         experiencer=match.get("experiencer"),
                     )
                     for match in _coerce_response_items(chunk.get("hpo_matches"))
