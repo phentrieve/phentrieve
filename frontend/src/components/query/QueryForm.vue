@@ -268,8 +268,9 @@ export default {
   padding-bottom: 8px;
 }
 
+/* The control height is what auto-grow sets. */
 .search-input--text-process :deep(.v-field__input) {
-  min-height: 88px;
+  min-height: max(88px, var(--v-input-control-height));
 }
 
 /* Empty full-text field in the sticky bar: one line until the user types. */
@@ -339,7 +340,7 @@ export default {
   }
 
   .search-input--text-process :deep(.v-field__input) {
-    min-height: 72px;
+    min-height: max(72px, var(--v-input-control-height));
   }
 
   .search-input--text-process :deep(.v-label) {
