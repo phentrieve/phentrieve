@@ -6,9 +6,17 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
-from phentrieve.assertion_vocab import UNCERTAIN, canonicalize_assertion, is_excluded
+from phentrieve.assertion_vocab import (
+    NEGATED,
+    NORMAL,
+    UNKNOWN,
+    canonicalize_assertion,
+    is_blank,
+    is_family_history_assertion,
+    parse_excluded_flag,
+)
 from phentrieve.modifier_models import Modifier, ModifierSegment
 
 AssertionValue = Literal[
@@ -19,62 +27,45 @@ AssertionValue = Literal[
     "unknown",
 ]
 
-_ASSERTION_ALIASES: dict[str, AssertionValue] = {
-    "present": "affirmed",
-    "affirmed": "affirmed",
-    "negated": "negated",
-    "absent": "negated",
+
+def _normalize_assertion(value: object) -> AssertionValue:
+    if is_family_history_assertion(value):
+        return "family_history"
+    canonical = canonicalize_assertion(value)
     # A normalcy verdict is a ruled-out abnormality -> excluded in the packet.
-    "normal": "negated",
-    "uncertain": "uncertain",
-    "suspected": "uncertain",
-    "family_history": "family_history",
-    "family history": "family_history",
-    "unknown": "unknown",
-}
+    return "negated" if canonical == NORMAL else cast("AssertionValue", canonical)
 
 
-def _normalize_assertion(value: str | None) -> AssertionValue:
-    normalized = (value or "affirmed").strip().lower()
-    if normalized in _ASSERTION_ALIASES:
-        return _ASSERTION_ALIASES[normalized]
-    # Defer negation to the shared export vocabulary so every ruled-out
-    # synonym (denied / no / negative / excluded ...) exports as negated
-    # rather than falling through to "unknown" (present) (#407).
-    if is_excluded(normalized):
-        return "negated"
-    # Hedged synonyms (possible / probable ...) must never export as present (#399).
-    if canonicalize_assertion(normalized) == UNCERTAIN:
-        return "uncertain"
-    return "unknown"
-
-
-def _resolve_legacy_assertion(legacy: Mapping[str, Any]) -> str:
-    """Pick the assertion source from a legacy dict (B0 export contract).
+def first_assertion_value(legacy: Mapping[str, Any]) -> Any:
+    """The first non-blank assertion field of a phenotype dict, else None.
 
     The canonical export fields (``assertion`` / ``assertion_status``) win when
     present, but the shared full-text service emits aggregated terms keyed on the
-    raw pipeline ``status`` (present | negated | normal | ...) plus a derived
-    ``excluded`` bool, and carries NEITHER canonical field. Reading ``status``
-    and then the ``excluded`` flag here ensures a ruled-out finding routed
-    through the aggregated phenopacket/sidecar path exports as ``negated`` rather
-    than silently defaulting to ``affirmed`` (present).
+    raw pipeline ``status`` (present | negated | normal | ...).
+    """
+    for key in ("assertion", "assertion_status", "status"):
+        if not is_blank(legacy.get(key)):
+            return legacy[key]
+    return None
 
-    An explicit ``excluded: True`` wins over every string field: it is the
+
+def _resolve_legacy_assertion(legacy: Mapping[str, Any]) -> object:
+    """Pick the assertion source from a legacy dict (B0 export contract).
+
+    An explicit ``excluded: True`` wins over the string fields: it is the
     extractor's authoritative ruled-out flag, so ``{status: "unknown",
-    excluded: True}`` must not export as present (#407)."""
-    if legacy.get("excluded") is True:
-        return "negated"
-    explicit = (
-        legacy.get("assertion")
-        or legacy.get("assertion_status")
-        or legacy.get("status")
-    )
-    if explicit:
-        return str(explicit)
-    if legacy.get("excluded"):
-        return "negated"
-    return "affirmed"
+    excluded: True}`` must not export as present (#407). Only a legacy
+    ``family_history`` assertion wins over it, because a finding a relative does
+    not have says nothing about the patient. An unreadable flag is ``unknown``.
+    """
+    explicit = first_assertion_value(legacy)
+    if is_family_history_assertion(explicit):
+        return explicit
+    try:
+        excluded = parse_excluded_flag(legacy.get("excluded"))
+    except ValueError:
+        return UNKNOWN
+    return NEGATED if excluded else explicit
 
 
 def _normalize_chunk_ids(value: Any) -> list[int]:
