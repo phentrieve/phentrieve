@@ -31,6 +31,10 @@ phentrieve benchmark run \
   --results-dir results
 ```
 
+The command names every model that could not be evaluated and then exits with code 1,
+also if other models succeeded. `benchmark compare-vectors` does the same for its
+modes. If only some queries failed, the run is reported as `partial`.
+
 Each model run receives its own directory. Use `--run-id baseline` for a stable
 name. Reusing that name requires the explicit `--overwrite` option.
 
@@ -91,11 +95,24 @@ Summaries record the version of the scoring rules as `scoring_contract`. Version
 (`phentrieve-scoring-contract/v3`) changed the following, so scores are not
 comparable with those of earlier versions:
 
-- Obsolete and alternative gold HPO IDs are mapped to active IDs.
+- Obsolete and alternative gold HPO IDs are mapped to active IDs. This needs an HPO
+  database that contains the alternative IDs. Bundles published before this version
+  do not: the run then warns and records `gold_canonicalization.applied: false`.
+  `phentrieve data prepare --force` builds a database that has them.
 - A completely processed document without gold terms and without predictions
   scores 1.0 instead of 0.0 in per-document (macro and weighted) metrics.
-- `benchmark llm` scores a plain JSON file as annotated, without the assertion
-  projection of a corpus, unless `--dataset` names one.
+- A prediction with an unrecognized assertion counts as `UNCERTAIN`, not as
+  `PRESENT`.
+- A prediction with the assertion `other` is never scored.
+- Findings of relatives are scored as `FAMILY_HISTORY`. A phenotype that is ruled out
+  in a relative ("Family history is negative for epilepsy.") is not scored.
+- `benchmark llm` scores a JSON file whose gold states assertions as annotated,
+  without the assertion projection of a corpus, unless `--dataset` names one.
+- `benchmark llm` scores gold that can only say "present" as present-only: only
+  `PRESENT` predictions count, so a correctly reported exclusion or relative's
+  finding is no false positive. This applies to `expected_hpo_ids` lists, documents
+  whose gold terms have no `assertion`, `GSC_plus`, and `ID_68` (`GSC` and `CSC` were
+  scored this way before). `scoring_identity.assertion_projection` records the rule.
 
 ## Run Artifacts
 
@@ -117,7 +134,8 @@ The important files are:
 - `terms.jsonl`: ranked or extracted HPO terms, scores, gold membership, and
   TP/FP/FN outcomes. Extraction records distinguish pipeline predictions from
   evaluated predictions and identify whether a term was removed by the chunk
-  threshold, chunk selection, aggregation confidence, or scoring mode. Use
+  threshold, chunk selection, aggregation confidence, or scoring mode, or not
+  scored because it is ruled out in a relative (`excluded_in_relative`). Use
   this for term-level analysis.
 - `cases.jsonl`: query/document inputs, predictions, per-case metrics, timings,
   and errors. Use this for statistical analysis.
@@ -228,7 +246,9 @@ for background on the corpora).
 
 For a corpus directory, `--dataset` selects the subset and defaults to
 `GeneReviews`. For a single JSON file it has no default: the file is scored as
-annotated, and naming a corpus applies the assertion rules of that corpus.
+annotated, or present-only if its gold carries no assertions (see
+[Scoring Contract](#scoring-contract)). Naming a corpus applies the assertion rules
+of that corpus.
 
 Like retrieval and extraction runs, each invocation writes to its own
 `results/llm/<dataset>/<model>/<run-id>/` directory (see
