@@ -1801,7 +1801,7 @@ def test_run_llm_backend_reuses_supplied_retriever_and_model(mocker) -> None:
     from_model_name.assert_not_called()
 
 
-def test_run_llm_backend_without_retriever_keeps_default_tool_executor(mocker):
+def test_run_llm_backend_without_retriever_uses_requested_model(mocker):
     pipeline = mocker.Mock()
     pipeline.run.return_value = LLMExtractionResult(
         terms=[],
@@ -1813,11 +1813,15 @@ def test_run_llm_backend_without_retriever_keeps_default_tool_executor(mocker):
         text="Patient has seizures.",
         llm_model="gemini-2.5-flash",
         llm_internal_mode="whole_document_legacy",
+        retrieval_model_name="some/model",
         provider_factory=mocker.Mock(return_value=mocker.Mock()),
         pipeline_factory=pipeline_factory,
     )
 
-    assert "tool_executor" not in pipeline_factory.call_args.kwargs
+    tool_executor = pipeline_factory.call_args.kwargs["tool_executor"]
+    assert tool_executor.model_name == "some/model"
+    assert tool_executor.multi_vector is True
+    assert tool_executor._retriever is None
 
 
 def test_build_grounded_chunks_uses_supplied_semantic_model(mocker) -> None:

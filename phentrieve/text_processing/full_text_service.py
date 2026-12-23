@@ -798,15 +798,15 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
             )
         return load_embedding_model(model_name)
 
+    retrieval_model: Any | None = None
     if text_pipeline is None:
         if chunking_pipeline_config is None:
             from phentrieve.config import get_default_chunk_pipeline_config
 
             chunking_pipeline_config = get_default_chunk_pipeline_config()
         if sbert_model_for_semantic_chunking is None:
-            sbert_model_for_semantic_chunking = _load_model_with_policy(
-                retrieval_model_name
-            )
+            retrieval_model = _load_model_with_policy(retrieval_model_name)
+            sbert_model_for_semantic_chunking = retrieval_model
 
         text_pipeline = TextProcessingPipeline(
             language=language,
@@ -816,12 +816,13 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
         )
 
     if retriever is None:
-        if sbert_model_for_semantic_chunking is None:
-            sbert_model_for_semantic_chunking = _load_model_with_policy(
-                retrieval_model_name
-            )
+        # Queries have to be encoded by the model that built the index; the
+        # chunking model may be another one. Loaded models are cached, so this is
+        # free when both are the same.
+        if retrieval_model is None:
+            retrieval_model = _load_model_with_policy(retrieval_model_name)
         retriever = DenseRetriever.from_model_name(
-            model=sbert_model_for_semantic_chunking,
+            model=retrieval_model,
             model_name=retrieval_model_name,
             multi_vector=DEFAULT_MULTI_VECTOR,
         )
@@ -1115,22 +1116,25 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
             except (AttributeError, NotImplementedError):
                 logger.debug("Provider does not support token preflight counting")
 
+        # Hand a caller-owned (e.g. API-cached) retriever to the tool executor so
+        # the pipeline does not open a new Chroma collection per request. Without
+        # one, the executor opens the index of the requested retrieval model; the
+        # pipeline's own default would open the default model's.
         retriever = kwargs.get("retriever")
-        if retriever is not None:
-            # Hand a caller-owned (e.g. API-cached) retriever to the tool executor so
-            # the pipeline does not open a new Chroma collection per request.
-            tool_executor = ToolExecutor(
-                retriever=retriever,
-                model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
-                multi_vector=_retriever_is_multi_vector(retriever),
+        tool_executor = ToolExecutor(
+            retriever=retriever,
+            model_name=kwargs.get("retrieval_model_name", DEFAULT_MODEL),
+            multi_vector=(
+                DEFAULT_MULTI_VECTOR
+                if retriever is None
+                else _retriever_is_multi_vector(retriever)
+            ),
+        )
+        pipeline = pipeline_factory(
+            **_build_provider_factory_kwargs(
+                pipeline_factory, provider=provider, tool_executor=tool_executor
             )
-            pipeline = pipeline_factory(
-                **_build_provider_factory_kwargs(
-                    pipeline_factory, provider=provider, tool_executor=tool_executor
-                )
-            )
-        else:
-            pipeline = pipeline_factory(provider=provider)
+        )
         resolved_provider_name = getattr(provider, "provider_name", None)
         if not isinstance(resolved_provider_name, str) or not resolved_provider_name:
             resolved_provider_name = llm_provider or DEFAULT_PROVIDER_NAME
