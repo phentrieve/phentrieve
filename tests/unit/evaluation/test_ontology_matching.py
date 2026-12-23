@@ -58,7 +58,7 @@ def test_exact_document_match_does_not_calculate_pair_credit(monkeypatch):
     assert metrics.matches[0].credit.distance == 0
 
 
-def test_empty_document_scores_zero():
+def test_document_with_nothing_to_find_and_nothing_found_is_perfect():
     result = ExtractionResult(doc_id="doc", predicted=[], gold=[])
 
     metrics = calculate_document_ontology_metrics(result)
@@ -69,15 +69,24 @@ def test_empty_document_scores_zero():
     assert metrics.soft_tp == 0.0
     assert metrics.soft_fp == 0.0
     assert metrics.soft_fn == 0.0
-    assert metrics.soft_precision == 0.0
-    assert metrics.soft_recall == 0.0
-    assert metrics.soft_f1 == 0.0
-    assert metrics.partial_precision == 0.0
-    assert metrics.partial_recall == 0.0
-    assert metrics.partial_f1 == 0.0
+    assert metrics.soft_precision == 1.0
+    assert metrics.soft_recall == 1.0
+    assert metrics.soft_f1 == 1.0
+    assert metrics.partial_precision == 1.0
+    assert metrics.partial_recall == 1.0
+    assert metrics.partial_f1 == 1.0
     assert metrics.matches == []
     assert metrics.unmatched_predictions == []
     assert metrics.unmatched_gold == []
+
+
+def test_empty_output_of_a_failed_document_scores_zero():
+    result = ExtractionResult(doc_id="doc", predicted=[], gold=[], complete=False)
+
+    metrics = calculate_document_ontology_metrics(result)
+
+    assert metrics.soft_f1 == 0.0
+    assert metrics.partial_f1 == 0.0
 
 
 def test_duplicate_annotations_are_deduplicated_consistently(monkeypatch):
