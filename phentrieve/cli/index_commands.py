@@ -7,8 +7,16 @@ from typing import Annotated
 
 import typer
 
+from phentrieve.cli.utils import DefaultCommandGroup
+from phentrieve.config import DEFAULT_MULTI_VECTOR
+
 # Create the Typer app for this command group
-app = typer.Typer()
+app = typer.Typer(cls=DefaultCommandGroup, no_args_is_help=True)
+
+
+@app.callback()
+def _index_callback() -> None:
+    """Manage vector indexes."""
 
 
 def _normalize_index_roots(raw_roots: list[str] | None) -> list[str] | None:
@@ -58,10 +66,15 @@ def build_index(
     multi_vector: Annotated[
         bool,
         typer.Option(
-            "--multi-vector",
-            help="Build multi-vector index (separate vectors for label, synonyms, definition)",
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Build a multi-vector index (separate vectors for label, synonyms, "
+                "definition) or a single-vector index. The default is the index "
+                "type that 'query' and 'text' read (multi_vector.enabled in "
+                "phentrieve.yaml)."
+            ),
         ),
-    ] = False,
+    ] = DEFAULT_MULTI_VECTOR,
     index_dir: Annotated[
         str | None,
         typer.Option(
@@ -94,9 +107,10 @@ def build_index(
     using the specified embedding model. The index can be later used
     for semantic search of HPO terms.
 
-    Use --multi-vector to create an index with separate embeddings for each
+    By default this is a multi-vector index, with separate embeddings for each
     component (label, synonyms, definition) enabling fine-grained retrieval
-    with configurable aggregation strategies.
+    with configurable aggregation strategies. Use --no-multi-vector for a
+    smaller single-vector index.
     """
     from phentrieve.indexing.chromadb_orchestrator import orchestrate_index_building
     from phentrieve.utils import setup_logging_cli
