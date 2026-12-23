@@ -125,7 +125,8 @@ def test_explicitly_empty_profile_is_allowed(tmp_path, payload):
     ("entry", "expected"),
     [
         ({}, [(SEIZURE, "affirmed")]),
-        ({"status": None}, [(SEIZURE, "uncertain")]),
+        ({"status": None}, [(SEIZURE, "unknown")]),
+        ({"assertion": ""}, [(SEIZURE, "unknown")]),
         ({"assertion_status": None, "status": "negated"}, [(SEIZURE, "negated")]),
         ({"excluded": "true"}, [(SEIZURE, "excluded")]),
         ({"excluded": "false"}, [(SEIZURE, "affirmed")]),
@@ -135,8 +136,9 @@ def test_explicitly_empty_profile_is_allowed(tmp_path, payload):
     ],
 )
 def test_only_the_patients_findings_count_as_present(tmp_path, capsys, entry, expected):
-    path = _write(tmp_path / "a.json", {"terms": [{"hpo_id": SEIZURE, **entry}]})
-    assert _iter_input_cases(path) == [("a", expected)]
+    terms = [{"hpo_id": SEIZURE, **entry}, FEVER]
+    path = _write(tmp_path / "a.json", {"terms": terms})
+    assert _iter_input_cases(path) == [("a", [*expected, (FEVER, "affirmed")])]
     # Left-out findings are named, never dropped silently
     assert (SEIZURE in capsys.readouterr().err) is (not expected)
 
@@ -147,3 +149,65 @@ def test_unreadable_excluded_flag_is_an_error(tmp_path):
         _iter_input_cases(
             _write(tmp_path / "a.json", {"phenotypicFeatures": [feature]})
         )
+
+
+QUERY_HITS = [{"rank": 1, "hpo_id": SEIZURE, "name": "Seizure", "confidence": 1.0}]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # `phentrieve query --output-format json`, plain and per sentence
+        {"query_text_processed": "no seizures", "hpo_terms": QUERY_HITS},
+        [{"query_text_processed": "no seizures", "hpo_terms": QUERY_HITS}],
+        {"original_query_assertion_status": "negated", "hpo_terms": QUERY_HITS},
+        # REST /query and MCP search_hpo_terms
+        {"query_text_received": "seizures", "results": QUERY_HITS},
+        {"success": True, "query_assertion_status": "negated", "results": QUERY_HITS},
+    ],
+)
+@pytest.mark.parametrize("name", ["a.json", "a.jsonl"])
+def test_search_output_is_no_patient_profile(tmp_path, payload, name):
+    with pytest.raises(ValueError, match="output of a term search"):
+        _iter_input_cases(_write(tmp_path / name, payload))
+
+
+FAMILY_ONLY = {
+    "aggregated_hpo_terms": [],
+    "family_history_findings": [_term(ATAXIA, experiencer="family_history")],
+    "other_person_findings": [],
+}
+
+
+def test_only_findings_of_other_people_is_an_error_not_an_empty_ranking(tmp_path):
+    for name, records in {
+        "rest.json": [FAMILY_ONLY],
+        "lines.jsonl": [
+            {"chunk_results": []},
+            {"family_history_findings": FAMILY_ONLY["family_history_findings"]},
+        ],
+    }.items():
+        with pytest.raises(ValueError, match="no findings of the patient"):
+            _iter_input_cases(_write(tmp_path / name, *records))
+
+
+def test_other_cases_of_a_batch_are_still_ranked(tmp_path, capsys):
+    path = _write(tmp_path / "b.jsonl", FAMILY_ONLY, {"terms": [FEVER]})
+    assert _iter_input_cases(path) == [("b:1", []), ("b:2", [(FEVER, "affirmed")])]
+    assert ATAXIA in capsys.readouterr().err
+
+
+def test_an_extraction_without_any_finding_is_an_empty_profile(tmp_path):
+    empty = {**FAMILY_ONLY, "family_history_findings": []}
+    assert _iter_input_cases(_write(tmp_path / "a.json", empty)) == [("a", [])]
+
+
+def test_a_truncated_tool_result_is_pointed_out(tmp_path, capsys):
+    envelope = {
+        "success": True,
+        "result": {"aggregated_hpo_terms": [_term(SEIZURE)]},
+        "_meta": {"truncated": {"returned": 1, "total": 9}},
+    }
+    path = _write(tmp_path / "a.json", envelope)
+    assert _iter_input_cases(path) == [("a", [(SEIZURE, "affirmed")])]
+    assert "only part of the findings" in capsys.readouterr().err
