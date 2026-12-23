@@ -15,6 +15,7 @@ import torch
 
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
+    DEFAULT_LANGUAGE,
     DEFAULT_MODEL,
     DEFAULT_TOP_K,
     MIN_SIMILARITY_THRESHOLD,
@@ -26,6 +27,8 @@ from phentrieve.retrieval.dense_retriever import (
 )
 from phentrieve.retrieval.model_policy import lookup_release_model_spec
 from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
+from phentrieve.utils import resolve_language
+from phentrieve.utils import sanitize_log_value as _sanitize
 
 # Note: CombinedAssertionDetector is imported lazily when needed
 # to avoid requiring spacy (optional dependency) for basic query operations
@@ -116,7 +119,8 @@ def segment_text(text: str, lang: str | None = None) -> list[str]:
 
     Args:
         text: Text to segment
-        lang: Language code for sentence segmentation
+        lang: Language code for sentence segmentation. Languages without
+            segmentation rules use the English ones.
 
     Returns:
         List of sentences
@@ -125,7 +129,14 @@ def segment_text(text: str, lang: str | None = None) -> list[str]:
     if lang is None:
         lang = "en"
 
-    segmenter = pysbd.Segmenter(language=lang, clean=False)
+    try:
+        segmenter = pysbd.Segmenter(language=lang, clean=False)
+    except ValueError:
+        logging.warning(
+            "No sentence segmentation rules for language '%s'; using English.",
+            _sanitize(lang),
+        )
+        segmenter = pysbd.Segmenter(language="en", clean=False)
     return list(segmenter.segment(text))
 
 
@@ -276,6 +287,7 @@ def process_query(
     aggregation_strategy: str = DEFAULT_AGGREGATION_STRATEGY,
     component_weights: dict[str, float] | None = None,
     custom_formula: str | None = None,
+    language: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Process input text, either as a whole or sentence by sentence.
@@ -289,6 +301,8 @@ def process_query(
         debug: Whether to enable debug logging
         output_func: Function to use for output (for debug messages only, not for final results)
         query_assertion_detector: Optional query assertion detector
+        language: Language of the text for sentence splitting; None or "auto"
+            detects it
 
     Returns:
         List of structured result dictionaries, one per query (or sentence if sentence_mode is True)
@@ -340,7 +354,9 @@ def process_query(
     # If sentence_mode is True, split the text into sentences and process each one separately
     if sentence_mode:
         # Split into sentences and process
-        sentences = segment_text(text)
+        sentences = segment_text(
+            text, lang=resolve_language(language, text, default_lang=DEFAULT_LANGUAGE)
+        )
 
         if debug:
             output_func(f"[DEBUG] Split into {len(sentences)} sentences")
@@ -529,7 +545,8 @@ def orchestrate_query(
         interactive_setup: Whether this is just setting up models for interactive mode
         interactive_mode: Whether this is an interactive query using shared models
         detect_query_assertion: Whether to detect query assertions
-        query_assertion_language: Language of the query assertions
+        query_assertion_language: Language of the query text, used for assertion
+            rules and for sentence splitting (None or "auto" detects it)
         query_assertion_preference: Preference for query assertion detection (dependency or rule-based)
         multi_vector: Use multi-vector index with component-level aggregation (Issue #136)
         aggregation_strategy: Strategy for aggregating component scores
@@ -568,6 +585,7 @@ def orchestrate_query(
             aggregation_strategy=_interactive_state.aggregation_strategy,
             component_weights=_interactive_state.component_weights,
             custom_formula=_interactive_state.custom_formula,
+            language=query_assertion_language,
         )
 
     # Determine device
@@ -702,4 +720,5 @@ def orchestrate_query(
         aggregation_strategy=aggregation_strategy,
         component_weights=component_weights,
         custom_formula=custom_formula,
+        language=query_assertion_language,
     )
