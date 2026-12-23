@@ -1,5 +1,6 @@
 """Unit tests for TextSpan and find_span_in_text."""
 
+import numpy as np
 import pytest
 
 from phentrieve.text_processing.spans import TextSpan, find_span_in_text
@@ -217,3 +218,47 @@ class TestFindSpanInText:
         assert span is not None
         assert span.start_char == 5
         assert span.end_char == 10
+
+    def test_irregular_whitespace_does_not_lose_to_a_later_repetition(self) -> None:
+        """The chunker collapsed a double space; the repeat further on is exact."""
+        text = "Bilateral  hearing loss today. No ataxia. Bilateral hearing loss."
+        span = find_span_in_text("Bilateral hearing loss", text)
+        assert span is not None
+        assert (span.start_char, span.end_char) == (0, 23)
+        assert span.text == "Bilateral  hearing loss"
+
+
+def test_split_chunk_with_double_space_keeps_later_chunks_located() -> None:
+    """One mislocated chunk used to cost every later chunk position and negation."""
+    from phentrieve.config import (
+        DEFAULT_ASSERTION_CONFIG,
+        get_default_chunk_pipeline_config,
+    )
+    from phentrieve.text_processing.pipeline import TextProcessingPipeline
+
+    class SplitsAtToday:
+        def encode(self, texts, **_kwargs):
+            return np.array(
+                [[1.0, 0.0] if "today" in t.lower() else [0.0, 1.0] for t in texts]
+            )
+
+    pipeline = TextProcessingPipeline(
+        "en",
+        get_default_chunk_pipeline_config(),
+        dict(DEFAULT_ASSERTION_CONFIG),
+        sbert_model_for_semantic_chunking=SplitsAtToday(),  # type: ignore[arg-type]
+    )
+    finding = "Bilateral sensorineural{} hearing loss since birth"
+    text = (
+        f"{finding.format(' ')} today reported by the family doctor. "
+        f"No seizures. No ataxia. Impression is {finding.format('')}."
+    )
+
+    chunks = pipeline.process(text, include_positions=True)
+
+    assert all(chunk["start_char"] >= 0 for chunk in chunks), chunks
+    for chunk in chunks:
+        located = text[chunk["start_char"] : chunk["end_char"]]
+        assert " ".join(located.split()) == chunk["text"]
+    statuses = {chunk["text"]: chunk["status"].value for chunk in chunks}
+    assert statuses["seizures"] == statuses["ataxia"] == "negated"

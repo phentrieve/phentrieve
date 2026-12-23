@@ -78,11 +78,12 @@ def find_span_in_text(
 ) -> TextSpan | None:
     """Find text in document and return its position as a TextSpan.
 
-    Prefers word-bounded exact matches first, then word-bounded
-    whitespace-normalized matches, and falls back to the first non-empty
-    unbounded match only when no word-bounded match exists. This avoids
-    matching mid-word substrings before a later standalone occurrence while
-    preserving French elisions and punctuation boundaries.
+    Returns the earliest word-bounded match at or after ``search_start``. Any
+    whitespace run matches any other, because chunkers collapse whitespace: an
+    exact match further on is a repetition, not this occurrence. Tokens must be
+    separated by whitespace only, so a match never stretches across unrelated
+    text. The earliest match inside a longer word is the fallback when no
+    word-bounded match exists; French elisions and punctuation are boundaries.
 
     Args:
         needle: The text to find
@@ -100,39 +101,24 @@ def find_span_in_text(
     if not needle or not haystack:
         return None
 
-    first_unbounded: tuple[int, int] | None = None
+    tokens = needle.split()
+    if not tokens:
+        return None
 
-    # 1. Try exact matches first, preferring word-bounded occurrences.
-    pos = haystack.find(needle, search_start)
-    while pos != -1:
-        end = pos + len(needle)
-        if _has_word_boundaries(haystack, pos, end):
+    first_unbounded: tuple[int, int] | None = None
+    pattern = re.compile(r"\s+".join(re.escape(token) for token in tokens))
+    match = pattern.search(haystack, search_start)
+    while match:
+        start_char, end_char = match.span()
+        if _has_word_boundaries(haystack, start_char, end_char):
             return TextSpan(
-                text=haystack[pos:end],
-                start_char=pos,
-                end_char=end,
+                text=haystack[start_char:end_char],
+                start_char=start_char,
+                end_char=end_char,
             )
         if first_unbounded is None:
-            first_unbounded = (pos, end)
-        pos = haystack.find(needle, pos + 1)
-
-    # 2. Whitespace-normalized fallback: require tokens to be adjacent with only
-    # whitespace between them so matches never stretch across unrelated sentences.
-    tokens = needle.strip().split()
-    if tokens:
-        ws_pattern = re.compile(r"\s+".join(re.escape(token) for token in tokens))
-        for match in ws_pattern.finditer(haystack, search_start):
-            start_char, end_char = match.span()
-            if end_char <= start_char:
-                continue
-            if _has_word_boundaries(haystack, start_char, end_char):
-                return TextSpan(
-                    text=haystack[start_char:end_char],
-                    start_char=start_char,
-                    end_char=end_char,
-                )
-            if first_unbounded is None:
-                first_unbounded = (start_char, end_char)
+            first_unbounded = (start_char, end_char)
+        match = pattern.search(haystack, start_char + 1)
 
     if first_unbounded is not None:
         start_char, end_char = first_unbounded
