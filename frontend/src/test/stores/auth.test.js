@@ -34,6 +34,7 @@ describe('auth store', () => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
     clearAccessToken();
+    localStorage.removeItem('phentrieve-data-owner');
   });
 
   afterEach(() => {
@@ -208,6 +209,74 @@ describe('auth store', () => {
       expect(conversation.queryHistory).toHaveLength(0);
       expect(conversation.collectedPhenotypes).toHaveLength(0);
       expect(AuthService.logout).toHaveBeenCalledTimes(1);
+    });
+
+    it('is wiped again after the logout request for what was entered meanwhile', async () => {
+      let respond;
+      AuthService.logout.mockReturnValue(new Promise((resolve) => (respond = resolve)));
+      const store = useAuthStore();
+      store.setSession('t1', alice);
+      const loggedOut = store.logout();
+      const conversation = enterData();
+      respond({});
+      await loggedOut;
+      expect(conversation.queryHistory).toHaveLength(0);
+      expect(conversation.collectedPhenotypes).toHaveLength(0);
+    });
+
+    describe('with another tab', () => {
+      const signInElsewhere = (user) => localStorage.setItem('phentrieve-data-owner', user.email);
+
+      it('is kept when its owner signs in where somebody else is remembered', () => {
+        const store = useAuthStore();
+        store.setSession('t1', alice);
+        signInElsewhere(bob);
+        const conversation = enterData();
+
+        store.setSession('t2', bob);
+        expect(conversation.queryHistory).toHaveLength(1);
+        expect(conversation.collectedPhenotypes).toHaveLength(1);
+      });
+
+      it('is still wiped for somebody else after a tab with an old session has expired', () => {
+        const store = useAuthStore();
+        store.setSession('t1', alice);
+        signInElsewhere(bob);
+        store.fetchMe(); // Any change of the state is saved again
+        store.clearSession();
+        const conversation = enterData();
+
+        store.setSession('t2', alice);
+        expect(conversation.queryHistory).toHaveLength(0);
+      });
+
+      it('survives the end of a logout during which somebody else has signed in', async () => {
+        let respond;
+        AuthService.logout.mockReturnValue(new Promise((resolve) => (respond = resolve)));
+        const store = useAuthStore();
+        store.setSession('t1', alice);
+        const loggedOut = store.logout();
+        signInElsewhere(bob);
+        const conversation = enterData();
+        respond({});
+        await loggedOut;
+        store.setSession('t2', bob);
+        expect(conversation.queryHistory).toHaveLength(1);
+      });
+    });
+
+    it('is wiped for somebody else even if nothing can be stored', () => {
+      const refuse = () => {
+        throw new DOMException('blocked', 'SecurityError');
+      };
+      vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse });
+      const store = useAuthStore();
+      store.setSession('t1', alice);
+      const conversation = enterData();
+      store.clearSession();
+      store.setSession('t2', bob);
+      expect(conversation.queryHistory).toHaveLength(0);
+      vi.unstubAllGlobals();
     });
 
     it('is no longer attributed to a user who has logged out', async () => {
