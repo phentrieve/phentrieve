@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import shutil
 import subprocess
@@ -30,10 +31,8 @@ def _test_fingerprints(
     fingerprints = build_run_fingerprints(
         build_dataset_identity(
             test_file,
-            "GeneReviews",
-            projection=llm_benchmark.describe_dataset_assertion_projection(
-                "GeneReviews"
-            ),
+            test_file.stem,
+            projection=llm_benchmark.describe_dataset_assertion_projection(None),
         ),
         build_prompt_bundle_identity("two_phase", "en"),
         {
@@ -52,13 +51,13 @@ def _test_fingerprints(
             manifest_sha256="a" * 64,
         ),
         scoring={
-            "schema_version": "phentrieve-scoring-contract/v2",
+            "schema_version": "phentrieve-scoring-contract/v3",
             "ontology_enabled": False,
             "ontology_semantic_floor": 0.3,
             "ontology_similarity_formula": "hybrid",
             "evaluation_hpo_version": "v2026-06-23",
             "assertion_projection": llm_benchmark.describe_dataset_assertion_projection(
-                "GeneReviews"
+                None
             ),
         },
         producer_source_sha256=source_sha256,
@@ -2799,7 +2798,7 @@ def test_checkpoint_resume_is_bound_to_producer_source(tmp_path, monkeypatch) ->
 def test_assertion_projection_descriptor_matches_passthrough_runtime() -> None:
     descriptor = llm_benchmark.describe_dataset_assertion_projection("all")
 
-    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v2"
+    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v3"
     assert descriptor["mode"] == "source_mapped"
     assert descriptor["mapping"] is None
     assert descriptor["normalization"]["unknown_gold"] == "reject"
@@ -2812,7 +2811,7 @@ def test_assertion_projection_descriptor_matches_passthrough_runtime() -> None:
 def test_all_projection_descriptor_binds_source_specific_runtime_rules() -> None:
     descriptor = llm_benchmark.describe_dataset_assertion_projection("all")
 
-    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v2"
+    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v3"
     assert descriptor["source_mappings"]["CSC"]["ABSENT"] is None
     assert descriptor["source_mappings"]["GSC"]["UNCERTAIN"] is None
     assert descriptor["source_mappings"]["GSC_plus"] is None
@@ -3083,7 +3082,7 @@ def test_run_llm_benchmark_cli_resumes_checkpoint_without_ontology_keys(
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3223,7 +3222,7 @@ def test_run_llm_benchmark_cli_resumes_checkpoint_missing_capture_phase1_debug_k
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3297,7 +3296,7 @@ def test_run_llm_benchmark_cli_reuses_completed_checkpoint_when_overwriting_exis
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3993,7 +3992,7 @@ def test_derive_run_status_and_manifest_metadata_handle_incomplete(tmp_path) -> 
     assert metadata["counts"]["failed"] == 1
 
 
-def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
+def test_checkpoint_progress_appends_new_records_and_throttles_manifest_flush(
     tmp_path, monkeypatch
 ) -> None:
     test_file = tmp_path / "cases.json"
@@ -4007,7 +4006,7 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
         return orig_publish(layout, metadata, inventory)
 
     monkeypatch.setattr(llm_cli, "publish_manifest_v2", spy_publish)
-    checkpoint_texts: list[str] = []
+    journal_texts: list[str] = []
 
     def fake_run_llm_benchmark(**kwargs):
         cb = kwargs["progress_callback"]
@@ -4026,8 +4025,8 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
                     "results": [{"doc_id": f"doc-{i}"} for i in range(1, idx + 1)],
                 }
             )
-            cp = next(output_dir.rglob("checkpoint.json"))
-            checkpoint_texts.append(cp.read_text(encoding="utf-8"))
+            journal = next(output_dir.rglob("checkpoint.jsonl"))
+            journal_texts.append(journal.read_text(encoding="utf-8"))
         return {
             "status": "completed",
             "cases": 5,
@@ -4055,8 +4054,13 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
         output_dir=str(output_dir),
     )
 
-    # Progress checkpoints are compact (no newline indentation)
-    assert all("\n" not in text for text in checkpoint_texts)
+    # A tick only appends its own document; what is on disk is not rewritten.
+    for previous, current in itertools.pairwise(journal_texts):
+        assert current.startswith(previous)
+    tick_lines = [json.loads(line) for line in journal_texts[-1].splitlines()[1:]]
+    assert [line["results"] for line in tick_lines] == [
+        [{"doc_id": f"doc-{i}"}] for i in range(1, 6)
+    ]
     # 5 progress ticks -> flushed on tick 1 only + 1 final publish = 2 total
     assert publish_calls == ["partial", "complete"]
 

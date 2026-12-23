@@ -20,6 +20,7 @@ from phentrieve.utils import path_is_link as _path_is_link
 BenchmarkType = Literal["retrieval", "extraction", "llm"]
 
 CHECKPOINT_FILENAME = "checkpoint.json"
+CHECKPOINT_JOURNAL_FILENAME = "checkpoint.jsonl"
 logger = logging.getLogger(__name__)
 
 
@@ -39,6 +40,7 @@ class RunLayout:
     cases_path: Path
     chunks_path: Path
     checkpoint_path: Path
+    checkpoint_journal_path: Path
     legacy_dir: Path
     preexisting: bool
 
@@ -120,7 +122,12 @@ def _reset_run_dir(run_dir: Path, *, results_root: Path) -> None:
     _assert_no_links_below(results_root, run_dir)
     run_root = run_dir.resolve()
     for item in run_dir.iterdir():
-        if item.name in {CHECKPOINT_FILENAME, "manifest.json", ".generations"}:
+        if item.name in {
+            CHECKPOINT_FILENAME,
+            CHECKPOINT_JOURNAL_FILENAME,
+            "manifest.json",
+            ".generations",
+        }:
             continue
         if _path_is_link(item):
             raise ValueError(
@@ -192,6 +199,7 @@ def create_run_layout(
         cases_path=run_dir / "cases.jsonl",
         chunks_path=run_dir / "diagnostics" / "chunks.jsonl",
         checkpoint_path=run_dir / CHECKPOINT_FILENAME,
+        checkpoint_journal_path=run_dir / CHECKPOINT_JOURNAL_FILENAME,
         legacy_dir=legacy_dir,
         preexisting=preexisting,
     )
@@ -549,6 +557,21 @@ def active_checkpoint_path(layout: RunLayout) -> Path:
     return checkpoint
 
 
+def _legacy_summary_type(path: Path) -> str | None:
+    """Infer the benchmark type of a flat ``*_summary.json`` from its content."""
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(summary, dict):
+        return None
+    if "benchmark_type" in summary:
+        return str(summary["benchmark_type"])
+    if "micro_f1" in summary:
+        return "extraction"
+    if "llm_model" in summary:
+        return "llm"
+    # Retrieval is the only other writer of this layout.
+    return "retrieval"
+
+
 def discover_artifacts(
     root: Path,
     role: str,
@@ -560,9 +583,8 @@ def discover_artifacts(
     ``benchmark_type`` restricts discovery to one kind of run. Callers that
     interpret an artifact against a fixed metric schema must set it: every
     benchmark type writes a ``summary`` role, so an unfiltered search of a
-    shared result root also returns extraction and LLM summaries. The legacy
-    fallback stays unfiltered because the old flat layout only held retrieval
-    summaries.
+    shared result root also returns extraction and LLM summaries. Summaries found
+    by the legacy fallback carry no manifest and are recognized by their metrics.
     """
     canonical: list[Path] = []
     root_resolved = root.resolve()
@@ -598,7 +620,14 @@ def discover_artifacts(
             try:
                 _assert_no_links_below(root, path)
                 resolved = path.resolve()
-                if resolved.is_relative_to(root_resolved) and resolved.is_file():
+                if (
+                    resolved.is_relative_to(root_resolved)
+                    and resolved.is_file()
+                    and (
+                        benchmark_type is None
+                        or _legacy_summary_type(resolved) == benchmark_type
+                    )
+                ):
                     legacy.append(resolved)
             except (OSError, ValueError):
                 continue
