@@ -3,6 +3,7 @@ import re
 from functools import cache, lru_cache
 from typing import Any
 
+from phentrieve.assertion_vocab import PROBAND, UNKNOWN
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
     DEFAULT_ASSERTION_PREFERENCE,
@@ -17,6 +18,7 @@ from phentrieve.text_processing.assertion_detection import (
 )
 from phentrieve.text_processing.cleaners import same_length_lower
 from phentrieve.text_processing.resource_loader import load_language_resource
+from phentrieve.utils import resolve_language
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
@@ -259,6 +261,67 @@ def detect_query_assertion_multilingual(
     return detected_status, detected_details
 
 
+# Splits a query into clauses without a model, so that each has one owner.
+_CLAUSE_CHUNKING = (
+    {"type": "sentence"},
+    {"type": "fine_grained_punctuation"},
+    {"type": "conjunction"},
+)
+
+
+# No words of the other bundled languages; tells "her son has" from "son ataxie".
+_ENGLISH_FUNCTION_WORD = re.compile(
+    r"(?<!\w)(?:her|his|their|whose|the|of|with|has|have|had|is|was)(?!\w)"
+)
+
+
+@lru_cache(maxsize=8)
+def _query_clause_pipeline(language: str) -> Any:
+    # Imported here: only queries that name a relative need the pipeline.
+    from phentrieve.text_processing.pipeline import TextProcessingPipeline
+
+    return TextProcessingPipeline(
+        language=language,
+        chunking_pipeline_config=list(_CLAUSE_CHUNKING),
+        assertion_config={},
+    )
+
+
+@lru_cache(maxsize=16)
+def _family_cue_pattern(language: str) -> re.Pattern[str]:
+    cues = sorted(load_context_cues(language, "FAMILY"), key=len, reverse=True)
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, cues)) or '(?!)'})(?!\w)")
+
+
+def detect_query_experiencer(text: str, language: str | None = None) -> str:
+    """Whose finding a query describes: proband, family_history or unknown.
+
+    "Her brother has no seizures" says nothing about the patient. This applies the
+    family check of the text-processing pipeline to each clause of the query;
+    ``unknown`` means that some clauses are about a relative and others are not, so
+    the owner of the retrieved term cannot be told. Without a ``language`` (or with
+    "auto") the detected language is checked first and then the other bundled ones,
+    because language detection is unreliable on short queries.
+    """
+    lowered = same_length_lower(text)
+    detected = resolve_language(language, text)
+    is_auto = not language or language.strip().lower() in ("", "auto")
+    others = [lang for lang in _ASSERTION_LANGUAGES if lang != detected]
+    for candidate in (detected, *others) if is_auto else (detected,):
+        cues = {m.group() for m in _family_cue_pattern(candidate).finditer(lowered)}
+        # "son" is also the French "his/her"
+        if candidate != detected and not _ENGLISH_FUNCTION_WORD.search(lowered):
+            cues.discard("son")
+        if not cues:
+            continue
+        owners = {
+            (clause.get("assertion_details") or {}).get("experiencer") or PROBAND
+            for clause in _query_clause_pipeline(candidate).process(text)
+        }
+        return str(owners.pop()) if len(owners) == 1 else UNKNOWN
+    return PROBAND
+
+
 def execute_hpo_retrieval_for_api(
     text: str,
     language: str | None,
@@ -313,10 +376,12 @@ def execute_hpo_retrieval_for_api(
             "header": "Error: Empty query text",
             "results": [],
             "original_query_assertion_status": None,
+            "original_query_experiencer": None,
         }
 
     # Detect assertion status if enabled
     original_query_assertion_status = None
+    original_query_experiencer: str | None = None
     details: dict[str, Any] | None = None
     if detect_query_assertion:
         # Use the explicitly provided assertion language or fallback to the query
@@ -340,6 +405,14 @@ def execute_hpo_retrieval_for_api(
         except Exception as e:
             logger.warning("Error in assertion detection: %s", _sanitize(e))
             original_query_assertion_status = None
+        try:
+            original_query_experiencer = detect_query_experiencer(
+                text, explicit_language
+            )
+        except Exception as e:
+            # Never reads as "the patient's" when it could not be determined
+            logger.warning("Error in experiencer detection: %s", type(e).__name__)
+            original_query_experiencer = UNKNOWN
     # Process as a single text segment for now (not sentence mode)
     # Could extract sentence mode logic from process_query if needed later
     segment_to_process = retrieval_text_for_assertion(
@@ -391,6 +464,7 @@ def execute_hpo_retrieval_for_api(
                     if original_query_assertion_status
                     else None
                 ),
+                "original_query_experiencer": original_query_experiencer,
             }
 
         # Convert multi-vector results to candidate list format
@@ -424,6 +498,7 @@ def execute_hpo_retrieval_for_api(
                     if original_query_assertion_status
                     else None
                 ),
+                "original_query_experiencer": original_query_experiencer,
             }
 
         # Convert single-vector results to candidate list format
@@ -460,6 +535,7 @@ def execute_hpo_retrieval_for_api(
             if original_query_assertion_status
             else None
         ),
+        "original_query_experiencer": original_query_experiencer,
     }
 
     return result_dict

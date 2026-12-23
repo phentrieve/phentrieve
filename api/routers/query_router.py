@@ -253,5 +253,6 @@ async def run_hpo_query(
         query_assertion_status=query_results_dict.get(
             "original_query_assertion_status"
         ),
+        query_experiencer=query_results_dict.get("original_query_experiencer"),
         results=query_results_dict.get("results", []),
     )

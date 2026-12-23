@@ -39,6 +39,8 @@ from phentrieve.assertion_vocab import (
     FAMILY_HISTORY,
     NEGATED,
     UNKNOWN,
+    first_assertion_value,
+    has_conflicting_assertions,
     is_excluded,
     is_family_history_assertion,
     parse_assertion,
@@ -64,7 +66,6 @@ from phentrieve.llm.security_policy import (
     public_llm_configured,
     resolve_public_llm_target,
 )
-from phentrieve.phenopackets.export_models import first_assertion_value
 from phentrieve.phenopackets.utils import drop_reason
 from phentrieve.retrieval.api_helpers import execute_hpo_retrieval_for_api
 from phentrieve.text_processing.config_resolver import resolve_chunking_config
@@ -157,6 +158,7 @@ async def search_hpo_terms_service(
     return {
         "query_assertion_status": result.get("original_query_assertion_status")
         or UNKNOWN,
+        "query_experiencer": result.get("original_query_experiencer") or UNKNOWN,
         "results": results,
     }
 
@@ -528,6 +530,48 @@ def compare_hpo_terms_service(
 # --------------------------------------------------------------------------- #
 # Phenopacket export (reuses the REST router's mapping + bundle logic)
 # --------------------------------------------------------------------------- #
+# What the extract and search tools return per term, plus the export request fields.
+# Any other key is rejected: {"negated": true} or {"person": "mother"} would
+# otherwise be exported as an observed finding of the patient.
+_EXPORT_PHENOTYPE_KEYS = frozenset(
+    {
+        *("hpo_id", "id", "label", "name", "definition", "synonyms"),
+        *("synonyms_truncated", "assertion", "assertion_status", "status"),
+        *("excluded", "experiencer", "temporality", "certainty", "modifiers"),
+        *("score", "avg_score", "confidence", "similarity", "confidence_band"),
+        *("max_score_from_evidence", "component_scores", "rank", "count"),
+        *("evidence", "evidence_text", "evidence_count", "evidence_records"),
+        *("chunks", "chunk_ids", "source_chunk_ids", "top_evidence_chunk_idx"),
+        *("top_evidence_chunk_id", "invalid_chunk_reference_count"),
+        *("text_attributions", "negated_qualifier", "qualifier_surface_text"),
+        *("match_method", "source_mode", "warnings"),
+    }
+)
+
+
+def _reject_unreadable_polarity(p: dict[str, Any], idx: int) -> None:
+    """Reject unknown keys and fields that contradict each other."""
+    unknown = sorted(str(key) for key in p if key not in _EXPORT_PHENOTYPE_KEYS)
+    if unknown:
+        raise McpToolError(
+            "invalid_input",
+            f"phenotypes[{idx}] has unknown keys: {', '.join(unknown)[:200]}. State "
+            "the polarity as `assertion` and the person as `experiencer`. Nothing "
+            "was exported.",
+            details={
+                "field": f"phenotypes[{idx}]",
+                "allowed_values": sorted(_EXPORT_PHENOTYPE_KEYS),
+            },
+        )
+    if has_conflicting_assertions(p):
+        raise McpToolError(
+            "invalid_input",
+            f"phenotypes[{idx}]: assertion, assertion_status and status contradict "
+            "each other; send only `assertion`. Nothing was exported.",
+            details={"field": f"phenotypes[{idx}].assertion"},
+        )
+
+
 def _unrecognized_value(idx: int, key: str, allowed: tuple[str, ...]) -> McpToolError:
     # The value itself is not echoed: it is free text written by the caller.
     return McpToolError(
@@ -544,6 +588,7 @@ def _resolve_export_status(p: dict[str, Any], idx: int) -> tuple[str, str]:
     Callers write these dicts by hand, so an unrecognized assertion, experiencer
     or ``excluded`` flag is rejected instead of being read as an observed finding
     of the patient. ``excluded: true`` is authoritative over the assertion (#407).
+    An assertion that is null or empty was not determined: ``unknown``.
     """
     raw_assertion = first_assertion_value(p)
     experiencer = parse_experiencer(p.get("experiencer"))
@@ -559,6 +604,13 @@ def _resolve_export_status(p: dict[str, Any], idx: int) -> tuple[str, str]:
         excluded = parse_excluded_flag(p.get("excluded"))
     except ValueError as exc:
         raise _unrecognized_value(idx, "excluded", ("true", "false")) from exc
+    if excluded is False and is_excluded(assertion):
+        raise McpToolError(
+            "invalid_input",
+            f"phenotypes[{idx}]: excluded is false but the assertion rules the "
+            "finding out. Nothing was exported.",
+            details={"field": f"phenotypes[{idx}].excluded"},
+        )
     # A normalcy verdict is a ruled-out abnormality; uncertain stays uncertain so
     # the exporter can leave it out rather than export it as observed (#399).
     if excluded or is_excluded(assertion):
@@ -598,6 +650,7 @@ def _coerce_export_phenotype(
             f"phenotypes[{idx}].hpo_id must be an HPO id such as HP:0001250.",
             details={"field": f"phenotypes[{idx}].hpo_id"},
         )
+    _reject_unreadable_polarity(p, idx)
     assertion, experiencer = _resolve_export_status(p, idx)
     # A finding of a relative or another person, or one without a readable
     # assertion, is not a phenotypic feature of the subject. The request schema

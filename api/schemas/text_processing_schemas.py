@@ -199,6 +199,14 @@ class HPOMatchInChunkAPI(BaseModel):
     hpo_id: str
     name: str
     score: float
+    assertion_status: str | None = Field(
+        default=None,
+        description=(
+            "Assertion of this finding when the backend decides it per finding (e.g. "
+            "'present', 'negated'). It wins over the status of the chunk, which "
+            "applies when this is null."
+        ),
+    )
     experiencer: str | None = Field(
         default=None,
         description=(

@@ -10,6 +10,7 @@ from typing import Annotated, Any, cast
 import click
 import typer
 
+from phentrieve.assertion_vocab import UNKNOWN, is_proband_experiencer
 from phentrieve.cli._profile import apply_profile_callback
 from phentrieve.cli.utils import (
     emit_research_use_notice,
@@ -62,6 +63,37 @@ def enrich_query_results_with_details(
     return structured_query_results
 
 
+def _mark_experiencer(
+    query_results: list[dict[str, Any]], language: str | None
+) -> None:
+    """Record whose finding each query segment describes, and warn if not the patient's.
+
+    "Her brother has no seizures" is no statement about the patient, whatever the
+    output format.
+    """
+    from phentrieve.retrieval.api_helpers import detect_query_experiencer
+
+    for result_set in query_results:
+        result_set["original_query_experiencer"] = detect_query_experiencer(
+            result_set.get("query_text_processed") or "", language
+        )
+    owners = [result_set["original_query_experiencer"] for result_set in query_results]
+    others = [owner for owner in owners if not is_proband_experiencer(owner)]
+    if others:
+        typer.secho(
+            f"Warning: {len(others)} of {len(owners)} query segment(s) are about a "
+            "relative, not (only) the patient. Their results are not findings of the "
+            "patient."
+            + (
+                " Query each sentence or person on its own, e.g. with --sentence-mode."
+                if UNKNOWN in others
+                else ""
+            ),
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+
+
 def _format_phenopacket(
     query_results: list[dict[str, Any]],
     embedding_model: str | None,
@@ -72,7 +104,7 @@ def _format_phenopacket(
     A Phenopacket states what the patient has or does not have, so only the top
     match is exported: the lower ranks are alternative readings of the same
     phrase. Segments whose assertion could not be determined are left out
-    instead of being reported as present.
+    instead of being reported as present, and so are segments about a relative.
     """
     aggregated_results: list[dict[str, Any]] = []
     unknown_assertion = 0
@@ -92,6 +124,7 @@ def _format_phenopacket(
                 "confidence": best["similarity"],
                 "rank": len(aggregated_results) + 1,
                 "assertion_status": status,
+                "experiencer": result_set.get("original_query_experiencer"),
             }
         )
     if unknown_assertion:
@@ -244,7 +277,10 @@ def query_hpo(
         bool,
         typer.Option(
             "--detect-query-assertion",
-            help="Enable assertion detection on the input query text.",
+            help=(
+                "Detect negation in the query text, and whether it is about a "
+                "relative instead of the patient."
+            ),
         ),
     ] = False,
     query_assertion_language: Annotated[
@@ -484,6 +520,8 @@ def query_hpo(
 
                 # Format and display the results
                 if query_results and isinstance(query_results, list):
+                    if detect_query_assertion:
+                        _mark_experiencer(query_results, query_assertion_language)
                     formatted_output = _format_query_results(
                         query_results,
                         interactive_output_format,
@@ -573,6 +611,8 @@ def query_hpo(
         # Format the results based on the selected output format
         formatted_output = ""
         if all_query_results and isinstance(all_query_results, list):
+            if detect_query_assertion:
+                _mark_experiencer(all_query_results, query_assertion_language)
             formatted_output = _format_query_results(
                 all_query_results,
                 output_format,

@@ -65,6 +65,53 @@ def test_search_reports_the_query_assertion(monkeypatch, mode, args, expected):
     assert hint["arguments"]["phenotypes"][0]["assertion"] == expected
 
 
+@pytest.mark.parametrize(
+    "text,experiencer",
+    [
+        ("brother has scoliosis", "family_history"),
+        ("her brother has no seizures", "family_history"),
+        ("Bruder hat Skoliose", "family_history"),
+    ],
+)
+def test_query_about_a_relative_gets_no_export_step(monkeypatch, text, experiencer):
+    envelope, _ = _search(monkeypatch, text)
+    assert envelope["query_experiencer"] == experiencer
+    assert envelope["results"][0]["hpo_id"] == "HP:0001250"
+    tools = [step["tool"] for step in envelope["_meta"]["next_commands"]]
+    assert tools == ["get_capabilities"]
+
+
+def test_query_about_both_persons_leaves_the_person_to_the_client(monkeypatch):
+    envelope, _ = _search(monkeypatch, "He has ataxia. His mother has seizures.")
+    assert envelope["query_experiencer"] == "unknown"
+    [step] = envelope["_meta"]["next_commands"]
+    result = asyncio.run(
+        create_phentrieve_mcp().call_tool(step["tool"], step["arguments"])
+    ).structured_content
+    # The placeholder has to be filled in first.
+    assert result["error_code"] == "invalid_input"
+    assert result["field"] == "phenotypes[0].experiencer"
+
+
+def test_query_about_the_patient_keeps_its_export_step(monkeypatch):
+    envelope, _ = _search(monkeypatch, "child of healthy parents with seizures")
+    assert envelope["query_experiencer"] == "proband"
+    [step] = envelope["_meta"]["next_commands"]
+    assert step["tool"] == "export_phenopacket"
+    assert "experiencer" not in step["arguments"]["phenotypes"][0]
+
+
+def test_failed_experiencer_detection_is_unknown(monkeypatch):
+    def broken(*_args: Any):
+        raise RuntimeError("no rules")
+
+    monkeypatch.setattr(
+        "phentrieve.retrieval.api_helpers.detect_query_experiencer", broken
+    )
+    envelope, _ = _search(monkeypatch, "seizures")
+    assert envelope["query_experiencer"] == "unknown"
+
+
 def test_failed_detection_is_unknown_not_affirmed(monkeypatch):
     def broken(**_kwargs: Any):
         raise RuntimeError("no rules")

@@ -10,6 +10,7 @@ import pytest
 
 from api.mcp.facade import create_phentrieve_mcp
 from api.mcp.projection import project_extract_payload
+from api.mcp.shaping import BUDGETS
 from phentrieve.text_processing.full_text_service import adapt_standard_response
 
 pytestmark = pytest.mark.unit
@@ -165,6 +166,49 @@ def test_terms_of_the_family_and_other_lists_always_name_their_experiencer():
     assert out["family_history_findings"][0]["experiencer"] == "family_history"
     assert out["other_person_findings"][0]["experiencer"] == "other"
     assert "experiencer" not in out["aggregated_hpo_terms"][0]
+
+
+def test_evidence_chunks_are_trimmed_before_other_person_findings(monkeypatch):
+    payload = _standard_payload(20)
+    [family_term] = payload["family_history_findings"]
+    payload["other_person_findings"] = [
+        {**family_term, "id": f"HP:{9_000_000 + i}", "experiencer": "other"}
+        for i in range(20)
+    ]
+    result, meta = _extract(monkeypatch, payload, "compact")
+    assert len(result["other_person_findings"]) == 20
+    assert "other_person_findings_truncated" not in meta
+    assert meta["processed_chunks_truncated"]["returned"] < 20
+
+
+@pytest.mark.parametrize("mode", ["minimal", "compact", "standard"])
+def test_long_notes_keep_some_findings_of_other_people(monkeypatch, mode):
+    """The patient's terms alone are over budget here."""
+    payload = _standard_payload(200)
+    [family_term] = payload["family_history_findings"]
+    for field, person in (
+        ("family_history_findings", "family_history"),
+        ("other_person_findings", "other"),
+    ):
+        payload[field] = [
+            {**family_term, "id": f"HP:{9_000_000 + i}", "experiencer": person}
+            for i in range(50)
+        ]
+    result, meta = _extract(monkeypatch, payload, mode)
+    assert len(json.dumps(result)) <= BUDGETS[mode]
+    for field in ("family_history_findings", "other_person_findings"):
+        trunc = meta[f"{field}_truncated"]
+        assert 1 <= trunc["returned"] == len(result[field]) < trunc["total"] == 50
+        # The reserve is small: most of the space is for the patient's terms.
+        assert len(json.dumps(result[field])) <= 0.11 * BUDGETS[mode]
+    assert len(result["aggregated_hpo_terms"]) > len(result["family_history_findings"])
+
+
+def test_a_single_family_finding_survives_a_long_note(monkeypatch):
+    result, meta = _extract(monkeypatch, _standard_payload(80), "compact")
+    assert [t["hpo_id"] for t in result["family_history_findings"]] == [FAMILY_ID]
+    assert "family_history_findings_truncated" not in meta
+    assert meta["truncated"]["total"] == 79
 
 
 def test_an_empty_list_is_not_reported_as_truncated(monkeypatch):

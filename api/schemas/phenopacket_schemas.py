@@ -277,6 +277,23 @@ class AnnotationSidecarResponse(BaseModel):
     annotations: list[AnnotationSidecarAnnotationResponse] = Field(default_factory=list)
 
 
+class DroppedPhenotypeResponse(BaseModel):
+    hpo_id: str
+    reason: str = Field(
+        description=(
+            "family_history, other_person, unknown_experiencer, uncertain or "
+            "unknown_assertion."
+        )
+    )
+
+
 class PhenopacketExportResponse(BaseModel):
     phenopacket_json: str
+    dropped_phenotypes: list[DroppedPhenotypeResponse] = Field(
+        default_factory=list,
+        description=(
+            "Submitted findings that are not in the packet, because they are not an "
+            "observed or excluded finding of the patient."
+        ),
+    )
     annotation_sidecar: AnnotationSidecarResponse | None = None

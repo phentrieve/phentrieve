@@ -8,6 +8,8 @@ output formats (text, JSON, JSON Lines) for the query commands.
 import json
 from typing import Any
 
+from phentrieve.assertion_vocab import is_proband_experiencer
+
 
 def format_results_as_text(
     structured_query_results: list[dict[str, Any]], sentence_mode: bool
@@ -40,6 +42,12 @@ def format_results_as_text(
             # especially if sentence_mode=True and query_text_segment is just one sentence.
             output_lines.append(
                 f"Detected Assertion for Original Input Query: {og_query_status_val.upper()}"
+            )
+
+        experiencer = result_set.get("original_query_experiencer")
+        if experiencer and not is_proband_experiencer(experiencer):
+            output_lines.append(
+                f"Not (only) about the patient, person: {experiencer.upper()}"
             )
 
         # Add the header info (e.g., "Found X matching HPO terms:")
@@ -102,6 +110,10 @@ def format_results_as_json(
             "hpo_terms": [],
             "original_query_assertion_status": assertion_status,
         }
+        if result_set.get("original_query_experiencer"):
+            transformed_result["original_query_experiencer"] = result_set[
+                "original_query_experiencer"
+            ]
 
         # Transform each HPO term result
         for result in result_set.get("results", []):
@@ -159,6 +171,10 @@ def format_results_as_jsonl(structured_query_results: list[dict[str, Any]]) -> s
             "hpo_terms": [],
             "original_query_assertion_status": assertion_status,
         }
+        if result_set.get("original_query_experiencer"):
+            transformed_result["original_query_experiencer"] = result_set[
+                "original_query_experiencer"
+            ]
 
         # Transform each HPO term result
         for result in result_set.get("results", []):

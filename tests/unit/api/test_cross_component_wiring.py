@@ -38,6 +38,72 @@ def test_chunk_match_keeps_experiencer_in_rest_response() -> None:
     assert [m.experiencer for m in matches] == ["family_history", None]
 
 
+def test_chunk_match_keeps_its_own_assertion_in_rest_response() -> None:
+    """A present finding in a negated chunk: only the match says that it is present."""
+    match = {"id": "HP:0001252", "name": "Hypotonia", "score": 0.9}
+    response = tpe.adapt_shared_service_response_to_api(
+        {
+            "meta": {},
+            "processed_chunks": [
+                {
+                    "chunk_id": 1,
+                    "text": "hypotonic",
+                    "status": "negated",
+                    "hpo_matches": [match | {"assertion_status": "present"}, match],
+                }
+            ],
+            "aggregated_hpo_terms": [],
+        },
+        request=TextProcessingRequest(text="hypotonic"),
+    )
+    matches = response.processed_chunks[0].hpo_matches
+    assert [m.assertion_status for m in matches] == ["present", None]
+
+
+@pytest.mark.parametrize(
+    ("body", "assertion", "experiencer"),
+    [
+        ({"text": "her brother has no seizures"}, "negated", "family_history"),
+        ({"text": "seizures"}, "affirmed", "proband"),
+        ({"text": "She has ataxia. Her mother has seizures."}, "affirmed", "unknown"),
+        ({"text": "brother", "detect_query_assertion": False}, None, None),
+    ],
+)
+def test_rest_query_says_whose_finding_the_query_is(
+    monkeypatch: pytest.MonkeyPatch,
+    body: dict[str, Any],
+    assertion: str | None,
+    experiencer: str | None,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.routers import query_router
+
+    class Retriever:
+        model_name = "model"
+
+        def detect_index_type(self) -> str:
+            return "multi_vector"
+
+        def query_multi_vector(self, **_kwargs: Any) -> list[dict[str, Any]]:
+            return [{"hpo_id": "HP:0001250", "label": "Seizure", "similarity": 0.9}]
+
+    async def fake_retriever(_request: Any) -> Retriever:
+        return Retriever()
+
+    monkeypatch.setattr(query_router, "get_retriever_for_request", fake_retriever)
+    app = FastAPI()
+    app.include_router(query_router.router, prefix="/query")
+    response = TestClient(app).post("/query/", json=body)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["query_assertion_status"] == assertion
+    assert payload["query_experiencer"] == experiencer
+    assert payload["results"][0]["hpo_id"] == "HP:0001250"
+
+
 @pytest.mark.asyncio
 async def test_mcp_search_uses_the_reserved_query_pool(
     monkeypatch: pytest.MonkeyPatch,

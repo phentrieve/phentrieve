@@ -86,3 +86,9 @@ def test_export_vocabulary_is_documented():
     ]
     assert contract["experiencer"] == ["proband", "family_history", "other", "unknown"]
     assert "dropped_phenotypes" in contract["rules"]
+
+
+def test_no_query_assertion_is_promised_that_no_detector_produces():
+    contract = build_capabilities()["search_output_contract"]
+    assert "uncertain" not in contract
+    assert "query_experiencer" in contract

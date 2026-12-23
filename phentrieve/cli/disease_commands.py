@@ -12,7 +12,11 @@ from typing import Annotated, Any, Literal, TextIO
 
 import typer
 
-from phentrieve.assertion_vocab import is_proband_experiencer
+from phentrieve.assertion_vocab import (
+    first_assertion_value,
+    has_conflicting_assertions,
+    is_proband_experiencer,
+)
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -28,11 +32,15 @@ def _disease_callback() -> None:
 Case = tuple[str, list[tuple[str, str | None]]]
 
 _TERM_KEYS = ("terms", "aggregated_hpo_terms", "hpo_terms", "hpo_ids")
+_OTHER_PEOPLE_KEYS = ("family_history_findings", "other_person_findings")
 # Records of `text process --output-format json_lines` besides the terms.
-_TEXT_PROCESS_EXTRAS = (
-    "chunk_results",
-    "family_history_findings",
-    "other_person_findings",
+_TEXT_PROCESS_EXTRAS = ("chunk_results", *_OTHER_PEOPLE_KEYS)
+# Keys of `phentrieve query`, REST /query and MCP search_hpo_terms output.
+_QUERY_OUTPUT_KEYS = (
+    "query_text_processed",
+    "query_text_received",
+    "original_query_assertion_status",
+    "query_assertion_status",
 )
 
 
@@ -64,19 +72,47 @@ def _parse_term_entry(entry: Any) -> tuple[str, str | None] | None:
         raise ValueError(f"Term entry has no HPO ID: {json.dumps(entry)[:80]}")
     if _is_excluded(entry):
         return tid.strip(), "excluded"
-    status_keys = [
-        key for key in ("assertion", "assertion_status", "status") if key in entry
-    ]
-    if not status_keys:
-        return tid.strip(), "affirmed"
-    # A status that is there but empty means "not determined", not "present"
-    raw = next((entry[key] for key in status_keys if entry[key]), "uncertain")
-    return tid.strip(), str(raw)
+    if has_conflicting_assertions(entry):
+        raise ValueError(f"{tid.strip()}: the assertion fields contradict each other")
+    raw = first_assertion_value(entry)
+    return tid.strip(), "affirmed" if raw is None else str(raw)
 
 
-def _parse_terms_from_payload(payload: Any, default_case_id: str) -> Case:
-    """Parse one case: a GA4GH Phenopacket v2, an HPO profile or a list of terms."""
+def _reject_query_output(record: Any, name: str) -> None:
+    """Query hits are candidates for one phrase, not findings of the patient."""
+    if isinstance(record, dict) and any(key in record for key in _QUERY_OUTPUT_KEYS):
+        raise ValueError(
+            f"{name}: this is the output of a term search. Its terms are alternative "
+            "matches for one phrase, which may be negated or about a relative, so they "
+            "are not a patient profile. Use 'phentrieve text process', or "
+            "'phentrieve query --output-format phenopacket_v2_json'."
+        )
+
+
+def _parse_terms_from_payload(
+    payload: Any, default_case_id: str, *, in_batch: bool = False
+) -> Case:
+    """Parse one case: a GA4GH Phenopacket v2, an HPO profile or a list of terms.
+
+    A case that only has findings about other people is an error, or a warning in a
+    batch, where the other cases can still be ranked.
+    """
     case_id = default_case_id
+    # An MCP tool result keeps its record under "result"
+    if (
+        isinstance(payload, dict)
+        and "success" in payload
+        and isinstance(payload.get("result"), dict)
+    ):
+        if (payload.get("_meta") or {}).get("truncated"):
+            typer.echo(
+                f"Warning: {case_id}: this tool result holds only part of the "
+                "findings, see _meta.truncated.",
+                err=True,
+            )
+        payload = payload["result"]
+    for record in payload if isinstance(payload, list) else [payload]:
+        _reject_query_output(record, default_case_id)
     if isinstance(payload, list):
         items: Any = payload
     elif isinstance(payload, dict):
@@ -117,11 +153,12 @@ def _parse_terms_from_payload(payload: Any, default_case_id: str) -> Case:
     else:
         raise ValueError(f"Unsupported input JSON type: {type(payload).__name__}")
 
-    others = [
-        str(entry.get("hpo_id") or entry.get("id"))
-        for entry in items
-        if isinstance(entry, dict) and not _is_patient_finding(entry)
-    ]
+    other_people = [entry for entry in items if isinstance(entry, dict)]
+    other_people = [e for e in other_people if not _is_patient_finding(e)]
+    if isinstance(payload, dict):
+        for key in _OTHER_PEOPLE_KEYS:
+            other_people.extend(payload.get(key) or [])
+    others = [str(entry.get("hpo_id") or entry.get("id")) for entry in other_people]
     if others:
         typer.echo(
             f"Warning: {case_id}: ignoring findings not attributed to the patient: "
@@ -129,7 +166,10 @@ def _parse_terms_from_payload(payload: Any, default_case_id: str) -> Case:
             err=True,
         )
     parsed = (_parse_term_entry(entry) for entry in items)
-    return case_id, [term for term in parsed if term is not None]
+    terms = [term for term in parsed if term is not None]
+    if others and not terms and not in_batch:
+        raise ValueError(f"{case_id}: no findings of the patient to rank")
+    return case_id, terms
 
 
 def _is_text_process_record(record: Any) -> bool:
@@ -140,23 +180,23 @@ def _is_text_process_record(record: Any) -> bool:
     """
     if not isinstance(record, dict) or "phenotypicFeatures" in record:
         return False
-    if any(key in record for key in _TEXT_PROCESS_EXTRAS):
-        return True
     chunks = record.get("aggregated_hpo_terms")  # former key of the chunks
     if isinstance(chunks, list) and any(
         isinstance(chunk, dict) and "matches" in chunk and "chunk_idx" in chunk
         for chunk in chunks
     ):
         return True
+    if any(key in record for key in _TERM_KEYS):
+        return False  # a whole extraction (REST, MCP) or a profile
+    if any(key in record for key in _TEXT_PROCESS_EXTRAS):
+        return True
     term_id = record.get("hpo_id") or record.get("id")
-    return (
-        isinstance(term_id, str)
-        and term_id.upper().startswith("HP:")
-        and not any(key in record for key in _TERM_KEYS)
-    )
+    return isinstance(term_id, str) and term_id.upper().startswith("HP:")
 
 
-def _parse_input_text(text: str, name: str, *, is_jsonl: bool = False) -> list[Case]:
+def _parse_input_text(
+    text: str, name: str, *, is_jsonl: bool = False, in_batch: bool = False
+) -> list[Case]:
     """Parse one JSON document, or JSON Lines with one case per line."""
     if not is_jsonl:
         try:
@@ -182,7 +222,15 @@ def _parse_input_text(text: str, name: str, *, is_jsonl: bool = False) -> list[C
                 key in record for key in (*_TEXT_PROCESS_EXTRAS, "aggregated_hpo_terms")
             )
         ]
-        return [_parse_terms_from_payload(terms, name)]
+        other_people = {
+            key: [finding for record in records for finding in record.get(key) or []]
+            for key in _OTHER_PEOPLE_KEYS
+        }
+        return [
+            _parse_terms_from_payload(
+                {"terms": terms, **other_people}, name, in_batch=in_batch
+            )
+        ]
     if any(from_text_process):
         raise ValueError(
             f"{name}: mixes 'text process' output with other records. "
@@ -190,20 +238,21 @@ def _parse_input_text(text: str, name: str, *, is_jsonl: bool = False) -> list[C
         )
     if is_jsonl:
         return [
-            _parse_terms_from_payload(record, f"{name}:{line_no}")
+            _parse_terms_from_payload(record, f"{name}:{line_no}", in_batch=True)
             for line_no, record in numbered
         ]
-    return [_parse_terms_from_payload(records[0], name)]
+    return [_parse_terms_from_payload(records[0], name, in_batch=in_batch)]
 
 
 def _iter_input_cases(inputs: list[Path]) -> list[Case]:
     """Expand files, directories of *.json, JSONL files, or '-' (stdin) into cases."""
     cases: list[Case] = []
+    in_batch = len(inputs) > 1
     for item in inputs:
         if str(item) == "-":
             raw = sys.stdin.read()
             if raw.strip():
-                cases.extend(_parse_input_text(raw, "stdin"))
+                cases.extend(_parse_input_text(raw, "stdin", in_batch=in_batch))
             continue
         if not item.is_dir() and not item.is_file():
             raise FileNotFoundError(f"Input path not found: {item}")
@@ -213,6 +262,7 @@ def _iter_input_cases(inputs: list[Path]) -> list[Case]:
                     path.read_text(encoding="utf-8"),
                     path.stem,
                     is_jsonl=path.suffix.lower() == ".jsonl",
+                    in_batch=in_batch or item.is_dir(),
                 )
             )
     return cases
@@ -338,6 +388,8 @@ def rank_cmd(
 
         json_records: list[dict[str, Any]] = []
         for case_id, raw_terms in cases:
+            if not raw_terms:
+                typer.echo(f"Warning: {case_id}: no findings to rank.", err=True)
             terms = [ProfileTerm(hpo_id, assertion) for hpo_id, assertion in raw_terms]
             res = rank(
                 index,

@@ -13,7 +13,8 @@ from phentrieve.assertion_vocab import (
     NORMAL,
     UNKNOWN,
     canonicalize_assertion,
-    is_blank,
+    first_assertion_value,
+    has_conflicting_assertions,
     is_family_history_assertion,
     parse_excluded_flag,
 )
@@ -36,19 +37,6 @@ def _normalize_assertion(value: object) -> AssertionValue:
     return "negated" if canonical == NORMAL else cast("AssertionValue", canonical)
 
 
-def first_assertion_value(legacy: Mapping[str, Any]) -> Any:
-    """The first non-blank assertion field of a phenotype dict, else None.
-
-    The canonical export fields (``assertion`` / ``assertion_status``) win when
-    present, but the shared full-text service emits aggregated terms keyed on the
-    raw pipeline ``status`` (present | negated | normal | ...).
-    """
-    for key in ("assertion", "assertion_status", "status"):
-        if not is_blank(legacy.get(key)):
-            return legacy[key]
-    return None
-
-
 def _resolve_legacy_assertion(legacy: Mapping[str, Any]) -> object:
     """Pick the assertion source from a legacy dict (B0 export contract).
 
@@ -56,7 +44,8 @@ def _resolve_legacy_assertion(legacy: Mapping[str, Any]) -> object:
     extractor's authoritative ruled-out flag, so ``{status: "unknown",
     excluded: True}`` must not export as present (#407). Only a legacy
     ``family_history`` assertion wins over it, because a finding a relative does
-    not have says nothing about the patient. An unreadable flag is ``unknown``.
+    not have says nothing about the patient. An unreadable flag and assertion fields
+    that contradict each other are ``unknown``.
     """
     explicit = first_assertion_value(legacy)
     if is_family_history_assertion(explicit):
@@ -65,7 +54,9 @@ def _resolve_legacy_assertion(legacy: Mapping[str, Any]) -> object:
         excluded = parse_excluded_flag(legacy.get("excluded"))
     except ValueError:
         return UNKNOWN
-    return NEGATED if excluded else explicit
+    if excluded:
+        return NEGATED
+    return UNKNOWN if has_conflicting_assertions(legacy) else explicit
 
 
 def _normalize_chunk_ids(value: Any) -> list[int]:

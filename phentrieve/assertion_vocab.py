@@ -9,15 +9,22 @@ Nothing here fails open: a value outside the vocabulary parses to ``None`` (the
 caller rejects it) or canonicalizes to ``unknown`` (the caller leaves it out),
 never to "present in the patient". A *missing* value is different: a phenotype
 listed without an assertion or experiencer is an observed finding of the patient.
+A record whose assertion field is there but empty (``"assertion": null``) says that
+the assertion was not determined, so it reads as ``unknown``.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 AFFIRMED = "affirmed"
 NEGATED = "negated"
 NORMAL = "normal"
 UNCERTAIN = "uncertain"
 UNKNOWN = "unknown"
+# Fields of a phenotype record that hold its assertion, in order of precedence.
+ASSERTION_KEYS = ("assertion", "assertion_status", "status")
 ASSERTION_VALUES = (AFFIRMED, NEGATED, NORMAL, UNCERTAIN, UNKNOWN)
 
 PROBAND = "proband"
@@ -233,3 +240,27 @@ def is_proband_experiencer(raw: object) -> bool:
     Unrecognized and ``unknown`` experiencers are not the patient.
     """
     return parse_experiencer(raw) == PROBAND
+
+
+def first_assertion_value(record: Mapping[str, Any]) -> Any:
+    """The assertion a phenotype record states, else None if it has no such field.
+
+    ``assertion`` / ``assertion_status`` win over the raw pipeline ``status``
+    (present | negated | normal | ...). Fields that are all empty mean that nothing
+    was determined: ``unknown``.
+    """
+    present = [record[key] for key in ASSERTION_KEYS if key in record]
+    if not present:
+        return None
+    return next((value for value in present if not is_blank(value)), UNKNOWN)
+
+
+def has_conflicting_assertions(record: Mapping[str, Any]) -> bool:
+    """True if the assertion fields of a record disagree, e.g. affirmed / negated."""
+    stated = [
+        canonicalize_assertion(record[key])
+        for key in ASSERTION_KEYS
+        if not is_blank(record.get(key))
+    ]
+    # "normal" and "negated" both rule the finding out.
+    return len({NEGATED if value == NORMAL else value for value in stated}) > 1
