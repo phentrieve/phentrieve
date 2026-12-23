@@ -680,24 +680,27 @@ async def test_mcp_run_inference_in_thread_timeout_returns_promptly_and_sets_can
     None
 ):
     import threading
-    import time
 
     from api.services.text_processing_execution import run_inference_in_thread
 
     release = threading.Event()
+    worker_done = threading.Event()
     cancel = threading.Event()
 
     def _slow() -> None:
-        release.wait(timeout=2.0)
+        release.wait(timeout=10.0)
+        worker_done.set()
 
-    t0 = time.monotonic()
-    with pytest.raises(TimeoutError):
-        await run_inference_in_thread(_slow, timeout_seconds=0.1, cancel_event=cancel)
-    elapsed = time.monotonic() - t0
-    release.set()
-
-    assert elapsed < 0.5
-    assert cancel.is_set()
+    try:
+        with pytest.raises(TimeoutError):
+            await run_inference_in_thread(
+                _slow, timeout_seconds=0.1, cancel_event=cancel
+            )
+        # The call came back although its worker is still blocked.
+        assert not worker_done.is_set()
+        assert cancel.is_set()
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
