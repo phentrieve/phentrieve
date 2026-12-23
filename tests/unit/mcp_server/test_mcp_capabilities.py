@@ -64,3 +64,25 @@ def test_unknown_details_filtered_and_lru_cache_bounded():
         )
         assert "sample_calls" in cap
     assert _cached_descriptor.cache_info().currsize <= 4
+
+
+def test_every_registered_resource_is_listed():
+    import asyncio
+
+    from api.mcp.facade import create_phentrieve_mcp
+
+    registered = asyncio.run(create_phentrieve_mcp().list_resources())
+    assert set(build_capabilities()["resources"]) == {str(r.uri) for r in registered}
+
+
+def test_export_vocabulary_is_documented():
+    contract = build_capabilities()["export_input_contract"]
+    assert contract["assertion"] == [
+        "affirmed",
+        "negated",
+        "normal",
+        "uncertain",
+        "unknown",
+    ]
+    assert contract["experiencer"] == ["proband", "family_history", "other", "unknown"]
+    assert "dropped_phenotypes" in contract["rules"]
