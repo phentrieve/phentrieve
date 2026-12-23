@@ -18,8 +18,10 @@ how it is counted:
 
 The higher cap is **verify-to-upgrade**: an account only earns it after
 confirming its email, which keeps throwaway accounts on the anonymous limit.
-Limits reset at 00:00 UTC. A request counts once it has started a paid LLM call,
-even if it then fails or is cancelled. IPv6 clients are counted per /64 network.
+Limits reset at 00:00 UTC. A request counts once the LLM provider has answered,
+even if the answer is unusable, or if it times out or is cancelled while a call
+is running. Requests that the provider rejects are not counted. IPv6 clients are
+counted per /64 network.
 Standard (non-LLM) extraction is never quota-limited.
 
 `GET /api/v1/text/quota` reports your current tier and remaining count without
