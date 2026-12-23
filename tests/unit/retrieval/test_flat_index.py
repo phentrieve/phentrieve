@@ -1023,6 +1023,20 @@ class TestDenseRetrieverFlatAndCache:
                     "distances": [[0.1] for _ in range(n)],
                 }
 
+            def get(self, *, where, include):
+                assert where == {"hpo_id": {"$in": ["HP:0000001"]}}
+                return {
+                    "ids": ["HP:0000001__label__0"],
+                    "embeddings": [[1.0, 0.0, 0.0]],
+                    "metadatas": [
+                        {
+                            "hpo_id": "HP:0000001",
+                            "component": "label",
+                            "label": "TermOne",
+                        }
+                    ],
+                }
+
         chroma_retriever = DenseRetriever(fake_model, _FakeChromaCol())  # type: ignore[arg-type]
         for strategy in (
             AggregationStrategy.LABEL_ONLY,
