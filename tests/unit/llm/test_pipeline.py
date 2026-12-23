@@ -3386,7 +3386,6 @@ def test_two_phase_pipeline_batch_mapping_disambiguates_duplicate_phrase_text() 
     pipeline = TwoPhaseLLMPipeline(
         provider=provider,
         tool_executor=tool_executor,
-        local_match_threshold=101.0,
         mapping_batch_size=2,
     )
 
@@ -4106,7 +4105,6 @@ def test_two_phase_pipeline_keeps_batch_mapping_prompt_for_final_one_item_slice(
     pipeline = TwoPhaseLLMPipeline(
         provider=provider,
         tool_executor=tool_executor,
-        local_match_threshold=101.0,
         mapping_batch_size=2,
     )
 

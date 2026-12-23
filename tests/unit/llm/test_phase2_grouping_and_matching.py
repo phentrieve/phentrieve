@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from phentrieve.llm import pipeline_phase2
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
+from phentrieve.llm.pipeline_phase2 import local_match
 from phentrieve.llm.types import LLMExtractionResult, LLMPipelineConfig
 
 pytestmark = pytest.mark.unit
@@ -192,3 +196,148 @@ def test_same_phrase_and_context_still_share_one_mapping_item() -> None:
     assert retriever.queries == ["Frequent falls"]
     assert len(provider.mapping_items) == 1
     assert _evidence_chunks(result) == {"HP:0002359": [1, 1]}
+
+
+# (phrase, wrong candidate text). Every pair is close in spelling.
+_CONFUSABLE_PAIRS = [
+    ("decreased muscle tone", "Increased muscle tone"),
+    ("hypokalemia", "Hyperkalemia"),
+    ("hypokalemia", "Hypocalcemia"),
+    ("microcephaly", "Macrocephaly"),
+    ("dysphagia", "Dysphasia"),
+    ("upper limb muscle weakness", "Lower limb muscle weakness"),
+    ("hypoplasia of the corpus callosum", "Hyperplasia of the corpus callosum"),
+    ("erniedrigter Muskeltonus", "Erh\u00f6hter Muskeltonus"),
+    ("verminderte Knochendichte", "Vermehrte Knochendichte"),
+    ("Hypokali\u00e4mie", "Hyperkali\u00e4mie"),
+    ("diminution du tonus musculaire", "Augmentation du tonus musculaire"),
+    ("disminuci\u00f3n del tono muscular", "Aumento del tono muscular"),
+    ("verlaagde spierspanning", "Verhoogde spierspanning"),
+    # The quantity alone does not say in which direction it changed.
+    ("decreased sweating", "Sweating"),
+    ("vermindertes Schwitzen", "Schwitzen"),
+    ("transpiration r\u00e9duite", "Transpiration"),
+    ("sudoraci\u00f3n disminuida", "Sudoraci\u00f3n"),
+    ("verminderd zweten", "Zweten"),
+    # A site in parentheses that the phrase does not mention.
+    ("renal cysts", "Cysts (liver)"),
+    ("cysts (kidney)", "Cysts (liver)"),
+]
+
+
+@pytest.mark.parametrize(("phrase", "candidate_text"), _CONFUSABLE_PAIRS)
+def test_similar_spelling_is_never_a_local_match(phrase, candidate_text) -> None:
+    candidates = [{"hpo_id": "HP:1", "term_name": candidate_text, "score": 0.99}]
+
+    assert local_match(phrase=phrase, candidates=candidates) is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "candidate_text", "score"),
+    [
+        ("Seizures", "Seizure", 0.5),
+        ("tone, increased muscle", "Increased muscle tone", 0.5),
+        ("difficulty in walking", "Difficulty walking", 0.5),
+        ("low-set ears", "Low set ears", 0.5),
+        ("severe global developmental delay", "Global developmental delay", 0.9),
+        ("markedly decreased muscle tone", "Decreased muscle tone", 0.9),
+        ("lower limb spasticity", "Spasticity", 0.9),
+        ("deutlich verminderter Muskeltonus", "Verminderter Muskeltonus", 0.9),
+    ],
+)
+def test_literal_match_is_still_accepted_locally(phrase, candidate_text, score) -> None:
+    candidate = {"hpo_id": "HP:1", "term_name": candidate_text, "score": score}
+
+    assert local_match(phrase=phrase, candidates=[candidate]) == candidate
+
+
+def test_contained_candidate_needs_the_score_floor() -> None:
+    candidate = {"hpo_id": "HP:1", "term_name": "Developmental delay", "score": 0.84}
+
+    assert local_match(phrase="severe developmental delay", candidates=[candidate]) is (
+        None
+    )
+
+
+def test_no_pattern_is_compiled_for_a_candidate_absent_from_the_phrase(
+    monkeypatch,
+) -> None:
+    searched: list[str] = []
+
+    def _search(pattern: str, text: str):
+        searched.append(pattern)
+        return re.search(pattern, text)
+
+    monkeypatch.setattr(
+        pipeline_phase2, "re", SimpleNamespace(search=_search, escape=re.escape)
+    )
+    candidates = [
+        {"hpo_id": f"HP:{index}", "term_name": f"Unrelated label {index}", "score": 0.9}
+        for index in range(50)
+    ]
+    candidates.append({"hpo_id": "HP:1", "term_name": "Ataxia", "score": 0.9})
+
+    assert (
+        local_match(phrase="severe gait ataxia", candidates=candidates)
+        == (candidates[-1])
+    )
+    assert searched == [r"\bataxia\b"]
+
+
+def test_opposite_candidate_is_left_to_the_mapping_model() -> None:
+    result, provider, _ = _run(
+        chunks=["Exam showed decreased muscle tone."],
+        findings=[_finding("decreased muscle tone", 1, "decreased muscle tone")],
+        choose=lambda _item: "HP:0001252",
+        candidates_for=lambda _phrase: [
+            ("HP:0001252", "Hypotonia", 0.93, "Low muscle tone"),
+            ("HP:0001276", "Hypertonia", 0.88, "Increased muscle tone"),
+        ],
+    )
+
+    assert provider.mapping_requests == 1
+    assert [(term.label, term.match_method) for term in result.terms] == [
+        ("Hypotonia", None)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "phrase", "candidate_text"),
+    [
+        ("en", "hypokalemia", "Hyperkalemia"),
+        ("de", "Hypokali\u00e4mie", "Hyperkali\u00e4mie"),
+        ("fr", "hypokali\u00e9mie", "Hyperkali\u00e9mie"),
+        ("es", "hipopotasemia", "Hiperpotasemia"),
+        ("nl", "hypokali\u00ebmie", "Hyperkali\u00ebmie"),
+    ],
+)
+def test_invalid_mapping_answer_does_not_fall_back_to_the_opposite(
+    language, phrase, candidate_text
+) -> None:
+    result, provider, _ = _run(
+        chunks=[f"Labs: {phrase}."],
+        findings=[_finding(phrase, 1, phrase)],
+        # Not among the candidates, so the local fallback is tried.
+        choose=lambda _item: "HP:0002900",
+        candidates_for=lambda _phrase: [("HP:0002153", candidate_text, 0.86, None)],
+        language=language,
+    )
+
+    assert provider.mapping_requests == 1
+    assert result.terms == []
+    assert result.meta.phase_counts["local_fallbacks"] == 0
+
+
+def test_invalid_mapping_answer_still_falls_back_to_the_named_candidate() -> None:
+    result, _, _ = _run(
+        chunks=["Labs: hypokalemia."],
+        findings=[_finding("hypokalemia", 1, "hypokalemia")],
+        choose=lambda _item: "HP:9999999",
+        candidates_for=lambda _phrase: [
+            ("HP:0002153", "Hyperkalemia", 0.86, None),
+            ("HP:0002900", "Hypokalemia", 0.8, None),
+        ],
+    )
+
+    assert [term.term_id for term in result.terms] == ["HP:0002900"]
+    assert result.meta.phase_counts["local_fallbacks"] == 1

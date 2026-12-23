@@ -31,10 +31,13 @@ from phentrieve.llm.types import (
     LLMPhenotype,
     LLMPhenotypeEvidence,
 )
-from phentrieve.llm.utils import parse_assertion, token_sort_similarity
+from phentrieve.llm.utils import parse_assertion
 from phentrieve.modifier_models import ModifierSegment
 
 DEFAULT_MAX_MODIFIER_CANDIDATES = 5
+
+# Minimum retrieval score to accept a candidate without the mapping model.
+LOCAL_MATCH_MIN_SCORE = 0.85
 
 CATEGORY_TO_ASSERTION = {
     "abnormal": PRESENT_ASSERTION,
@@ -830,41 +833,65 @@ def deduplicate_terms(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:
     return result
 
 
+# Word starts meaning "less of" in the languages with a retrieval vocabulary. A
+# phrase that lowers something must not be matched to the bare quantity: HPO
+# lists neutral synonyms ("Sweating") for the raised state (Hyperhidrosis).
+_DECREASE_WORD_PATTERN = re.compile(
+    r"^(?:"
+    r"decreas|reduc|diminish|lowered|low$|less$"  # en
+    r"|verminder|verringer|reduz|erniedrig|herabgesetzt|niedrig"  # de
+    r"|diminu|r[eé]dui|abaiss"  # fr
+    r"|disminu|baj[oa]s?$"  # es
+    r"|gereduceer|verlaag|afgenomen|laag$|lage$"  # nl
+    r")"
+)
+
+# Words without clinical meaning: "difficulty in walking" names "Difficulty walking".
+_FUNCTION_TOKENS = frozenset({"in", "of", "the"})
+
+
 def local_match(
     *,
     phrase: str,
     candidates: list[dict[str, Any]],
-    local_match_threshold: float,
 ) -> dict[str, Any] | None:
-    phrase_clean = clean_text(phrase)
-    phrase_tokens = tokenize(phrase)
+    """The candidate that ``phrase`` names literally, or ``None``.
+
+    Accepted without the mapping model are only candidates with the same words
+    as the phrase (in any order), or whose whole text stands in the phrase and that scored at
+    least ``LOCAL_MATCH_MIN_SCORE``. Spelling similarity is deliberately not
+    used: opposites and unrelated findings differ by one or two letters in every
+    language (hypo-/hyperkalemia, dysphagia/dysphasia, erhöht/erniedrigt).
+    """
+    phrase_tokens = tokenize(phrase) - _FUNCTION_TOKENS
+    if not phrase_tokens:
+        return None
 
     for candidate in candidates:
-        match_tokens = tokenize(candidate_match_text(candidate))
-        if phrase_tokens and match_tokens and phrase_tokens == match_tokens:
-            return candidate
-
-    for candidate in candidates:
-        if clean_text(candidate_match_text(candidate)) == phrase_clean:
+        match_tokens = tokenize(candidate_match_text(candidate)) - _FUNCTION_TOKENS
+        if match_tokens == phrase_tokens:
             return candidate
 
     if len(phrase_tokens) > 1:
+        phrase_clean = clean_text(phrase)
         for candidate in candidates:
-            match_clean = clean_text(candidate_match_text(candidate))
-            if match_clean and re_search_word(match_clean, phrase_clean):
-                return candidate
-
-    best_candidate: dict[str, Any] | None = None
-    best_score = 0.0
-    for candidate in candidates:
-        score = token_sort_similarity(
-            phrase_clean, clean_text(candidate_match_text(candidate))
-        )
-        if score >= local_match_threshold and score > best_score:
-            best_candidate = candidate
-            best_score = score
-    return best_candidate
+            if float(candidate.get("score", 0.0) or 0.0) < LOCAL_MATCH_MIN_SCORE:
+                continue
+            match_text = candidate_match_text(candidate)
+            # Parentheses are kept: "Cysts (liver)" is not named by "renal cysts".
+            match_normalized = normalize_phrase_text(match_text)
+            if not match_normalized or not re_search_word(
+                match_normalized, phrase_clean
+            ):
+                continue
+            unmatched_tokens = phrase_tokens - tokenize(match_text)
+            if any(map(_DECREASE_WORD_PATTERN.match, unmatched_tokens)):
+                continue
+            return candidate
+    return None
 
 
 def re_search_word(needle: str, haystack: str) -> bool:
-    return bool(re.search(rf"\b{re.escape(needle)}\b", haystack))
+    # The substring test first: compiling one pattern per candidate dominated
+    # local matching and flushed the global ``re`` cache.
+    return needle in haystack and bool(re.search(rf"\b{re.escape(needle)}\b", haystack))

@@ -20,7 +20,6 @@ from phentrieve.llm.config import (
     DEFAULT_LLM_LANGUAGE,
     DEFAULT_LLM_MAPPING_BATCH_SIZE,
     DEFAULT_LLM_MODIFIER_MAPPING_BATCH_SIZE,
-    DEFAULT_LOCAL_MATCH_THRESHOLD,
     DEFAULT_MAX_UNIQUE_CANDIDATES,
     DEFAULT_MIN_UNIQUE_CANDIDATES,
     DEFAULT_PHASE1_FALLBACK_ENABLED,
@@ -49,9 +48,6 @@ from phentrieve.llm.ontology_guard import (
 )
 from phentrieve.llm.pipeline_phase1 import (
     ACTIONABLE_CATEGORIES,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    clean_text as _clean_text,
 )
 from phentrieve.llm.pipeline_phase1 import (
     expand_combined_phase1_extractions as _expand_combined_phase1_extractions,
@@ -86,12 +82,10 @@ from phentrieve.llm.pipeline_phase1 import (
 from phentrieve.llm.pipeline_phase1 import (
     temporality_axis as _temporality_axis,
 )
-from phentrieve.llm.pipeline_phase1 import (
-    tokenize as _tokenize,
-)
 from phentrieve.llm.pipeline_phase2 import (
     CATEGORY_TO_ASSERTION,
     DEFAULT_MAX_MODIFIER_CANDIDATES,
+    LOCAL_MATCH_MIN_SCORE,
     MappingKey,
     RetrievalKey,
     build_grounded_context,
@@ -111,9 +105,6 @@ from phentrieve.llm.pipeline_phase2 import (
 )
 from phentrieve.llm.pipeline_phase2 import (
     axes_disagree as _axes_disagree,
-)
-from phentrieve.llm.pipeline_phase2 import (
-    candidate_match_text as _candidate_match_text,
 )
 from phentrieve.llm.pipeline_phase2 import (
     explicit_null_item_ids as _explicit_null_item_ids,
@@ -178,7 +169,6 @@ from phentrieve.llm.types import (
     Phase1FailureClass,
     Phase1Mode,
 )
-from phentrieve.llm.utils import token_sort_similarity
 from phentrieve.modifier_models import (
     CURIE_PATTERN,
     Modifier,
@@ -489,7 +479,6 @@ class TwoPhaseLLMPipeline:
         similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
         min_unique_candidates: int = DEFAULT_MIN_UNIQUE_CANDIDATES,
         max_unique_candidates: int = DEFAULT_MAX_UNIQUE_CANDIDATES,
-        local_match_threshold: float = DEFAULT_LOCAL_MATCH_THRESHOLD,
         mapping_batch_size: int = DEFAULT_LLM_MAPPING_BATCH_SIZE,
         modifier_mapping_batch_size: int = DEFAULT_LLM_MODIFIER_MAPPING_BATCH_SIZE,
     ) -> None:
@@ -499,7 +488,6 @@ class TwoPhaseLLMPipeline:
         self.similarity_threshold = similarity_threshold
         self.min_unique_candidates = min_unique_candidates
         self.max_unique_candidates = max_unique_candidates
-        self.local_match_threshold = local_match_threshold
         self.mapping_batch_size = max(int(mapping_batch_size), 1)
         self.modifier_mapping_batch_size = max(int(modifier_mapping_batch_size), 1)
 
@@ -2577,34 +2565,15 @@ class TwoPhaseLLMPipeline:
         if local_match is None:
             return "defer"
 
-        phrase_clean = _clean_text(str(item["phrase"]))
-        term_clean = _clean_text(_candidate_match_text(local_match))
-        phrase_tokens = _tokenize(str(item["phrase"]))
-        term_tokens = _tokenize(_candidate_match_text(local_match))
         match_score = float(local_match.get("score", 0.0) or 0.0)
-
-        if phrase_clean == term_clean or (
-            phrase_tokens and term_tokens and phrase_tokens == term_tokens
-        ):
-            return "local" if match_score >= 0.85 else "defer"
-        if term_clean and re.search(rf"\b{re.escape(term_clean)}\b", phrase_clean):
-            return "local" if match_score >= 0.85 else "defer"
-        if token_sort_similarity(phrase_clean, term_clean) >= max(
-            self.local_match_threshold, 90.0
-        ):
-            return "local" if match_score >= 0.85 else "defer"
-        return "defer"
+        return "local" if match_score >= LOCAL_MATCH_MIN_SCORE else "defer"
 
     def _try_local_match(
         self,
         phrase: str,
         candidates: list[dict[str, Any]],
     ) -> dict[str, Any] | None:
-        return local_match(
-            phrase=phrase,
-            candidates=candidates,
-            local_match_threshold=self.local_match_threshold,
-        )
+        return local_match(phrase=phrase, candidates=candidates)
 
     def _resolve_with_mapping_prompt(
         self,
