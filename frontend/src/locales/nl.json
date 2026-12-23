@@ -20,7 +20,9 @@
     "clearAll": "Alles wissen",
     "close": "Sluiten",
     "confirmClearTitle": "Alle gegevens wissen?",
-    "confirmClearMessage": "Hiermee worden de volledige gespreksgeschiedenis en alle verzamelde fenotypen definitief verwijderd. Dit kan niet ongedaan worden gemaakt."
+    "confirmClearMessage": "Hiermee worden de volledige gespreksgeschiedenis en alle verzamelde fenotypen definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
+    "confirmTrimTitle": "Oudere beurten verwijderen?",
+    "confirmTrimMessage": "De kortere geschiedenis verwijdert de oudste beurt en de annotaties ervan definitief. Verzamelde fenotypen blijven bewaard. | De kortere geschiedenis verwijdert de {count} oudste beurten en hun annotaties definitief. Verzamelde fenotypen blijven bewaard."
   },
   "home": {
     "logoAlt": "Phentrieve-logo - applicatie resetten",

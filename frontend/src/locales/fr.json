@@ -20,7 +20,9 @@
     "clearAll": "Tout effacer",
     "close": "Fermer",
     "confirmClearTitle": "Effacer toutes les données ?",
-    "confirmClearMessage": "Cela supprimera définitivement tout l'historique de conversation et les phénotypes collectés. Cette action est irréversible."
+    "confirmClearMessage": "Cela supprimera définitivement tout l'historique de conversation et les phénotypes collectés. Cette action est irréversible.",
+    "confirmTrimTitle": "Supprimer les échanges plus anciens ?",
+    "confirmTrimMessage": "L'historique plus court supprime définitivement l'échange le plus ancien et ses annotations. Les phénotypes collectés sont conservés. | L'historique plus court supprime définitivement les {count} échanges les plus anciens et leurs annotations. Les phénotypes collectés sont conservés."
   },
   "home": {
     "logoAlt": "Logo Phentrieve - réinitialiser l'application",

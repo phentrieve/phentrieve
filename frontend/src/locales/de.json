@@ -20,7 +20,9 @@
     "clearAll": "Alles löschen",
     "close": "Schließen",
     "confirmClearTitle": "Alle Daten löschen?",
-    "confirmClearMessage": "Dadurch werden der gesamte Konversationsverlauf und alle gesammelten Phänotypen dauerhaft gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden."
+    "confirmClearMessage": "Dadurch werden der gesamte Konversationsverlauf und alle gesammelten Phänotypen dauerhaft gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden.",
+    "confirmTrimTitle": "Ältere Einträge löschen?",
+    "confirmTrimMessage": "Der kürzere Verlauf löscht den ältesten Eintrag samt Annotationen dauerhaft. Gesammelte Phänotypen bleiben erhalten. | Der kürzere Verlauf löscht die {count} ältesten Einträge samt Annotationen dauerhaft. Gesammelte Phänotypen bleiben erhalten."
   },
   "home": {
     "logoAlt": "Phentrieve-Logo – Anwendung zurücksetzen",

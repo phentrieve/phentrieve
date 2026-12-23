@@ -20,7 +20,9 @@
     "clearAll": "Clear all",
     "close": "Close",
     "confirmClearTitle": "Clear all data?",
-    "confirmClearMessage": "This will permanently delete all conversation history and collected phenotypes. This action cannot be undone."
+    "confirmClearMessage": "This will permanently delete all conversation history and collected phenotypes. This action cannot be undone.",
+    "confirmTrimTitle": "Delete older entries?",
+    "confirmTrimMessage": "The shorter history permanently deletes the oldest entry and its annotations. Collected phenotypes are kept. | The shorter history permanently deletes the {count} oldest entries and their annotations. Collected phenotypes are kept."
   },
   "home": {
     "logoAlt": "Phentrieve logo - reset the application",

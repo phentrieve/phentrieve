@@ -20,7 +20,9 @@
     "clearAll": "Borrar todo",
     "close": "Cerrar",
     "confirmClearTitle": "¿Borrar todos los datos?",
-    "confirmClearMessage": "Esto eliminará permanentemente todo el historial de conversación y los fenotipos recopilados. Esta acción no se puede deshacer."
+    "confirmClearMessage": "Esto eliminará permanentemente todo el historial de conversación y los fenotipos recopilados. Esta acción no se puede deshacer.",
+    "confirmTrimTitle": "¿Eliminar las entradas más antiguas?",
+    "confirmTrimMessage": "El historial más corto elimina de forma permanente la entrada más antigua y sus anotaciones. Los fenotipos recopilados se conservan. | El historial más corto elimina de forma permanente las {count} entradas más antiguas y sus anotaciones. Los fenotipos recopilados se conservan."
   },
   "home": {
     "logoAlt": "Logotipo de Phentrieve: reiniciar la aplicación",
