@@ -36,8 +36,13 @@ class _SentenceTransformerStub:
 
     calls: list[tuple[str, dict[str, Any]]] = []
 
+    # Revisions that are in the simulated offline cache; None allows all.
+    cached: set[str | None] | None = None
+
     def __init__(self, name: str, **kwargs: Any) -> None:
         self.calls.append((name, kwargs))
+        if self.cached is not None and kwargs.get("revision") not in self.cached:
+            raise OSError("couldn't find them in the cached files")
         self.device = kwargs.get("device", "cpu")
 
     def to(self, device: str) -> _SentenceTransformerStub:
@@ -57,6 +62,7 @@ def _stub_loader(monkeypatch: pytest.MonkeyPatch):
         lambda *_: None,
     )
     _SentenceTransformerStub.calls = []
+    _SentenceTransformerStub.cached = None
     clear_model_registry()
     yield
     clear_model_registry()
@@ -99,6 +105,61 @@ def test_unlisted_model_stays_unpinned_and_untrusted() -> None:
     model = load_embedding_model("example/model", device="cpu")
     assert _SentenceTransformerStub.calls == [("example/model", {"device": "cpu"})]
     assert get_model_identity(model) == ("example/model", None)
+
+
+def test_offline_with_another_snapshot_falls_back_unpinned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _SentenceTransformerStub.cached = {None}
+    with caplog.at_level(logging.WARNING):
+        model = load_embedding_model(DEFAULT_BIOLORD_MODEL, device="cpu")
+    assert "pinned revision" in caplog.text
+    assert get_model_identity(model) == (DEFAULT_BIOLORD_MODEL, None)
+    n_attempts = len(_SentenceTransformerStub.calls)
+    assert load_embedding_model(DEFAULT_BIOLORD_MODEL, device="cpu") is model
+    assert len(_SentenceTransformerStub.calls) == n_attempts
+
+
+def test_explicit_pin_never_gets_the_fallback_model() -> None:
+    spec = lookup_release_model_spec(DEFAULT_BIOLORD_MODEL)
+    assert spec is not None
+    _SentenceTransformerStub.cached = {None}
+    load_embedding_model(DEFAULT_BIOLORD_MODEL, device="cpu")
+    with pytest.raises(ValueError, match="cached files"):
+        load_embedding_model(
+            DEFAULT_BIOLORD_MODEL, device="cpu", revision=spec.revision
+        )
+
+
+def test_implied_trust_does_not_reach_another_snapshot() -> None:
+    spec = lookup_release_model_spec(GTE)
+    assert spec is not None
+    _SentenceTransformerStub.cached = {None}
+    with pytest.raises(ValueError, match=spec.revision):
+        load_embedding_model(GTE, device="cpu")
+    assert [c[1].get("revision") for c in _SentenceTransformerStub.calls] == [
+        spec.revision
+    ]
+
+
+def test_trust_given_by_the_caller_allows_another_snapshot() -> None:
+    _SentenceTransformerStub.cached = {None}
+    model = load_embedding_model(GTE, device="cpu", trust_remote_code=True)
+    _, kwargs = _SentenceTransformerStub.calls[-1]
+    assert kwargs["trust_remote_code"] is True
+    assert "code_revision" not in kwargs["model_kwargs"]
+    assert get_model_identity(model) == (GTE, None)
+
+
+def test_other_load_errors_are_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(name: str, **kwargs: Any) -> None:
+        _SentenceTransformerStub.calls.append((name, kwargs))
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr("phentrieve.embeddings.SentenceTransformer", fail)
+    with pytest.raises(ValueError, match="out of memory"):
+        load_embedding_model(DEFAULT_BIOLORD_MODEL, device="cpu")
+    assert len(_SentenceTransformerStub.calls) == 1
 
 
 def _write_index(index_dir: Path, model_name: str, **metadata: Any) -> None:

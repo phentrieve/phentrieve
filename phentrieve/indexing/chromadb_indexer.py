@@ -358,15 +358,18 @@ def build_chromadb_index(
 
     assert all_embeddings is not None  # documents is not empty
     try:
-        write_flat_index(
-            index_dir,
-            vector_store_config.collection_name,
-            embeddings=all_embeddings,
-            ids=ids,
-            metadatas=[dict(m) if isinstance(m, Mapping) else {} for m in metadatas],
-            documents=documents,
-            collection_metadata=collection_metadata,
-        )
+        with flat_export_lock(index_dir, vector_store_config.collection_name):
+            write_flat_index(
+                index_dir,
+                vector_store_config.collection_name,
+                embeddings=all_embeddings,
+                ids=ids,
+                metadatas=[
+                    dict(m) if isinstance(m, Mapping) else {} for m in metadatas
+                ],
+                documents=documents,
+                collection_metadata=collection_metadata,
+            )
     except Exception as flat_err:
         logging.warning(
             "Failed to write flat vector sidecar for '%s': %s",

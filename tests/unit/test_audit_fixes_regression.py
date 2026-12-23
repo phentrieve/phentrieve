@@ -363,7 +363,7 @@ def test_adaptive_rechunker_skips_reverted_parent_on_depth_2(monkeypatch) -> Non
     )
     monkeypatch.setattr(
         "phentrieve.retrieval.adaptive_rechunker.subdivide_parent_chunk",
-        lambda parent, lang, cfg, depth: [
+        lambda parent, lang, cfg, depth, pipeline: [
             {"text": f"{parent['text']} part1", "status": "affirmed"},
             {"text": f"{parent['text']} part2", "status": "affirmed"},
         ],

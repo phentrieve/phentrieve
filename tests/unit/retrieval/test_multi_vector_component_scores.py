@@ -202,3 +202,42 @@ def test_batch_and_single_queries_agree() -> None:
     single = retriever.query_multi_vector("x", 5, "all_weighted")
     batch = retriever.query_batch_multi_vector(["x"] * 70, 5, "all_weighted")
     assert all(_batch_scores(entry) == _scores(single) for entry in batch)
+
+
+@pytest.mark.parametrize("backend", ["flat", "chroma"])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_bare_synonyms_in_a_formula_mean_the_best_synonym(
+    backend: str, restricted: bool
+) -> None:
+    rng = np.random.default_rng(5)
+    rows = [("label", 0.5), ("synonym", 0.4), ("synonym", 0.9), ("synonym", 0.6)]
+    vectors = np.stack([_vector(rng, similarity) for _, similarity in rows])
+    ids = [f"HP:0000001__{i}" for i in range(len(rows))]
+    metadatas = [
+        {"hpo_id": "HP:0000001", "component": component, "label": "Term"}
+        for component, _ in rows
+    ]
+    retriever = _retriever(backend)
+    if backend == "chroma":
+        stub: Any = retriever.collection
+        stub._vectors, stub._ids, stub._metadatas = vectors, ids, metadatas
+    else:
+        retriever.collection = FlatVectorCollection(  # type: ignore[assignment]
+            name="flat",
+            vectors=vectors,
+            ids=ids,
+            metadatas=metadatas,
+            documents=[""] * len(ids),
+            metadata={"index_type": "multi_vector"},
+        )
+    (result,) = retriever.query_multi_vector(
+        "x",
+        2,
+        "custom",
+        custom_formula="synonyms",
+        allowed_term_ids={"HP:0000001"} if restricted else None,
+    )
+    assert result["similarity"] == pytest.approx(0.9, abs=1e-4)
+    assert result["component_scores"]["synonyms"] == pytest.approx(
+        [0.9, 0.6, 0.4], abs=1e-4
+    )

@@ -102,7 +102,7 @@ def _ids(terms: list[dict[str, Any]]) -> set[str]:
 
 
 PATIENT = "Recurrent seizures since early childhood. Severe short stature was noted."
-MOTHER = "Mother had recurrent seizures in childhood. She developed diabetes at forty."
+MOTHER = "Mother had recurrent seizures in childhood. Her sister developed diabetes."
 
 
 # --- adaptive rechunking ---------------------------------------------------

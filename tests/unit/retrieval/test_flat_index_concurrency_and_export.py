@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -310,3 +313,111 @@ def test_threads_exporting_the_same_collection_all_get_a_valid_index(
     for thread in threads:
         thread.join()
     assert counts == [40] * 4
+
+
+def test_part_files_of_killed_writers_are_removed_under_the_lock(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("fcntl")
+    stale = [
+        "col.vectors.npy.123.456.spool.part",
+        "col.vectors.npy.123.456.part",
+        "col.meta.json.123.456.part",
+    ]
+    others = [
+        "col.vectors.npy",
+        "col_multi.vectors.npy.123.456.spool.part",
+        "notes.part",
+    ]
+    for name in stale + others:
+        (tmp_path / name).write_bytes(b"x")
+    with flat_export_lock(tmp_path, "col"):
+        names = {path.name for path in tmp_path.iterdir()}
+    assert names == {*others, "col.vectors.npy.lock.part"}
+
+
+_EXPORT_THEN_DIE = """
+import os, sys
+from phentrieve.retrieval.flat_index import (
+    export_flat_index_from_chroma, flat_export_lock,
+)
+
+class Source:
+    name, metadata = "col", {}
+    def count(self):
+        return 10
+    def get(self, **_):
+        os.kill(os.getpid(), 9)
+
+with flat_export_lock(sys.argv[1], "col"):
+    export_flat_index_from_chroma(Source(), sys.argv[1])
+"""
+
+
+def test_export_after_a_killed_one_leaves_only_the_index(tmp_path: Path) -> None:
+    pytest.importorskip("fcntl")
+    subprocess.run(  # noqa: S603
+        [sys.executable, "-c", _EXPORT_THEN_DIE, str(tmp_path)], check=False
+    )
+    assert list(tmp_path.glob("*.spool.part"))
+    with flat_export_lock(tmp_path, "col"):
+        exported = export_flat_index_from_chroma(_FakeChroma(*_rows(20)), tmp_path)
+    assert exported is not None
+    exported.close()
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "col.meta.json",
+        "col.vectors.npy",
+    ]
+
+
+_COUNT_HOLDERS = """
+import os, sys, time
+from pathlib import Path
+from phentrieve.retrieval.flat_index import flat_export_lock
+
+directory, inside = Path(sys.argv[1]), Path(sys.argv[2])
+for _ in range(40):
+    with flat_export_lock(directory, "col"):
+        os.close(os.open(inside, os.O_CREAT | os.O_EXCL))  # fails if not alone
+        time.sleep(0.001)
+        inside.unlink()
+"""
+
+
+def test_only_one_of_many_waiting_processes_holds_the_lock(tmp_path: Path) -> None:
+    """Holders remove the lock file, which must not let two waiters in."""
+    pytest.importorskip("fcntl")
+    index_dir = tmp_path / "index"
+    index_dir.mkdir()
+    workers = [
+        subprocess.Popen(  # noqa: S603
+            [sys.executable, "-c", _COUNT_HOLDERS, str(index_dir), str(tmp_path / "in")]
+        )
+        for _ in range(4)
+    ]
+    assert [worker.wait(timeout=120) for worker in workers] == [0] * 4
+
+
+def test_export_lock_works_in_a_read_only_directory() -> None:
+    # Not tmp_path: its parents are closed to the user that root changes to.
+    directory = Path(tempfile.mkdtemp())
+    (directory / "col.vectors.npy").write_bytes(b"x")
+    directory.chmod(0o555)
+    is_root = os.name == "posix" and os.geteuid() == 0
+    try:
+        if is_root:  # root ignores permissions
+            os.seteuid(65534)
+        try:
+            (directory / "probe").touch()
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("this user can write to read-only directories")
+        with flat_export_lock(directory, "col"):
+            names = [path.name for path in directory.iterdir()]
+    finally:
+        if is_root:
+            os.seteuid(0)
+        directory.chmod(0o755)
+        shutil.rmtree(directory)
+    assert names == ["col.vectors.npy"]

@@ -659,12 +659,15 @@ def _write_npy_header(handle: IO[bytes], shape: tuple[int, int]) -> None:
 
 @contextmanager
 def flat_export_lock(index_dir: Path | str, collection_name: str) -> Iterator[None]:
-    """Let only one process at a time export a collection (advisory, best effort).
+    """Let only one process at a time write a collection's sidecar (best effort).
 
     Without it every API worker that starts before the sidecar exists exports
     the whole index at once. Exports stay safe without the lock (unique part
     files, atomic rename), so platforms without ``fcntl`` and read-only index
     directories simply go on unlocked.
+
+    Whoever gets the lock removes the part files of writers that were killed: the
+    live ones all hold this lock.
     """
     try:
         import fcntl
@@ -675,22 +678,53 @@ def flat_export_lock(index_dir: Path | str, collection_name: str) -> Iterator[No
     vectors_path, _ = flat_index_paths(Path(index_dir), collection_name)
     # The ".vectors.npy.*.part" name keeps the file out of bundle checksums.
     lock_path = vectors_path.with_name(f"{vectors_path.name}.lock.part")
+    handle: IO[bytes] | None = None
     try:
-        handle = lock_path.open("a+b")
-    except OSError as exc:
+        while handle is None:
+            handle = lock_path.open("a+b")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            if not _is_same_file(handle, lock_path):
+                # The last holder removed the file while this one waited for it.
+                handle.close()
+                handle = None
+        _remove_part_files(Path(index_dir), collection_name, keep=lock_path)
+    except OSError as exc:  # e.g. read-only, or a network file system
         logging.debug("Flat index export runs unlocked: %s", _sanitize(exc))
+        if handle is not None:
+            handle.close()
+            with suppress(OSError):
+                lock_path.unlink(missing_ok=True)
         yield
         return
     with handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        except OSError as exc:  # e.g. network file systems without locking
-            logging.debug("Flat index export runs unlocked: %s", _sanitize(exc))
         try:
             yield
         finally:
             with suppress(OSError):
                 lock_path.unlink(missing_ok=True)
+
+
+def _is_same_file(handle: IO[bytes], path: Path) -> bool:
+    try:
+        return os.path.samestat(os.fstat(handle.fileno()), path.stat())
+    except FileNotFoundError:
+        return False
+
+
+def _remove_part_files(index_dir: Path, collection_name: str, *, keep: Path) -> None:
+    """Remove what killed writers left; each file can be as large as the index."""
+    prefixes = tuple(
+        f"{path.name}." for path in flat_index_paths(index_dir, collection_name)
+    )
+    for path in index_dir.iterdir():
+        if (
+            path.name.startswith(prefixes)
+            and path.name.endswith(".part")
+            and path != keep
+        ):
+            logging.info("Removing unfinished flat index file '%s'", path.name)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
 
 
 def write_flat_index(
