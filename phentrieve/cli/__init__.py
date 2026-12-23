@@ -71,14 +71,33 @@ class _LazyTyperProxy(click.Group):
         parent: click.Context | None = None,
         **extra: object,
     ) -> click.Context:
-        # Delegate to the real Typer command/group so single-command apps like
-        # `similarity` keep Click's Command parsing (interspersed options, strict extra args).
+        # Delegate to the real Typer group so its own parsing rules apply. Every
+        # lazy app must be a group: Typer collapses an app with a single command
+        # and no callback into a bare command, which cannot parse its sub-name.
         loaded = self._load()
         return loaded.make_context(info_name, args, parent=parent, **extra)
 
     def invoke(self, ctx: click.Context) -> object:
         loaded = self._load()
         return loaded.invoke(ctx)
+
+
+def _exit_on_invalid_config() -> None:
+    """Stop with a readable message if phentrieve.yaml has invalid settings."""
+    from phentrieve.utils import get_config_check, get_config_file_path
+
+    errors = get_config_check().errors
+    if not errors:
+        return
+    typer.secho(
+        f"Error: invalid configuration in {get_config_file_path()}:",
+        fg=typer.colors.RED,
+        err=True,
+    )
+    for message in errors:
+        typer.echo(f"  {message}", err=True)
+    typer.echo("Check the file with 'phentrieve config validate'.", err=True)
+    raise typer.Exit(code=1)
 
 
 class _LazyRootGroup(TyperGroup):
@@ -135,6 +154,16 @@ class _LazyRootGroup(TyperGroup):
             ),
         ),
     ]
+
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        name, command, rest = super().resolve_command(ctx, args)
+        # Help and the `config` group must work with a broken phentrieve.yaml.
+        asks_for_help = not set(rest).isdisjoint(ctx.help_option_names)
+        if not (ctx.resilient_parsing or asks_for_help or name == "config"):
+            _exit_on_invalid_config()
+        return name, command, rest
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         names = super().list_commands(ctx)
@@ -289,7 +318,7 @@ app.add_typer(
 app.add_typer(
     config_commands.config_app,
     name="config",
-    help="Inspect and validate phentrieve.yaml configuration profiles.",
+    help="Inspect and validate phentrieve.yaml configuration.",
 )
 
 # Main command for query

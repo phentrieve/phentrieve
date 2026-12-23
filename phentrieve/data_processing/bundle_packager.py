@@ -29,10 +29,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from phentrieve.config import (
     DEFAULT_HPO_DB_FILENAME,
+    DEFAULT_MULTI_VECTOR,
     HPO_VERSION,
     VectorStoreConfig,
 )
 from phentrieve.data_processing.bundle_manifest import (
+    BundleInstallError,
     BundleManifest,
     EmbeddingModelInfo,
     compute_directory_checksum,
@@ -43,7 +45,10 @@ from phentrieve.data_processing.release_contract import DataReleaseSpec
 from phentrieve.utils import (
     generate_collection_name,
     get_default_data_dir,
+    get_default_index_dir,
+    list_index_collections,
     path_is_link,
+    resolve_data_path,
 )
 
 _SQLITE_HEADER = b"SQLite format 3\x00"
@@ -116,6 +121,7 @@ def create_bundle(
         ValueError: If model index doesn't exist
     """
     # Resolve paths
+    explicit_data_dir = data_dir
     data_dir = data_dir or get_default_data_dir()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -143,13 +149,13 @@ def create_bundle(
     # Handle embedding model
     index_base_dir = None
     if model_name:
-        index_base_dir = data_dir / "indexes"
         base_collection_name = generate_collection_name(model_name)
         # Multi-vector collections have "_multi" suffix
         collection_name = (
             f"{base_collection_name}_multi" if multi_vector else base_collection_name
         )
         index_type_str = "multi-vector" if multi_vector else "single-vector"
+        index_base_dir = _source_index_dir(explicit_data_dir, collection_name)
 
         # ChromaDB stores all collections in a single directory with chroma.sqlite3
         chroma_db_path = index_base_dir / "chroma.sqlite3"
@@ -234,6 +240,7 @@ def create_bundle(
             if snapshot_chroma_sqlite:
                 chroma_dest = indexes_dest / "chroma.sqlite3"
                 _copy_sqlite_or_file(chroma_src, chroma_dest)
+                _keep_only_collection(indexes_dest, collection_name)
             manifest.checksums["indexes/"] = compute_directory_checksum(indexes_dest)
             logger.info(f"Added ChromaDB index for model: {model_name}")
 
@@ -266,6 +273,149 @@ def create_bundle(
         )
 
         return bundle_path
+
+
+def _source_index_dir(data_dir: Path | None, collection_name: str) -> Path:
+    """Index directory to read: next to an explicit data dir, else the active one."""
+    if data_dir is not None:
+        return data_dir / "indexes"
+    return resolve_data_path(
+        None,
+        "index_dir",
+        lambda: get_default_index_dir(collection_name),
+        ensure_exists=False,
+    )
+
+
+def _open_client(index_dir: Path) -> Any:
+    """Open a Chroma client on a directory, for work on several collections."""
+    import chromadb
+
+    config = VectorStoreConfig(path=str(index_dir), collection_name="_bundle")
+    return chromadb.PersistentClient(
+        path=str(index_dir), settings=config.to_chromadb_settings()
+    )
+
+
+def _keep_only_collection(index_dir: Path, collection_name: str) -> None:
+    """Remove every other collection from a staged copy of an index directory."""
+    others = list_index_collections(index_dir) - {collection_name}
+    if not others:
+        return
+    logger.info("Leaving out other collections: %s", ", ".join(sorted(others)))
+    client = _open_client(index_dir)
+    try:
+        for collection in client.list_collections():
+            name = _collection_name(collection)
+            if name != collection_name:
+                client.delete_collection(name)
+    finally:
+        client.close()
+    for name in others:
+        for suffix in _FLAT_SIDECAR_SUFFIXES:
+            (index_dir / f"{name}{suffix}").unlink(missing_ok=True)
+
+    # Chroma leaves the vector files of deleted collections behind, and SQLite
+    # keeps the deleted documents in free pages until VACUUM.
+    connection = sqlite3.connect(str(index_dir / _CHROMA_SQLITE_FILENAME))
+    try:
+        segments = {row[0] for row in connection.execute("SELECT id FROM segments")}
+        connection.execute("VACUUM")
+    finally:
+        connection.close()
+    for path in index_dir.iterdir():
+        if path.is_dir() and path.name not in segments:
+            shutil.rmtree(path)
+
+
+def refuse_collection_loss(index_dir: Path, bundle_collections: set[str]) -> None:
+    """Raise if installing a bundle would delete collections it does not contain."""
+    try:
+        lost = list_index_collections(index_dir) - bundle_collections
+    except sqlite3.OperationalError as error:
+        raise BundleInstallError(
+            f"The vector index in {index_dir} is in use ({error}). Stop the process "
+            "that uses it and try again."
+        ) from error
+    if lost:
+        raise BundleInstallError(
+            f"Installing this bundle would delete other vector indexes in "
+            f"{index_dir}: {', '.join(sorted(lost))}. Use --force to replace them, "
+            "or --data-dir to install the bundle elsewhere."
+        )
+
+
+def write_local_manifest(
+    data_dir: Path, index_dir: Path, collection_name: str
+) -> BundleManifest | None:
+    """Describe a locally built installation in ``<data_dir>/manifest.json``.
+
+    The Docker entrypoint compares its ``hpo_version`` with that of the mounted
+    data, and benchmarks verify its checksums. The manifest names one collection:
+    the one it already names if that still exists, otherwise ``collection_name``.
+
+    Returns None without writing anything if the index is not part of
+    ``data_dir``, or if the database or the collection is missing.
+    """
+    from phentrieve.retrieval.model_policy import lookup_release_model_spec
+
+    db_path = data_dir / DEFAULT_HPO_DB_FILENAME
+    if index_dir.resolve() != (data_dir / "indexes").resolve() or not db_path.is_file():
+        return None
+    installed = list_index_collections(index_dir)
+    if collection_name not in installed:
+        return None
+
+    manifest_path = data_dir / "manifest.json"
+    manifest = BundleManifest(created_by="phentrieve index build")
+    _populate_manifest_from_db(manifest, db_path)
+    try:
+        previous = BundleManifest.load(manifest_path).model
+    except (OSError, ValueError, TypeError, AttributeError):  # absent or unusable
+        previous = None
+    if previous is not None:
+        named = generate_collection_name(previous.name)
+        named = f"{named}_multi" if previous.multi_vector else named
+        collection_name = named if named in installed else collection_name
+
+    with _open_collection(index_dir, collection_name) as collection:
+        metadata = cast(Any, collection).metadata or {}
+    model_name = str(metadata.get("model") or "")
+    release = lookup_release_model_spec(model_name)
+    manifest.model = EmbeddingModelInfo.from_model_name(
+        model_name,
+        dimension=int(metadata.get("dimension") or 0),
+        multi_vector=metadata.get("index_type") == "multi_vector",
+        revision=str(metadata.get("model_revision") or ""),
+        trust_remote_code=release.trust_remote_code if release else False,
+        code_revision=release.code_revision if release else None,
+    )
+    manifest.add_file_checksum(db_path)
+    checksum = compute_directory_checksum(index_dir)
+    manifest.checksums["indexes/"] = checksum
+    manifest.save(manifest_path)
+    _record_stable_checksum(data_dir, "indexes/", checksum, index_dir)
+    return manifest
+
+
+def refresh_manifest_database(data_dir: Path) -> bool:
+    """Update the database checksum in an existing manifest after a rebuild.
+
+    Returns False if the manifest describes an index of another HPO release. It
+    is left alone then: it is replaced when the index is rebuilt.
+    """
+    manifest_path = data_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return True
+    manifest = BundleManifest.load(manifest_path)
+    indexed_version = manifest.hpo_version
+    db_path = data_dir / DEFAULT_HPO_DB_FILENAME
+    _populate_manifest_from_db(manifest, db_path)
+    if manifest.hpo_version != indexed_version:
+        return False
+    manifest.add_file_checksum(db_path)
+    manifest.save(manifest_path)
+    return True
 
 
 def _populate_manifest_from_db(manifest: BundleManifest, db_path: Path) -> None:
@@ -493,23 +643,27 @@ def extract_bundle(
     bundle_path: Path,
     target_dir: Path,
     verify_checksums: bool = True,
+    force: bool = False,
 ) -> BundleManifest:
     """
     Extract a bundle to target directory atomically via a staging directory.
 
     Extraction and checksum verification run inside a sibling staging directory
     before replacing live files so a corrupt archive or failed upgrade never
-    corrupts existing data.
+    corrupts existing data. The bundle replaces the whole ``indexes`` directory,
+    so it is refused if that would delete collections the bundle does not contain.
 
     Args:
         bundle_path: Path to bundle tar.gz file
         target_dir: Directory to extract to
         verify_checksums: Verify file checksums after extraction
+        force: Replace the indexes even if other collections are deleted
 
     Returns:
         Manifest from extracted bundle
 
     Raises:
+        BundleInstallError: If other collections would be deleted
         ValueError: If checksum verification fails
     """
     target_dir = Path(target_dir)
@@ -534,6 +688,12 @@ def extract_bundle(
 
         if verify_checksums:
             _verify_bundle_checksums(manifest, staging_dir)
+
+        staged_indexes = staging_dir / "indexes"
+        if staged_indexes.is_dir() and not force:
+            refuse_collection_loss(
+                target_dir / "indexes", list_index_collections(staged_indexes)
+            )
 
         backup_dir = Path(
             tempfile.mkdtemp(prefix=".bundle_backup_", dir=str(target_dir))
@@ -836,20 +996,23 @@ def _verify_bundle_checksums(
 
 def list_available_bundles(
     data_dir: Path | None = None,
-) -> list[dict[str, str | None]]:
+) -> list[dict[str, Any]]:
     """
     List available bundles that can be created from local data.
+
+    A model with both a single-vector and a multi-vector index is listed twice.
 
     Args:
         data_dir: Data directory to check
 
     Returns:
-        List of bundle info dicts with model_name, model_slug, status
+        List of bundle info dicts with model_name, model_slug, multi_vector, status
     """
     from phentrieve.config import BENCHMARK_MODELS
 
-    data_dir = data_dir or get_default_data_dir()
-    index_base_dir = data_dir / "indexes"
+    index_base_dir = _source_index_dir(
+        data_dir, generate_collection_name(BENCHMARK_MODELS[0])
+    )
 
     existing_collections: set[str] | None = None
     if (index_base_dir / "chroma.sqlite3").exists():
@@ -879,19 +1042,28 @@ def list_available_bundles(
 
     # Check each benchmark model against the single collection snapshot
     for model_name in BENCHMARK_MODELS:
-        collection_name = generate_collection_name(model_name)
-        if existing_collections is not None:
-            has_collection = collection_name in existing_collections
-        else:
-            has_collection = _verify_collection_exists(index_base_dir, collection_name)
-
-        bundles.append(
-            {
-                "model_name": model_name,
-                "model_slug": get_model_slug(model_name),
-                "status": "ready" if has_collection else "missing_index",
-                "index_path": str(index_base_dir) if has_collection else None,
-            }
-        )
+        base_name = generate_collection_name(model_name)
+        ready = [
+            multi_vector
+            for multi_vector, name in (
+                (False, base_name),
+                (True, f"{base_name}_multi"),
+            )
+            if (
+                name in existing_collections
+                if existing_collections is not None
+                else _verify_collection_exists(index_base_dir, name)
+            )
+        ]
+        for multi_vector in ready or [DEFAULT_MULTI_VECTOR]:
+            bundles.append(
+                {
+                    "model_name": model_name,
+                    "model_slug": get_model_slug(model_name),
+                    "multi_vector": multi_vector,
+                    "status": "ready" if ready else "missing_index",
+                    "index_path": str(index_base_dir) if ready else None,
+                }
+            )
 
     return bundles

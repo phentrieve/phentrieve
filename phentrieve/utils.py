@@ -6,16 +6,19 @@ package for tasks like file handling, string processing, and configuration.
 """
 
 import functools
-import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import yaml
+
+from phentrieve.config_schema import ConfigCheck, check_config
 
 try:
     from langdetect import DetectorFactory, LangDetectException, detect
@@ -254,13 +257,69 @@ def get_default_data_dir() -> Path:
     return get_user_config_dir() / "data"
 
 
-def get_default_index_dir() -> Path:
+def list_index_collections(index_dir: Path) -> set[str]:
+    """Return the names of the vector collections stored in an index directory.
+
+    Reads ``chroma.sqlite3`` directly and read-only, because opening the
+    directory with a Chroma client writes to it. Returns an empty set when there
+    is no readable index.
+
+    Raises:
+        sqlite3.OperationalError: If the database is locked, since "no
+            collections" would then be a wrong answer.
+    """
+    names = {
+        path.name.removesuffix(".vectors.npy")
+        for path in index_dir.glob("*.vectors.npy")
+    }
+    database = index_dir / "chroma.sqlite3"
+    if not database.is_file():
+        return names
+    try:
+        connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = connection.execute("SELECT name FROM collections").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.DatabaseError as error:
+        if "locked" in str(error) or "busy" in str(error):
+            raise
+        logger.warning("Could not read collections from %s: %s", database, error)
+        return names
+    return names | {str(name) for (name,) in rows}
+
+
+def _has_index(index_dir: Path) -> bool:
+    return (index_dir / "chroma.sqlite3").is_file() or any(
+        index_dir.glob("*.vectors.npy")
+    )
+
+
+@functools.lru_cache(maxsize=8)
+def _warn_legacy_index_dir(legacy_dir: Path, current_dir: Path) -> None:
+    """Warn once per process that indexes are read from the old default path."""
+    logger.warning(
+        "Using vector indexes in the old default location %s. The default is now "
+        "%s: move the indexes there, or set 'index_dir' in phentrieve.yaml.",
+        legacy_dir,
+        current_dir,
+    )
+
+
+def get_default_index_dir(collection_name: str | None = None) -> Path:
     """Gets the default path for storing ChromaDB indexes.
 
-    Prioritizes environment variables in this order:
+    Prioritizes sources in this order:
     1. PHENTRIEVE_INDEX_DIR - specific index directory
     2. PHENTRIEVE_DATA_ROOT_DIR/indexes - subfolder of root data directory
-    3. User home directory fallback (~/.phentrieve/hpo_chroma_index)
+    3. <data directory>/indexes, where 'data download' installs bundles
+
+    Earlier versions used ~/.phentrieve/hpo_chroma_index instead of (3). Indexes
+    that exist there keep working, with a warning.
+
+    Args:
+        collection_name: Collection about to be opened. When given, the
+            directory that holds it wins if both locations have indexes.
     """
     # Check for specific index directory environment variable
     env_specific = os.getenv("PHENTRIEVE_INDEX_DIR")
@@ -272,8 +331,21 @@ def get_default_index_dir() -> Path:
     if env_root:
         return Path(env_root) / "indexes"
 
-    # Fallback to user config directory
-    return get_user_config_dir() / "hpo_chroma_index"
+    current_dir = get_default_data_dir() / "indexes"
+    legacy_dir = get_user_config_dir() / "hpo_chroma_index"
+    if not _has_index(legacy_dir):
+        return current_dir
+    if (
+        collection_name is not None
+        and _has_index(current_dir)
+        and (
+            collection_name in list_index_collections(current_dir)
+            or collection_name not in list_index_collections(legacy_dir)
+        )
+    ):
+        return current_dir
+    _warn_legacy_index_dir(legacy_dir, current_dir)
+    return legacy_dir
 
 
 def get_default_results_dir() -> Path:
@@ -299,29 +371,44 @@ def get_default_results_dir() -> Path:
 
 
 @functools.lru_cache(maxsize=1)  # Cache the config for a single run
-def load_user_config() -> dict:
-    """Loads the user configuration from the YAML file."""
+def load_user_config() -> dict[str, Any]:
+    """Load the user configuration from the YAML file.
+
+    Never raises, because it runs while ``phentrieve.config`` is imported.
+    Invalid settings are logged and left out, so their defaults apply; see
+    :func:`get_config_check` for the list of problems.
+    """
+    global _last_config_check
+    _last_config_check = ConfigCheck()
     config_path = get_config_file_path()
-    config = {}
-    if config_path and config_path.exists():
-        try:
-            with open(config_path) as f:
-                config = yaml.safe_load(f)
-            if not isinstance(config, dict):
-                logging.warning(
-                    f"Config file {config_path} is not a valid dictionary. "
-                    f"Using defaults."
-                )
-                config = {}
-            logging.info(f"Loaded user configuration from {config_path}")
-        except Exception as e:
-            logging.warning(
-                f"Could not load user config file {config_path}: {e}. Using defaults."
-            )
-            config = {}
-    else:
-        logging.debug(f"User config file not found at {config_path}. Using defaults.")
-    return config if config else {}  # Ensure returning dict
+    if config_path is None:
+        logger.debug("No user config file found. Using defaults.")
+        return {}
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            _last_config_check = check_config(yaml.safe_load(f))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        _last_config_check.errors.append(f"The file could not be read: {e}")
+    for message in _last_config_check.warnings:
+        logger.warning("%s: %s", config_path, message)
+    if _last_config_check.errors:
+        logger.error(
+            "Ignoring invalid settings in %s: %s",
+            config_path,
+            "; ".join(_last_config_check.errors),
+        )
+    logger.debug("Loaded user configuration from %s", config_path)
+    return _last_config_check.data
+
+
+# Result of the most recent load_user_config() run.
+_last_config_check = ConfigCheck()
+
+
+def get_config_check() -> ConfigCheck:
+    """Return the settings, errors and warnings of the active config file."""
+    load_user_config()
+    return _last_config_check
 
 
 _CONFIG_KEY_ENV_MAP: dict[str, tuple[str, str | None]] = {
@@ -341,7 +428,7 @@ def resolve_data_path(
     # 1. CLI Argument
     if cli_path:
         path = Path(cli_path).expanduser().resolve()
-        logging.debug(f"Using path from CLI arg '{cli_path}': {path}")
+        logger.debug(f"Using path from CLI arg '{cli_path}': {path}")
         if ensure_exists:
             os.makedirs(path, exist_ok=True)
         return path
@@ -358,7 +445,7 @@ def resolve_data_path(
             env_path = Path(env_root) / root_subdir if root_subdir else Path(env_root)
         if env_path is not None:
             path = env_path.expanduser().resolve()
-            logging.debug(f"Using path from environment for '{config_key}': {path}")
+            logger.debug(f"Using path from environment for '{config_key}': {path}")
             if ensure_exists:
                 os.makedirs(path, exist_ok=True)
             return path
@@ -369,12 +456,12 @@ def resolve_data_path(
         path_str = user_config[config_key]
         if isinstance(path_str, str):
             path = Path(path_str).expanduser().resolve()
-            logging.debug(f"Using path from config file key '{config_key}': {path}")
+            logger.debug(f"Using path from config file key '{config_key}': {path}")
             if ensure_exists:
                 os.makedirs(path, exist_ok=True)
             return path
         else:
-            logging.warning(
+            logger.warning(
                 f"Invalid path value '{path_str}' for key '{config_key}' "
                 f"in config file. Using default."
             )
@@ -385,21 +472,21 @@ def resolve_data_path(
         path = (
             Path(result).resolve() if result else Path.cwd()
         )  # Call function to get Path object
-        logging.debug(
+        logger.debug(
             f"Using default path from function {default_func.__name__}: {path}"
         )
         if ensure_exists:
             try:
                 os.makedirs(path, exist_ok=True)
             except OSError as e:
-                logging.error(f"Could not create default directory {path}: {e}")
+                logger.error(f"Could not create default directory {path}: {e}")
                 raise OSError(
                     f"Failed to establish default data directory: {path}"
                 ) from e
         return path
 
     # Fallback
-    logging.error(
+    logger.error(
         "Could not resolve data path: No CLI arg, config key, "
         "or default function provided."
     )
@@ -489,61 +576,6 @@ def normalize_id(term_id: str) -> str:
         return term_id
     # Return as-is for other formats (which may not be valid HPO IDs)
     return term_id
-
-
-def load_translation_text(hpo_id: str, translation_dir: str) -> str | None:
-    """
-    Load translation text for a given HPO ID from a JSON file.
-
-    The function extracts the translated label and synonyms in the target language
-    (not the original English terms).
-
-    Args:
-        hpo_id: HPO ID (e.g., "HP:0004241")
-        translation_dir: Path to directory containing translation JSON files
-
-    Returns:
-        Formatted translation text or None if not found/error
-        Format: "[Translated Label]. Synonyms: [Synonym 1]; [Synonym 2]; ..."
-    """
-    # Convert HPO ID format from HP:NNNNNNN to HP_NNNNNNN for filename
-    file_id = hpo_id.replace(":", "_")
-    json_path = os.path.join(translation_dir, f"{file_id}.json")
-
-    if not os.path.exists(json_path):
-        logger.warning(f"Translation file not found for {hpo_id} at {json_path}")
-        return None
-
-    try:
-        with open(json_path, encoding="utf-8") as f:
-            translation_data = json.load(f)
-
-        # Extract translated label (required field)
-        translated_label = str(translation_data.get("lbl", ""))
-        if not translated_label:
-            logger.warning(f"Missing label in translation for {hpo_id}")
-            return None
-
-        # Get translated synonyms if available (optional field)
-        translated_synonyms: list[str] = []
-        if "meta" in translation_data and "synonyms" in translation_data["meta"]:
-            # Extract ONLY the translated synonym values ("val" field)
-            for syn in translation_data["meta"]["synonyms"]:
-                if "val" in syn:
-                    translated_synonyms.append(str(syn["val"]))
-
-        # Construct the combined translation text
-        result: str = translated_label
-        if translated_synonyms:
-            # Add synonyms separated by semicolons
-            synonyms_text = "; ".join(translated_synonyms)
-            result += f". Synonyms: {synonyms_text}"
-
-        return result
-
-    except (OSError, json.JSONDecodeError) as e:
-        logger.error(f"Error loading translation for {hpo_id}: {str(e)}")
-        return None
 
 
 SUPPORTED_DETECTION_LANGUAGES: frozenset[str] = frozenset(

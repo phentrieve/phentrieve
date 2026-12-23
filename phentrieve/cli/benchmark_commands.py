@@ -11,6 +11,12 @@ from rich.table import Table
 
 from phentrieve.benchmark.extraction_cli import app as extraction_app
 from phentrieve.benchmark.llm_cli import app as llm_app
+from phentrieve.config import (
+    DEFAULT_AGGREGATION_STRATEGY,
+    DEFAULT_MULTI_VECTOR,
+    DEFAULT_SIMILARITY_FORMULA,
+    DEFAULT_SIMILARITY_THRESHOLD,
+)
 from phentrieve.retrieval.aggregation import AggregationStrategy
 
 _AGGREGATION_STRATEGY_CHOICES = ", ".join(
@@ -53,7 +59,7 @@ def run_benchmarks(
     ] = False,
     similarity_threshold: Annotated[
         float, typer.Option("--similarity-threshold", help="Minimum similarity score")
-    ] = 0.1,
+    ] = DEFAULT_SIMILARITY_THRESHOLD,
     cpu: Annotated[
         bool, typer.Option("--cpu", help="Force CPU usage even if GPU is available")
     ] = False,
@@ -86,7 +92,11 @@ def run_benchmarks(
         ),
     ] = False,
     create_sample: Annotated[
-        bool, typer.Option("--create-sample", help="Create a sample test dataset")
+        bool,
+        typer.Option(
+            "--create-sample",
+            help="Create a sample dataset if the test file does not exist",
+        ),
     ] = False,
     trust_remote_code: Annotated[
         bool,
@@ -100,14 +110,17 @@ def run_benchmarks(
             "--similarity-formula",
             help="Formula for similarity calculation (hybrid or simple_resnik_like)",
         ),
-    ] = "hybrid",
+    ] = DEFAULT_SIMILARITY_FORMULA,
     multi_vector: Annotated[
         bool,
         typer.Option(
-            "--multi-vector",
-            help="Use multi-vector index with component-level aggregation",
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Benchmark the multi-vector index with component-level aggregation, "
+                "or the single-vector index"
+            ),
         ),
-    ] = False,
+    ] = DEFAULT_MULTI_VECTOR,
     aggregation_strategy: Annotated[
         str,
         typer.Option(
@@ -115,7 +128,7 @@ def run_benchmarks(
             "-A",
             help=f"Multi-vector aggregation strategy: {_AGGREGATION_STRATEGY_CHOICES}",
         ),
-    ] = "label_synonyms_max",
+    ] = DEFAULT_AGGREGATION_STRATEGY,
     debug: Annotated[
         bool, typer.Option("--debug", help="Enable debug logging")
     ] = False,
@@ -181,7 +194,27 @@ def run_benchmarks(
         for result in completed_results:
             if result.get("run_dir"):
                 typer.echo(f"Results: {result['run_dir']}")
-        if isinstance(results, list):
+        incomplete = [
+            result
+            for result in completed_results
+            if result.get("status", "complete") != "complete"
+        ]
+        for result in incomplete:
+            typer.secho(
+                f"Benchmark of {result.get('model_name', 'unknown model')} is "
+                f"{result['status']}: {result.get('failed_cases', 'unknown number of')} "
+                "case(s) failed. Its scores are not comparable to complete runs.",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+        if all(result.get("status") == "failed" for result in completed_results):
+            raise typer.Exit(code=1)
+        if incomplete:
+            typer.echo(
+                f"{len(completed_results) - len(incomplete)} of "
+                f"{len(completed_results)} benchmarks completed."
+            )
+        elif isinstance(results, list):
             typer.secho(
                 f"Benchmark completed successfully for {len(results)} models!",
                 fg=typer.colors.GREEN,
@@ -342,7 +375,7 @@ def compare_vector_modes(
     ] = None,
     similarity_threshold: Annotated[
         float, typer.Option("--similarity-threshold", help="Minimum similarity score")
-    ] = 0.1,
+    ] = DEFAULT_SIMILARITY_THRESHOLD,
     cpu: Annotated[
         bool, typer.Option("--cpu", help="Force CPU usage even if GPU is available")
     ] = False,
@@ -411,6 +444,7 @@ def compare_vector_modes(
     # Build base kwargs
     base_kwargs: dict = {
         "similarity_threshold": similarity_threshold,
+        "similarity_formula": DEFAULT_SIMILARITY_FORMULA,
         "cpu": cpu,
         "debug": debug,
     }
@@ -500,7 +534,8 @@ def _display_vector_comparison(results: list[dict]) -> None:
         hr3 = result.get("avg_hit_rate_dense@3", 0)
         hr5 = result.get("avg_hit_rate_dense@5", 0)
         hr10 = result.get("avg_hit_rate_dense@10", 0)
-        ont_sim = result.get("avg_max_ont_similarity_dense@1", 0)
+        # Absent when the HPO graph data needed to compute it is missing
+        ont_sim = result.get("avg_max_ont_similarity_dense@1")
 
         # Highlight best MRR
         mrr_str = (
@@ -515,7 +550,7 @@ def _display_vector_comparison(results: list[dict]) -> None:
             f"{hr3:.4f}",
             f"{hr5:.4f}",
             f"{hr10:.4f}",
-            f"{ont_sim:.4f}",
+            "n/a" if ont_sim is None else f"{ont_sim:.4f}",
         )
 
     console.print(table)

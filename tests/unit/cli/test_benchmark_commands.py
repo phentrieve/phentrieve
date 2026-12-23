@@ -65,7 +65,7 @@ class TestRunBenchmarks:
         assert call_kwargs["debug"] is True
 
         # Check success message
-        mock_secho.assert_called_once()
+        assert mock_secho.call_count == 2  # index mode, then success
         success_call = mock_secho.call_args
         assert "completed successfully" in success_call.args[0]
         assert success_call.kwargs["fg"] == typer.colors.GREEN

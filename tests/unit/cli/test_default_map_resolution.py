@@ -90,7 +90,7 @@ class TestDefaultMapResolution:
         assert result.exit_code == 0, result.output
 
         # Language intentionally has no constant fallback so auto-detection
-        # remains active when neither a profile nor YAML sets default_language.
+        # remains active when no profile sets a language.
         assert captured["language"] is None
         assert captured["language_param_source"] == ParameterSource.DEFAULT
         assert "language" not in captured["sources"]
@@ -106,14 +106,16 @@ class TestDefaultMapResolution:
 
     def test_yaml_value_when_no_profile_no_flag(self, monkeypatch, tmp_path):
         """Top-level YAML supplies a value; no profile preset, no flag.
-        Expectation: language comes from YAML, sidecar shows yaml: label,
-        ParameterSource is DEFAULT_MAP.
+        Expectation: the value comes from YAML, sidecar shows yaml: label,
+        ParameterSource is DEFAULT_MAP. ``default_language`` is the exception:
+        it is the fallback for failed detection, not an implicit --language.
         """
         yaml_path = tmp_path / "phentrieve.yaml"
         yaml_path.write_text(
             textwrap.dedent(
                 """\
                 default_language: it
+                default_top_k: 7
                 """
             )
         )
@@ -125,9 +127,11 @@ class TestDefaultMapResolution:
         result = runner.invoke(_make_app(captured), ["cmd"])
         assert result.exit_code == 0, result.output
 
-        assert captured["language"] == "it"
-        assert captured["language_param_source"] == ParameterSource.DEFAULT_MAP
-        assert captured["sources"]["language"] == "yaml:default_language"
+        assert captured["num_results"] == 7
+        assert captured["num_results_param_source"] == ParameterSource.DEFAULT_MAP
+        assert captured["sources"]["num_results"] == "yaml:default_top_k"
+        assert captured["language"] is None
+        assert "language" not in captured["sources"]
 
     def test_profile_value_beats_yaml(self, monkeypatch, tmp_path):
         """A user profile sets language=de while YAML says it.

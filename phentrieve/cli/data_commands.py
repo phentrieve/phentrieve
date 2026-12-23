@@ -12,6 +12,9 @@ from typing import Annotated
 
 import typer
 
+from phentrieve.cli.utils import active_index_dir, warn_if_index_unused
+from phentrieve.config import DEFAULT_MULTI_VECTOR
+
 # Create the Typer app for this command group
 app = typer.Typer()
 
@@ -39,7 +42,11 @@ def prepare_hpo_data(
         str | None,
         typer.Option(
             "--hpo-version",
-            help="HPO version to download (e.g., 'v2025-11-24'). Default: fetch latest from GitHub.",
+            help=(
+                "HPO version to prepare (e.g., 'v2025-11-24' or 'latest'). Default: "
+                "use an existing hp.json, else download the version configured in "
+                "phentrieve.yaml (latest if none)."
+            ),
         ),
     ] = None,
     hpo_sha256: Annotated[
@@ -55,8 +62,9 @@ def prepare_hpo_data(
     Downloads the HPO ontology data, extracts terms, and precomputes
     graph properties needed for similarity calculations.
 
-    By default, fetches the latest HPO version from GitHub. Use --hpo-version
-    to specify a particular version (e.g., --hpo-version v2025-11-24).
+    An hp.json that is already in the data directory is used without network
+    access. Use --hpo-version to switch to another version (e.g., --hpo-version
+    v2025-11-24 or latest), or --force to download again.
     Use --hpo-sha256 with a pinned version to verify the source artifact.
 
     By default, obsolete HPO terms are filtered out to prevent retrieval
@@ -67,7 +75,7 @@ def prepare_hpo_data(
 
     setup_logging_cli(debug=debug)
 
-    version_msg = f" (version: {hpo_version})" if hpo_version else " (latest)"
+    version_msg = f" (version: {hpo_version})" if hpo_version else ""
     typer.echo(f"Starting HPO data preparation{version_msg}...")
     if include_obsolete:
         typer.echo("Note: Including obsolete terms (--include-obsolete flag set)")
@@ -85,9 +93,34 @@ def prepare_hpo_data(
         typer.secho(
             "HPO data preparation completed successfully!", fg=typer.colors.GREEN
         )
+        _refresh_manifest(data_dir)
     else:
         typer.secho("HPO data preparation failed.", fg=typer.colors.RED)
         raise typer.Exit(code=1)
+
+
+def _refresh_manifest(data_dir: str | None) -> None:
+    """Keep an existing manifest.json true after the database was rebuilt."""
+    from phentrieve.data_processing.bundle_packager import refresh_manifest_database
+    from phentrieve.utils import get_default_data_dir, resolve_data_path
+
+    target_dir = resolve_data_path(data_dir, "data_dir", get_default_data_dir)
+    try:
+        index_is_current = refresh_manifest_database(target_dir)
+    except (OSError, ValueError) as error:
+        typer.secho(
+            f"Warning: could not update manifest.json: {error}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        return
+    if not index_is_current:
+        typer.secho(
+            "Warning: the vector index was built for another HPO release. Rebuild it "
+            "with 'phentrieve index build --recreate'.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
 
 @app.command("prepare-diseases")
@@ -230,8 +263,21 @@ def download_bundle(
         typer.Option("--skip-verify", help="Skip checksum verification"),
     ] = False,
     multi_vector: Annotated[
+        bool | None,
+        typer.Option(
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Download a multi-vector or a single-vector bundle. Default: the "
+                "index type that 'query' and 'text' read, or whichever is published."
+            ),
+        ),
+    ] = None,
+    force: Annotated[
         bool,
-        typer.Option("--multi-vector", help="Download a multivector bundle"),
+        typer.Option(
+            "--force",
+            help="Install even if other vector indexes in the data directory are deleted",
+        ),
     ] = False,
     debug: Annotated[
         bool, typer.Option("--debug", help="Enable debug logging")
@@ -240,7 +286,8 @@ def download_bundle(
     """Download pre-built HPO data bundle from GitHub Releases.
 
     Pre-built bundles contain the HPO database and pre-computed vector indexes
-    for faster setup (Issue #117).
+    for faster setup (Issue #117). A bundle replaces the whole indexes directory;
+    if that would delete the index of another model, --force is required.
 
     Available models: biolord (default), bge-m3, labse, and others.
 
@@ -252,7 +299,12 @@ def download_bundle(
         download_and_extract_bundle,
         find_bundle,
     )
-    from phentrieve.utils import setup_logging_cli
+    from phentrieve.data_processing.bundle_manifest import BundleInstallError
+    from phentrieve.utils import (
+        generate_collection_name,
+        get_default_data_dir,
+        setup_logging_cli,
+    )
 
     setup_logging_cli(debug=debug)
 
@@ -261,11 +313,20 @@ def download_bundle(
     )
 
     # Find bundle first to show info
-    bundle = find_bundle(
-        model_name=model,
-        hpo_version=hpo_version,
-        multi_vector=multi_vector,
-    )
+    bundle = None
+    for candidate in (
+        (DEFAULT_MULTI_VECTOR, not DEFAULT_MULTI_VECTOR)
+        if multi_vector is None
+        else (multi_vector,)
+    ):
+        bundle = find_bundle(
+            model_name=model,
+            hpo_version=hpo_version,
+            multi_vector=candidate,
+        )
+        if bundle:
+            multi_vector = candidate
+            break
     if not bundle:
         typer.secho(
             "No matching bundle found. Try 'phentrieve data list-bundles' to see available bundles.",
@@ -283,14 +344,19 @@ def download_bundle(
     target_dir = Path(data_dir) if data_dir else None
 
     typer.echo("Starting download...")
-    manifest = download_and_extract_bundle(
-        model_name=model,
-        hpo_version=hpo_version,
-        target_data_dir=target_dir,
-        verify_checksums=not skip_verify,
-        progress_callback=progress_callback,
-        multi_vector=multi_vector,
-    )
+    try:
+        manifest = download_and_extract_bundle(
+            model_name=model,
+            hpo_version=hpo_version,
+            target_data_dir=target_dir,
+            verify_checksums=not skip_verify,
+            progress_callback=progress_callback,
+            multi_vector=bool(multi_vector),
+            force=force,
+        )
+    except BundleInstallError as error:
+        typer.secho(f"\nError: {error}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from error
 
     typer.echo("")  # Newline after progress
 
@@ -302,6 +368,11 @@ def download_bundle(
         )
         if manifest.model:
             typer.echo(f"  Model: {manifest.model.name}")
+            collection = generate_collection_name(manifest.model.name)
+            warn_if_index_unused(
+                (target_dir or get_default_data_dir()) / "indexes",
+                f"{collection}_multi" if manifest.model.multi_vector else collection,
+            )
     else:
         typer.secho("Download failed.", fg=typer.colors.RED)
         raise typer.Exit(code=1)
@@ -366,12 +437,18 @@ def data_status(
 
     Displays information about installed HPO data and bundles.
     """
-    from phentrieve.config import DEFAULT_HPO_DB_FILENAME
+    import sqlite3
+
+    from phentrieve.config import DEFAULT_HPO_DB_FILENAME, DEFAULT_MODEL
     from phentrieve.data_processing.bundle_downloader import (
         check_for_updates,
         get_installed_bundle_info,
     )
-    from phentrieve.utils import get_default_data_dir
+    from phentrieve.utils import (
+        generate_collection_name,
+        get_default_data_dir,
+        list_index_collections,
+    )
 
     target_dir = Path(data_dir) if data_dir else get_default_data_dir()
 
@@ -390,15 +467,21 @@ def data_status(
         typer.secho("✗ Database: Not found", fg=typer.colors.RED)
 
     # Check for indexes
-    index_dir = target_dir / "indexes"
-    if index_dir.exists():
-        indexes = list(index_dir.iterdir())
-        if indexes:
-            typer.secho(f"✓ Indexes: {len(indexes)} found", fg=typer.colors.GREEN)
-            for idx in indexes:
-                typer.echo(f"    • {idx.name}")
-        else:
-            typer.secho("○ Indexes: None built", fg=typer.colors.YELLOW)
+    index_dir = (
+        target_dir / "indexes"
+        if data_dir
+        else active_index_dir(generate_collection_name(DEFAULT_MODEL))
+    )
+    typer.echo(f"Index directory: {index_dir}")
+    try:
+        indexes = sorted(list_index_collections(index_dir))
+    except sqlite3.OperationalError as error:
+        typer.secho(f"✗ Indexes: {error}", fg=typer.colors.RED)
+        indexes = []
+    if indexes:
+        typer.secho(f"✓ Indexes: {len(indexes)} found", fg=typer.colors.GREEN)
+        for name in indexes:
+            typer.echo(f"    • {name}")
     else:
         typer.secho("○ Indexes: None built", fg=typer.colors.YELLOW)
 
@@ -449,10 +532,13 @@ def create_bundle_cmd(
     multi_vector: Annotated[
         bool,
         typer.Option(
-            "--multi-vector",
-            help="Bundle multi-vector index (separate vectors for label, synonyms, definition)",
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Bundle the multi-vector index (separate vectors for label, "
+                "synonyms, definition) or the single-vector index"
+            ),
         ),
-    ] = False,
+    ] = DEFAULT_MULTI_VECTOR,
     debug: Annotated[
         bool, typer.Option("--debug", help="Enable debug logging")
     ] = False,
@@ -460,14 +546,12 @@ def create_bundle_cmd(
     """Create a data bundle for distribution.
 
     Creates a tar.gz bundle containing the HPO database and pre-computed
-    vector indexes for a specific embedding model.
-
-    Use --multi-vector to bundle multi-vector indexes which provide separate
-    embeddings for labels, synonyms, and definitions for improved retrieval.
+    vector index of a specific embedding model. Indexes of other models are
+    left out.
 
     Examples:
         phentrieve data bundle create --model 'FremyCompany/BioLORD-2023-M'
-        phentrieve data bundle create -m 'BAAI/bge-m3' --multi-vector
+        phentrieve data bundle create -m 'BAAI/bge-m3' --no-multi-vector
         phentrieve data bundle create -m 'BAAI/bge-m3' -o ./my-bundles
     """
     from phentrieve.data_processing.bundle_packager import create_bundle
@@ -529,9 +613,10 @@ def list_local_bundles(
         status = bundle["status"]
         model_slug = bundle["model_slug"]
         model_name = bundle["model_name"]
+        index_type = "multi-vector" if bundle["multi_vector"] else "single-vector"
 
         if status == "ready":
-            typer.secho(f"✓ {model_slug}", fg=typer.colors.GREEN)
+            typer.secho(f"✓ {model_slug} ({index_type})", fg=typer.colors.GREEN)
             typer.echo(f"    {model_name}")
         elif status == "missing_db":
             typer.secho(f"✗ {model_slug}", fg=typer.colors.RED)

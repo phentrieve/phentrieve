@@ -321,7 +321,11 @@ class HPODatabase:
         return len(aliases)
 
     def load_alias_map(self) -> dict[str, str]:
-        """Return ``{alias_id: canonical_id}`` or ``{}`` on legacy v1 databases."""
+        """Return ``{alias_id: canonical_id}``.
+
+        Databases built before the alias table existed give ``{}``. Any other
+        error is raised, because missing aliases would silently lose terms.
+        """
         try:
             with self._connection_scope() as conn:
                 cursor = conn.execute(
@@ -331,7 +335,9 @@ class HPODatabase:
                     sys.intern(row["alias_id"]): sys.intern(row["canonical_id"])
                     for row in cursor
                 }
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "no such table" not in str(error):
+                raise
             return {}
 
     def _deserialize_term_row(self, row: sqlite3.Row) -> dict[str, Any]:
