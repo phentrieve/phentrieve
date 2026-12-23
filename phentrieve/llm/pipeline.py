@@ -363,6 +363,8 @@ class _ModifierResolutionOutcome:
     request_count: int = 0
     phase2b_llm_requests: int = 0
     mapping_ran: bool = False
+    retrieval_failed: bool = False
+    failed_batches: int = 0
     trace: dict[str, Any] = field(default_factory=dict)
 
 
@@ -1033,6 +1035,14 @@ class TwoPhaseLLMPipeline:
                 phase_counts["modifier_phrases"] = modifier_outcome.modifier_phrases
                 phase_counts["modifier_local_matches"] = modifier_outcome.local_matches
                 phase_counts["modifier_llm_mapped"] = modifier_outcome.llm_mapped
+                # Findings are kept without the lost modifiers; the counts make
+                # that visible (see ``incomplete_extraction_signal``).
+                if modifier_outcome.retrieval_failed:
+                    phase_counts["modifier_retrieval_failed"] = 1
+                if modifier_outcome.failed_batches:
+                    phase_counts["modifier_failed_batches"] = (
+                        modifier_outcome.failed_batches
+                    )
                 if modifier_outcome.suppressed_double_encoding:
                     phase_counts["modifier_suppressed_double_encoding"] = (
                         modifier_outcome.suppressed_double_encoding
@@ -3118,6 +3128,8 @@ class TwoPhaseLLMPipeline:
                 exc,
             )
             outcome.phase2a_seconds = round(time.perf_counter() - phase2a_start, 6)
+            outcome.retrieval_failed = True
+            outcome.trace = {"retrieval_error": type(exc).__name__}
             return outcome
         candidates_by_phrase_key: dict[str, list[dict[str, Any]]] = {}
         warnings_by_phrase_key: dict[str, list[OntologyWarning]] = {}
@@ -3353,6 +3365,7 @@ class TwoPhaseLLMPipeline:
                     batch_usage.get("completion_tokens", 0) or 0
                 )
                 if batch_error is not None:
+                    outcome.failed_batches += 1
                     logger.warning(
                         "Modifier mapping batch failed; continuing without LLM "
                         "mappings for %d modifier(s): %s",
