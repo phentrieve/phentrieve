@@ -170,22 +170,20 @@ describe('QueryInterface (characterization)', () => {
     expect(wrapper.vm.aggregatedTermConfidence).toBe(0.75);
   });
 
-  it('renders the closed input for the forced processing mode', async () => {
+  it('keeps one multi-line input and only relabels it for the forced processing mode', async () => {
     const wrapper = await mountQueryInterface();
     const queryModeLabel = 'Phenotype query';
     const documentModeLabel = 'Research note';
 
     await setVmState(wrapper, { forceEndpointMode: 'query' });
 
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(false);
+    const input = wrapper.get('[data-testid="search-bar-container"] textarea').element;
     expect(wrapper.text()).toContain(queryModeLabel);
     expect(wrapper.text()).not.toContain(documentModeLabel);
 
     await setVmState(wrapper, { forceEndpointMode: 'textProcess' });
 
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(false);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(true);
+    expect(wrapper.get('[data-testid="search-bar-container"] textarea').element).toBe(input);
     expect(wrapper.text()).toContain(documentModeLabel);
     expect(wrapper.text()).not.toContain(queryModeLabel);
   });
@@ -203,8 +201,8 @@ describe('QueryInterface (characterization)', () => {
     await wrapper.find('[data-testid="mode-pill-text-process"]').trigger('click');
 
     expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(false);
+    expect(wrapper.find('.search-input--text-process').exists()).toBe(true);
+    expect(wrapper.find('.search-input--query').exists()).toBe(false);
   });
 
   it('uses a distinct shell class for full-text mode so textarea styling can diverge from query mode', async () => {
@@ -244,8 +242,8 @@ describe('QueryInterface (characterization)', () => {
     await wrapper.find('[data-testid="mode-pill-query"]').trigger('click');
 
     expect(wrapper.vm.forceEndpointMode).toBe('query');
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(false);
+    expect(wrapper.find('.search-input--query').exists()).toBe(true);
+    expect(wrapper.find('.search-input--text-process').exists()).toBe(false);
   });
 
   it('auto-switches to full-text mode for long text and shows a helper notice', async () => {
@@ -271,6 +269,29 @@ describe('QueryInterface (characterization)', () => {
 
     expect(wrapper.vm.forceEndpointMode).toBe(null);
     expect(wrapper.find('[data-testid="mode-auto-switch-notice"]').exists()).toBe(false);
+  });
+
+  it('sends the line breaks of a note pasted into the default field and keeps focus', async () => {
+    const wrapper = await mountQueryInterface();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    const input = wrapper.get('[data-testid="search-bar-container"] input, textarea').element;
+    input.focus();
+
+    const note = `Family history\nMother: epilepsy\n\nFindings\n${'Severe muscle weakness. '.repeat(6)}\nNo seizures`;
+    input.value = note;
+    input.dispatchEvent(new Event('input'));
+    await flushPromises();
+
+    expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
+    expect(document.activeElement).toBe(input);
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    );
+    await vi.waitFor(() => expect(PhentrieveService.processText).toHaveBeenCalledTimes(1));
+    expect(PhentrieveService.processText.mock.calls[0][0].text).toBe(note);
+    wrapper.unmount();
   });
 
   it('hydrates URL parameters and auto-submits once models finish loading', async () => {
