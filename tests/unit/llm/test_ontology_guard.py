@@ -137,12 +137,6 @@ def test_guard_counts_drops_across_proband_family_and_other(monkeypatch):
     assert dropped == 2
 
 
-def test_guard_reports_unavailable_graph(monkeypatch):
-    _guard_with_map(monkeypatch, {})
-
-    assert ontology_guard.guard_available() is False
-
-
 def test_missing_db_is_logged_as_error_once(monkeypatch, tmp_path, caplog):
     """Retries keep running, but only the first failure per path is an ERROR."""
     import logging

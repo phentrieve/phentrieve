@@ -127,11 +127,6 @@ def _ancestors_map() -> dict[str, frozenset[str]]:
     return loaded
 
 
-def guard_available() -> bool:
-    """Whether the HPO graph is loaded, i.e. the guard is active."""
-    return bool(_ancestors_map())
-
-
 def load_guard_map() -> Mapping[str, frozenset[str]]:
     """The ancestry map the guard uses, for callers that check many terms.
 

@@ -328,19 +328,12 @@ class LLMExtractionResult(BaseModel):
     meta: LLMMeta
 
 
-class LLMToolCall(BaseModel):
-    name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    result: Any | None = None
-
-
 class LLMResponse(BaseModel):
     content: str | None = None
     model: str
     provider: str
     finish_reason: str | None = None
     usage: dict[str, int] = Field(default_factory=dict)
-    tool_calls: list[LLMToolCall] = Field(default_factory=list)
     temperature: float = DEFAULT_PROVIDER_TEMPERATURE
 
 
