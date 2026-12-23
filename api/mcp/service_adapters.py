@@ -594,7 +594,7 @@ def _coerce_export_phenotype(
             details={"field": f"phenotypes[{idx}].hpo_id"},
         )
     assertion, experiencer = _resolve_export_status(p, idx)
-    # A finding of a relative (LLM-1) or another person, or one without a readable
+    # A finding of a relative or another person, or one without a readable
     # assertion, is not a phenotypic feature of the subject. The request schema
     # carries no experiencer, so it has to be left out here.
     reason = drop_reason(assertion, experiencer)
