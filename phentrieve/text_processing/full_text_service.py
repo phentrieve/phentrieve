@@ -238,6 +238,8 @@ def _adapt_processed_chunks(
     for idx, chunk in enumerate(processed_chunks):
         status = chunk.get("status")
         chunk_result = chunk_result_by_idx.get(idx)
+        # Without it, a relative's match reads as the patient's.
+        experiencer = (chunk.get("assertion_details") or {}).get("experiencer")
         adapted_chunks.append(
             {
                 "chunk_id": idx + 1,
@@ -250,6 +252,7 @@ def _adapt_processed_chunks(
                         "name": match.get("name"),
                         "score": match.get("score", 0.0),
                         "assertion_status": match.get("assertion_status"),
+                        **({"experiencer": experiencer} if experiencer else {}),
                     }
                     for match in _coerce_list(
                         chunk_result.get("matches") if chunk_result else None
@@ -673,14 +676,15 @@ def _adapt_llm_processed_chunks(
         for chunk_id in term.get("source_chunk_ids", []):
             if chunk_id not in matches_by_chunk_id:
                 continue
-            matches_by_chunk_id[chunk_id].append(
-                {
-                    "id": term.get("id"),
-                    "name": term.get("name"),
-                    "score": term.get("score", 0.0),
-                    "assertion_status": term.get("status", "unknown"),
-                }
-            )
+            match = {
+                "id": term.get("id"),
+                "name": term.get("name"),
+                "score": term.get("score", 0.0),
+                "assertion_status": term.get("status", "unknown"),
+            }
+            if term.get("experiencer"):
+                match["experiencer"] = term["experiencer"]
+            matches_by_chunk_id[chunk_id].append(match)
 
     adapted_chunks: list[dict[str, Any]] = []
     for chunk in grounded_chunks:

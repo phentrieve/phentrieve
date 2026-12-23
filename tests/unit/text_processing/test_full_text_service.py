@@ -269,6 +269,7 @@ def test_run_llm_backend_adapts_grounded_chunks_and_text_attributions(mocker):
             "name": "Recurrent seizures",
             "score": 0.0,
             "assertion_status": "present",
+            "experiencer": "proband",
         }
     ]
     assert isinstance(chunk["text"], str) and "recurrent seizures" in chunk["text"]
