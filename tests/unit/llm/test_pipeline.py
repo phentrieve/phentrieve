@@ -3071,6 +3071,8 @@ def test_two_phase_pipeline_batches_unresolved_phrase_mapping_calls():
 
 
 def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> None:
+    # One mapping request per phrase and grounded context: both mentions sit in
+    # the same chunk, so the mapper would see the same item twice.
     provider = FakeProvider(
         responses=[
             {
@@ -3087,7 +3089,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
                         {
                             "phrase": "frequent falls",
                             "category": "Abnormal",
-                            "chunk_ids": [3],
+                            "chunk_ids": [1],
                             "evidence_text": "Frequent falls were also reported at school.",
                             "start_char": 52,
                             "end_char": 66,
@@ -3131,9 +3133,14 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
     result = pipeline.run(
         text="The child has frequent falls while walking. Frequent falls were also reported at school.",
         grounded_chunks=[
-            {"chunk_id": 1, "text": "The child has frequent falls while walking."},
+            {
+                "chunk_id": 1,
+                "text": (
+                    "The child has frequent falls while walking. "
+                    "Frequent falls were also reported at school."
+                ),
+            },
             {"chunk_id": 2, "text": "Bridge chunk."},
-            {"chunk_id": 3, "text": "Frequent falls were also reported at school."},
         ],
         config=LLMPipelineConfig(model="gemini-2.5-flash", mode="two_phase"),
     )
@@ -3170,7 +3177,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
             "match_method": "llm",
             "local_fallback": False,
             "evidence_text": "Frequent falls were also reported at school.",
-            "chunk_ids": [3],
+            "chunk_ids": [1],
         },
     ]
     assert result.terms == [
@@ -3195,7 +3202,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
                 LLMPhenotypeEvidence(
                     phrase="frequent falls",
                     evidence_text="Frequent falls were also reported at school.",
-                    chunk_ids=[3],
+                    chunk_ids=[1],
                     start_char=None,
                     end_char=None,
                     offset_basis="unresolved",

@@ -92,15 +92,19 @@ from phentrieve.llm.pipeline_phase1 import (
 from phentrieve.llm.pipeline_phase2 import (
     CATEGORY_TO_ASSERTION,
     DEFAULT_MAX_MODIFIER_CANDIDATES,
+    MappingKey,
+    RetrievalKey,
     build_grounded_context,
     deduplicate_terms,
     extract_first_result_list,
     finding_already_expresses_modifier,
     hybrid_select_candidates,
     local_match,
+    mapping_dedupe_key,
     normalize_mapping_phrase_key,
     phenotype_from_candidate,
     prepare_retrieval_queries,
+    retrieval_dedupe_key,
     run_mapping_batch,
     run_modifier_mapping_batch,
     select_candidate_ids,
@@ -110,9 +114,6 @@ from phentrieve.llm.pipeline_phase2 import (
 )
 from phentrieve.llm.pipeline_phase2 import (
     candidate_match_text as _candidate_match_text,
-)
-from phentrieve.llm.pipeline_phase2 import (
-    downstream_dedupe_key as _downstream_dedupe_key,
 )
 from phentrieve.llm.pipeline_phase2 import (
     explicit_null_item_ids as _explicit_null_item_ids,
@@ -2175,19 +2176,17 @@ class TwoPhaseLLMPipeline:
         guard_map: Mapping[str, frozenset[str]] | None = None,
     ) -> list[dict[str, Any]]:
         unique_actionable: list[dict[str, Any]] = []
-        actionable_groups: dict[
-            tuple[str, str, tuple[str, ...]], list[dict[str, Any]]
-        ] = {}
+        actionable_groups: dict[RetrievalKey, list[dict[str, Any]]] = {}
         for item in actionable:
-            dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=False)
+            dedupe_key = retrieval_dedupe_key(item)
             actionable_groups.setdefault(dedupe_key, []).append(item)
             if len(actionable_groups[dedupe_key]) == 1:
                 unique_actionable.append(item)
 
         expanded_queries: list[str] = []
-        expanded_query_keys: list[tuple[str, str, tuple[str, ...]]] = []
+        expanded_query_keys: list[RetrievalKey] = []
         for item in unique_actionable:
-            dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=False)
+            dedupe_key = retrieval_dedupe_key(item)
             query_variants = prepare_retrieval_queries(
                 str(item["phrase"]),
                 strip_cue=(
@@ -2209,9 +2208,9 @@ class TwoPhaseLLMPipeline:
             n_results=self.n_results_per_phrase,
         )
 
-        shared_results: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
+        shared_results: dict[RetrievalKey, dict[str, Any]] = {}
         grouped_variant_results: dict[
-            tuple[str, str, tuple[str, ...]], list[tuple[str, dict[str, Any]]]
+            RetrievalKey, list[tuple[str, dict[str, Any]]]
         ] = {}
         for index, dedupe_key in enumerate(expanded_query_keys):
             query = expanded_queries[index]
@@ -2232,7 +2231,7 @@ class TwoPhaseLLMPipeline:
         for item in unique_actionable:
             phrase = str(item["phrase"])
             category = str(item["category"])
-            dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=False)
+            dedupe_key = retrieval_dedupe_key(item)
             merged_candidates: dict[str, dict[str, Any]] = {}
             for query, batch_result in grouped_variant_results.get(dedupe_key, []):
                 if "candidates" in batch_result:
@@ -2316,7 +2315,7 @@ class TwoPhaseLLMPipeline:
 
         results: list[dict[str, Any]] = []
         for item in actionable:
-            dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=False)
+            dedupe_key = retrieval_dedupe_key(item)
             shared_result = dict(shared_results.get(dedupe_key, {}))
             shared_result.setdefault("phrase", str(item["phrase"]))
             shared_result.setdefault("category", str(item["category"]))
@@ -2629,12 +2628,10 @@ class TwoPhaseLLMPipeline:
         request_count_total = 0
         local_fallback_count = 0
         mapping_trace: list[dict[str, Any]] = []
-        unresolved_groups: dict[
-            tuple[str, str, tuple[str, ...]], list[dict[str, Any]]
-        ] = {}
+        unresolved_groups: dict[MappingKey, list[dict[str, Any]]] = {}
         unique_unresolved: list[dict[str, Any]] = []
         for item in unresolved:
-            dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=True)
+            dedupe_key = mapping_dedupe_key(item)
             unresolved_groups.setdefault(dedupe_key, []).append(item)
             if len(unresolved_groups[dedupe_key]) == 1:
                 unique_unresolved.append(item)
@@ -2716,7 +2713,7 @@ class TwoPhaseLLMPipeline:
                 mapping_response=mapping_response, batch=batch
             )
             for index, item in enumerate(batch):
-                dedupe_key = _downstream_dedupe_key(item, include_candidate_ids=True)
+                dedupe_key = mapping_dedupe_key(item)
                 grouped_items = unresolved_groups[dedupe_key]
                 selected_id = selected_ids.get(_mapping_batch_item_id(index))
                 explicit_null = (

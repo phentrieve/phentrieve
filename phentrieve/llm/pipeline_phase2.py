@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from functools import cache
-from typing import Any
+from typing import Any, TypeAlias
 
 from phentrieve.llm.config import (
     NEGATED_ASSERTION,
@@ -15,6 +15,7 @@ from phentrieve.llm.pipeline_phase1 import (
     clean_text,
     experiencer_for_category,
     normalize_category,
+    normalize_phrase_text,
     tokenize,
 )
 from phentrieve.llm.prompts.loader import (
@@ -143,7 +144,7 @@ def candidate_match_text(candidate: dict[str, Any]) -> str:
 
 
 def normalize_mapping_phrase_key(text: str) -> str:
-    return clean_text(text)
+    return normalize_phrase_text(text)
 
 
 def candidate_id_tuple(item: dict[str, Any]) -> tuple[str, ...]:
@@ -158,15 +159,32 @@ def candidate_id_tuple(item: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-def downstream_dedupe_key(
-    item: dict[str, Any],
-    *,
-    include_candidate_ids: bool,
-) -> tuple[str, str, tuple[str, ...]]:
+RetrievalKey: TypeAlias = tuple[str, str]
+MappingKey: TypeAlias = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+
+
+def retrieval_dedupe_key(item: dict[str, Any]) -> RetrievalKey:
+    """Key of items that share one candidate retrieval."""
     return (
         normalize_mapping_phrase_key(str(item.get("phrase", ""))),
         normalize_category(str(item.get("category", ""))),
-        candidate_id_tuple(item) if include_candidate_ids else (),
+    )
+
+
+def mapping_dedupe_key(item: dict[str, Any]) -> MappingKey:
+    """Key of items that share one mapping decision.
+
+    Includes the context the mapping prompt shows: the same words can name
+    different findings ("marked delay" under "Speech" and under "Motor").
+    """
+    context = item.get("grounded_context") or {}
+    return (
+        *retrieval_dedupe_key(item),
+        candidate_id_tuple(item),
+        (
+            normalize_grounded_text(context.get("primary_chunk_text")),
+            *map(normalize_grounded_text, context.get("neighbor_chunk_texts") or []),
+        ),
     )
 
 
