@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import logging
 import time
 from collections.abc import Mapping
@@ -99,6 +98,7 @@ from phentrieve.llm.prompts.loader import (
     get_prompt,
 )
 from phentrieve.llm.provider import ToolExecutor
+from phentrieve.llm.tools import supports_kwarg
 from phentrieve.llm.types import (
     AnnotationMode,
     LLMBatchMappingSelections,
@@ -147,18 +147,6 @@ class _ItemResolutionOutcome:
     phase2b_llm_trace: dict[str, Any] | None
     mapping_ran: bool
     raw_modifiers_by_phenotype: dict[int, list[str]] = field(default_factory=dict)
-
-
-def _supports_kwarg(fn: Any, kwarg: str) -> bool:
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    if kwarg in sig.parameters:
-        return True
-    return any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
-    )
 
 
 def _record_secondary_outcome(
@@ -597,9 +585,9 @@ class TwoPhaseLLMPipeline:
                 )
                 trace["modifiers"] = modifier_outcome.trace
 
-        deduped_terms = self._deduplicate_terms(guarded_terms)
-        deduped_family = self._deduplicate_terms(guarded_family)
-        deduped_other_person = self._deduplicate_terms(guarded_other_person)
+        deduped_terms = deduplicate_terms(guarded_terms)
+        deduped_family = deduplicate_terms(guarded_family)
+        deduped_other_person = deduplicate_terms(guarded_other_person)
 
         for finding in (*deduped_terms, *deduped_family, *deduped_other_person):
             if finding.modifiers:
@@ -946,7 +934,7 @@ class TwoPhaseLLMPipeline:
         n_results: int,
         allowed_term_ids: set[str] | frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
-        if allowed_term_ids is not None and _supports_kwarg(
+        if allowed_term_ids is not None and supports_kwarg(
             self.tool_executor.query_batch_hpo_terms, "allowed_term_ids"
         ):
             return list(
@@ -1043,10 +1031,8 @@ class TwoPhaseLLMPipeline:
                         if isinstance(candidate, dict)
                     ]
                 else:
-                    metadatas = self._extract_first_result_list(
-                        batch_result, "metadatas"
-                    )
-                    similarities = self._extract_first_result_list(
+                    metadatas = extract_first_result_list(batch_result, "metadatas")
+                    similarities = extract_first_result_list(
                         batch_result, "similarities"
                     )
                     # Filter before selection: a non-finding hit would use up
@@ -1073,10 +1059,13 @@ class TwoPhaseLLMPipeline:
                             **candidate,
                             "retrieval_query": query,
                         }
-                        for candidate in self._hybrid_select_candidates(
+                        for candidate in hybrid_select_candidates(
                             phrase=query,
                             metadatas=metadatas,
                             similarities=similarities,
+                            max_unique_candidates=self.max_unique_candidates,
+                            min_unique_candidates=self.min_unique_candidates,
+                            similarity_threshold=self.similarity_threshold,
                         )
                     ]
 
@@ -1129,44 +1118,13 @@ class TwoPhaseLLMPipeline:
             shared_result["temporality"] = item.get("temporality")
             if "modifiers" in item:
                 shared_result["modifiers"] = list(item.get("modifiers") or [])
-            shared_result["grounded_context"] = self._build_grounded_context(
+            shared_result["grounded_context"] = build_grounded_context(
                 item=item,
                 grounded_chunks=grounded_chunks,
             )
             shared_result["candidates"] = list(shared_result.get("candidates", []))
             results.append(shared_result)
         return results
-
-    @staticmethod
-    def _extract_first_result_list(
-        batch_result: dict[str, Any],
-        key: str,
-    ) -> list[Any]:
-        return extract_first_result_list(batch_result, key)
-
-    @staticmethod
-    def _build_grounded_context(
-        *,
-        item: dict[str, Any],
-        grounded_chunks: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        return build_grounded_context(item=item, grounded_chunks=grounded_chunks)
-
-    def _hybrid_select_candidates(
-        self,
-        *,
-        phrase: str,
-        metadatas: list[dict[str, Any]],
-        similarities: list[float],
-    ) -> list[dict[str, Any]]:
-        return hybrid_select_candidates(
-            phrase=phrase,
-            metadatas=metadatas,
-            similarities=similarities,
-            max_unique_candidates=self.max_unique_candidates,
-            min_unique_candidates=self.min_unique_candidates,
-            similarity_threshold=self.similarity_threshold,
-        )
 
     def _route_phase2_candidates(
         self,
@@ -1214,7 +1172,9 @@ class TwoPhaseLLMPipeline:
                 )
                 continue
 
-            phenotype = self._phenotype_from_candidate(item=item, candidate=local_match)
+            phenotype = phenotype_from_candidate(
+                item=item, candidate=local_match, match_method="local"
+            )
             if raw_modifiers_sink is not None and item.get("modifiers"):
                 raw_modifiers_sink[id(phenotype)] = list(item["modifiers"])
             resolved.append(phenotype)
@@ -1340,7 +1300,7 @@ class TwoPhaseLLMPipeline:
             batch_request_count,
         ) in batch_results:
             accounting.add(batch_usage, batch_request_count)
-            selected_ids = self._select_candidate_ids(
+            selected_ids = select_candidate_ids(
                 mapping_response=mapping_response,
                 batch=prompt_batch,
             )
@@ -1355,41 +1315,28 @@ class TwoPhaseLLMPipeline:
                     selected_id is None
                     and _mapping_batch_item_id(index) in explicit_nulls
                 )
-                (
-                    item_resolved,
-                    item_local_fallback_count,
-                    item_trace,
-                ) = self._resolve_mapping_selection(
-                    item=item, selected_id=selected_id, explicit_null=explicit_null
-                )
-                if raw_modifiers_sink is not None and item.get("modifiers"):
-                    for phenotype in item_resolved:
-                        raw_modifiers_sink[id(phenotype)] = list(item["modifiers"])
-                resolved.extend(item_resolved)
-                local_fallback_count += item_local_fallback_count
-                mapping_trace.append(item_trace)
-                for grouped_item in grouped_items[1:]:
+                for position, grouped_item in enumerate(grouped_items):
                     (
-                        grouped_resolved,
-                        grouped_local_fallback_count,
-                        grouped_item_trace,
+                        item_resolved,
+                        item_local_fallback_count,
+                        item_trace,
                     ) = self._resolve_mapping_selection(
                         item=grouped_item,
                         selected_id=selected_id,
                         explicit_null=explicit_null,
                     )
                     if raw_modifiers_sink is not None and grouped_item.get("modifiers"):
-                        for phenotype in grouped_resolved:
+                        for phenotype in item_resolved:
                             raw_modifiers_sink[id(phenotype)] = list(
                                 grouped_item["modifiers"]
                             )
-                    resolved.extend(grouped_resolved)
-                    local_fallback_count += grouped_local_fallback_count
+                    resolved.extend(item_resolved)
+                    local_fallback_count += item_local_fallback_count
+                    # A later mention of the same task names its own chunks.
                     mapping_trace.append(
-                        self._annotate_mapping_trace_with_provenance(
-                            grouped_item_trace,
-                            grouped_item,
-                        )
+                        annotate_mapping_trace_with_provenance(item_trace, grouped_item)
+                        if position
+                        else item_trace
                     )
         return (
             resolved,
@@ -1415,13 +1362,6 @@ class TwoPhaseLLMPipeline:
         )
         return {**item, "candidates": ranked[: max(self.max_unique_candidates, 0)]}
 
-    @staticmethod
-    def _annotate_mapping_trace_with_provenance(
-        trace_entry: dict[str, Any],
-        item: dict[str, Any],
-    ) -> dict[str, Any]:
-        return annotate_mapping_trace_with_provenance(trace_entry, item)
-
     def _run_mapping_batch(
         self,
         *,
@@ -1443,168 +1383,61 @@ class TwoPhaseLLMPipeline:
         selected_id: str | None,
         explicit_null: bool = False,
     ) -> tuple[list[LLMPhenotype], int, dict[str, Any]]:
-        if not selected_id:
-            # An explicit null rejects every candidate, including the local
-            # match routing already declined (#490).
-            if explicit_null:
-                fallback = None
-            else:
-                logger.warning(
-                    "Phase 2B-llm: phrase=%r produced no valid mapping; trying local fallback",
-                    item["phrase"],
-                )
-                fallback = self._try_local_match(item["phrase"], item["candidates"])
-            if fallback is None:
-                return (
-                    [],
-                    0,
-                    {
-                        "phrase": str(item["phrase"]),
-                        "selected_id": None,
-                        "term_id": None,
-                        "label": None,
-                        "assertion": CATEGORY_TO_ASSERTION.get(
-                            _normalize_category(str(item.get("category", ""))),
-                            PRESENT_ASSERTION,
-                        ),
-                        "category": _normalize_category(str(item.get("category", ""))),
-                        "match_method": "llm",
-                        "local_fallback": False,
-                    },
-                )
-            logger.debug(
-                "Phase 2B-llm: phrase=%r local fallback resolved=%s",
-                item["phrase"],
-                fallback["hpo_id"],
+        candidate = (
+            next(
+                (c for c in item["candidates"] if c["hpo_id"] == selected_id),
+                None,
             )
-            phenotype = self._phenotype_from_candidate(
-                item=item,
-                candidate=fallback,
-                match_method="local",
-            )
-            return (
-                [phenotype],
-                1,
-                {
-                    "phrase": str(item["phrase"]),
-                    "selected_id": None,
-                    "term_id": phenotype.term_id,
-                    "label": phenotype.label,
-                    "assertion": phenotype.assertion,
-                    "category": phenotype.category,
-                    "match_method": "llm",
-                    "local_fallback": True,
-                },
-            )
-
-        candidate = next(
-            (
-                candidate
-                for candidate in item["candidates"]
-                if candidate["hpo_id"] == selected_id
-            ),
-            None,
+            if selected_id
+            else None
         )
-        if candidate is None:
+        # An explicit null rejects every candidate, including the local match
+        # routing already declined (#490).
+        used_fallback = False
+        if candidate is None and (selected_id or not explicit_null):
             logger.warning(
-                "Phase 2B-llm: phrase=%r selected_id=%s not in candidates; trying local fallback",
+                "Phase 2B-llm: phrase=%r selected_id=%s is no valid mapping; "
+                "trying local fallback",
                 item["phrase"],
                 selected_id,
             )
-            fallback = self._try_local_match(item["phrase"], item["candidates"])
-            if fallback is None:
-                return (
-                    [],
-                    0,
-                    {
-                        "phrase": str(item["phrase"]),
-                        "selected_id": selected_id,
-                        "term_id": None,
-                        "label": None,
-                        "assertion": CATEGORY_TO_ASSERTION.get(
-                            _normalize_category(str(item.get("category", ""))),
-                            PRESENT_ASSERTION,
-                        ),
-                        "category": _normalize_category(str(item.get("category", ""))),
-                        "match_method": "llm",
-                        "local_fallback": False,
-                    },
-                )
-            logger.debug(
-                "Phase 2B-llm: phrase=%r local fallback resolved=%s",
-                item["phrase"],
-                fallback["hpo_id"],
+            candidate = self._try_local_match(item["phrase"], item["candidates"])
+            used_fallback = candidate is not None
+
+        trace: dict[str, Any] = {
+            "phrase": str(item["phrase"]),
+            "selected_id": selected_id or None,
+            "match_method": "llm",
+            "local_fallback": used_fallback,
+        }
+        if candidate is None:
+            category = _normalize_category(str(item.get("category", "")))
+            trace.update(
+                term_id=None,
+                label=None,
+                assertion=CATEGORY_TO_ASSERTION.get(category, PRESENT_ASSERTION),
+                category=category,
             )
-            phenotype = self._phenotype_from_candidate(
-                item=item,
-                candidate=fallback,
-                match_method="local",
-            )
-            return (
-                [phenotype],
-                1,
-                {
-                    "phrase": str(item["phrase"]),
-                    "selected_id": selected_id,
-                    "term_id": phenotype.term_id,
-                    "label": phenotype.label,
-                    "assertion": phenotype.assertion,
-                    "category": phenotype.category,
-                    "match_method": "llm",
-                    "local_fallback": True,
-                },
-            )
+            return [], 0, trace
 
         logger.debug(
-            "Phase 2B-llm: phrase=%r mapped=%s",
+            "Phase 2B-llm: phrase=%r mapped=%s local_fallback=%s",
             item["phrase"],
-            selected_id,
+            candidate["hpo_id"],
+            used_fallback,
         )
-        phenotype = self._phenotype_from_candidate(
+        phenotype = phenotype_from_candidate(
             item=item,
             candidate=candidate,
-            match_method="llm",
+            match_method="local" if used_fallback else "llm",
         )
-        return (
-            [phenotype],
-            0,
-            {
-                "phrase": str(item["phrase"]),
-                "selected_id": selected_id,
-                "term_id": phenotype.term_id,
-                "label": phenotype.label,
-                "assertion": phenotype.assertion,
-                "category": phenotype.category,
-                "match_method": "llm",
-                "local_fallback": False,
-            },
+        trace.update(
+            term_id=phenotype.term_id,
+            label=phenotype.label,
+            assertion=phenotype.assertion,
+            category=phenotype.category,
         )
-
-    @staticmethod
-    def _phenotype_from_candidate(
-        *,
-        item: dict[str, Any],
-        candidate: dict[str, Any],
-        match_method: str = "local",
-    ) -> LLMPhenotype:
-        return phenotype_from_candidate(
-            item=item,
-            candidate=candidate,
-            match_method=match_method,
-        )
-
-    @classmethod
-    def _select_candidate_ids(
-        cls,
-        *,
-        mapping_response: LLMMappingSelection | LLMBatchMappingSelections,
-        batch: list[dict[str, Any]],
-    ) -> dict[str, str | None]:
-        return select_candidate_ids(mapping_response=mapping_response, batch=batch)
-
-    @staticmethod
-    def _deduplicate_terms(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:
-        return deduplicate_terms(terms)
+        return [phenotype], int(used_fallback), trace
 
     def _resolve_modifiers(self, **kwargs: Any) -> ModifierResolutionOutcome:
         return ModifierResolver(

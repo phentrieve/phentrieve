@@ -10,6 +10,7 @@ from pydantic import ValidationError
 import phentrieve.llm.pipeline as pipeline_module
 from phentrieve.llm import finding_guard
 from phentrieve.llm.phase1_runner import Phase1Runner
+from phentrieve.llm.pipeline_phase2 import build_grounded_context, deduplicate_terms
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_batch_mapping_prompt,
@@ -2251,11 +2252,8 @@ def test_retrieval_uses_grounded_context_instead_of_original_sentence():
         {"chunk_id": 1, "text": "The child walks independently."},
         {"chunk_id": 2, "text": "The child has frequent falls while walking."},
     ]
-    pipeline = TwoPhaseLLMPipeline(
-        provider=FakeProvider([]), tool_executor=FakeToolExecutor([])
-    )
 
-    context = pipeline._build_grounded_context(
+    context = build_grounded_context(
         item=item,
         grounded_chunks=grounded_chunks,
     )
@@ -4273,7 +4271,7 @@ def test_deduplicate_terms_keeps_assertion_variants():
         ),
     ]
 
-    deduped = TwoPhaseLLMPipeline._deduplicate_terms(terms)
+    deduped = deduplicate_terms(terms)
 
     assert len(deduped) == 2
 
@@ -4299,7 +4297,7 @@ def test_deduplicate_terms_separates_by_experiencer():
         ),
     ]
 
-    deduped = TwoPhaseLLMPipeline._deduplicate_terms(terms)
+    deduped = deduplicate_terms(terms)
 
     assert len(deduped) == 2
 

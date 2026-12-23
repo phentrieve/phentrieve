@@ -19,7 +19,7 @@ from phentrieve.llm.config import (
 logger = logging.getLogger(__name__)
 
 
-def _supports_kwarg(fn: Any, kwarg: str) -> bool:
+def supports_kwarg(fn: Any, kwarg: str) -> bool:
     """Return True if callable ``fn`` accepts keyword argument ``kwarg``."""
     try:
         sig = inspect.signature(fn)
@@ -184,7 +184,7 @@ class ToolExecutor:
         if retriever is None:
             return []
         if self.multi_vector and hasattr(retriever, "query_batch_multi_vector"):
-            supports_allowed = allowed_term_ids is not None and _supports_kwarg(
+            supports_allowed = allowed_term_ids is not None and supports_kwarg(
                 retriever.query_batch_multi_vector, "allowed_term_ids"
             )
             results: list[dict[str, Any]] = []
@@ -242,7 +242,7 @@ class ToolExecutor:
                     results.append({"phrase": phrase, "candidates": candidates})
             return results
         if self.multi_vector and hasattr(retriever, "query_multi_vector"):
-            supports_allowed = allowed_term_ids is not None and _supports_kwarg(
+            supports_allowed = allowed_term_ids is not None and supports_kwarg(
                 retriever.query_multi_vector, "allowed_term_ids"
             )
             results = []
@@ -287,7 +287,7 @@ class ToolExecutor:
                 )
             return results
         if hasattr(retriever, "query_batch"):
-            supports_allowed = allowed_term_ids is not None and _supports_kwarg(
+            supports_allowed = allowed_term_ids is not None and supports_kwarg(
                 retriever.query_batch, "allowed_term_ids"
             )
             batch_results: list[dict[str, Any]] = []

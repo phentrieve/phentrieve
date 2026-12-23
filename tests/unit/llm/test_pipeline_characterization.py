@@ -2,6 +2,7 @@ import pytest
 
 import phentrieve.llm.pipeline as pipeline_module
 from phentrieve.llm.pipeline_retry import classify_phase1_failure
+from phentrieve.llm.pipeline_trace import annotate_mapping_trace_with_provenance
 from phentrieve.llm.prompts.loader import get_mapping_prompt, get_prompt
 from phentrieve.llm.provider import LLMProvider
 from phentrieve.llm.types import LLMPipelineConfig, LLMResponse
@@ -191,17 +192,15 @@ def test_phase1_failure_classification_is_stable(exc: Exception, expected: str) 
 
 
 def test_mapping_trace_provenance_preserves_source_metadata() -> None:
-    annotated = (
-        pipeline_module.TwoPhaseLLMPipeline._annotate_mapping_trace_with_provenance(
-            {"phrase": "falls", "term_id": "HP:0002527"},
-            {
-                "phrase": "falls",
-                "evidence_text": "Frequent falls were noted.",
-                "chunk_ids": [3, 4],
-                "start_char": 12,
-                "end_char": 26,
-            },
-        )
+    annotated = annotate_mapping_trace_with_provenance(
+        {"phrase": "falls", "term_id": "HP:0002527"},
+        {
+            "phrase": "falls",
+            "evidence_text": "Frequent falls were noted.",
+            "chunk_ids": [3, 4],
+            "start_char": 12,
+            "end_char": 26,
+        },
     )
 
     assert annotated == {
