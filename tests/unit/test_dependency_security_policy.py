@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
@@ -12,6 +13,8 @@ from packaging.version import Version
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+IGNORES_FILE = REPO_ROOT / ".github" / "pip-audit-ignores.txt"
+IGNORES_SCRIPT = REPO_ROOT / ".github" / "scripts" / "pip-audit-ignores.sh"
 
 
 def _pyproject() -> dict[str, object]:
@@ -60,7 +63,7 @@ def test_chromadb_pinned_to_1x_for_bundle_compatibility() -> None:
 
     GHSA-f4j7-r4q5-qw2c affects chromadb >=1.0.0,<=1.5.9 and 1.5.9 is the latest
     available release (no patched 1.x yet), so the advisory is an accepted,
-    documented risk (see .github/workflows/security.yml) rather than downgrading
+    documented risk (see .github/pip-audit-ignores.txt) rather than downgrading
     to 0.6.x, which cannot read the bundles (KeyError '_type').
     """
     dependencies = _pyproject()["project"]["dependencies"]
@@ -86,19 +89,80 @@ def test_esbuild_lockfile_uses_patched_version_if_present() -> None:
             assert Version(package["version"]) >= Version("0.28.1")
 
 
-def test_security_workflow_documents_accepted_chromadb_vulnerability() -> None:
+def _ignore_script(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["sh", str(IGNORES_SCRIPT), *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _ignored_advisories() -> list[str]:
+    result = _ignore_script()
+    assert result.returncode == 0, result.stderr
+    return re.findall(r"^--ignore-vuln (\S+)$", result.stdout, re.MULTILINE)
+
+
+def test_accepted_chromadb_vulnerability_is_documented() -> None:
     """chromadb 1.5.9 is required for data-bundle compatibility and has no patched
     release, so GHSA-f4j7-r4q5-qw2c is an explicit, documented pip-audit ignore."""
-    security_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "security.yml"
-    ).read_text(encoding="utf-8")
+    assert "GHSA-f4j7-r4q5-qw2c" in _ignored_advisories()
 
-    assert "--ignore-vuln GHSA-f4j7-r4q5-qw2c" in security_workflow
+
+def test_every_accepted_advisory_has_a_review_date_and_a_reason() -> None:
+    entries = [
+        line
+        for line in IGNORES_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert entries
+    for entry in entries:
+        assert re.fullmatch(r"\S+ +\d{4}-\d{2}-\d{2} +\S.{10,}", entry), entry
+    assert len(_ignored_advisories()) == len(entries)
+
+
+def test_ci_and_make_share_one_ignore_list() -> None:
+    """A list kept in two files drifts: `make security-python` once missed orjson."""
+    for path in (".github/workflows/security.yml", "Makefile"):
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert ".github/scripts/pip-audit-ignores.sh" in text, path
+        assert "--ignore-vuln" not in text, f"{path} has its own ignore list"
+
+
+def test_overdue_advisories_are_reported_and_dropped_in_strict_mode(
+    tmp_path: Path,
+) -> None:
+    ignores = tmp_path / "ignores.txt"
+    ignores.write_text(
+        "# comment\n\nCVE-1  2020-01-01  overdue entry\nCVE-2  2999-01-01  current\n",
+        encoding="utf-8",
+    )
+
+    default = _ignore_script(str(ignores))
+    assert default.stdout.split() == [
+        "--ignore-vuln",
+        "CVE-1",
+        "--ignore-vuln",
+        "CVE-2",
+    ]
+    assert "CVE-1" in default.stderr and "CVE-2" not in default.stderr
+
+    strict = _ignore_script("--strict", str(ignores))
+    assert strict.stdout.split() == ["--ignore-vuln", "CVE-2"]
+    assert "CVE-1" in strict.stderr
+
+
+def test_advisory_without_a_review_date_is_rejected(tmp_path: Path) -> None:
+    ignores = tmp_path / "ignores.txt"
+    ignores.write_text("CVE-1 no date here\n", encoding="utf-8")
+
+    assert _ignore_script(str(ignores)).returncode != 0
 
 
 def test_dependency_review_gate_allowlists_accepted_chromadb_vulnerability() -> None:
     """The ci.yml Dependency Review gate must allowlist the same accepted advisory
-    as the pip-audit ignore in security.yml, so chromadb 1.5.9 (required for
+    as .github/pip-audit-ignores.txt, so chromadb 1.5.9 (required for
     data-bundle compatibility) does not fail it on GHSA-f4j7-r4q5-qw2c."""
     ci_workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
@@ -116,9 +180,6 @@ def test_transformers_uses_the_patched_5x_major() -> None:
     removed in Transformers 5.x. Dropping that model unblocked the patched major, so the
     matching pip-audit and Dependency Review exceptions were removed with it.
     """
-    security_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "security.yml"
-    ).read_text(encoding="utf-8")
     ci_workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
@@ -138,7 +199,7 @@ def test_transformers_uses_the_patched_5x_major() -> None:
         "PYSEC-2026-2289",
         "PYSEC-2026-2290",
     ):
-        assert f"--ignore-vuln {advisory}" not in security_workflow
+        assert advisory not in _ignored_advisories()
     for advisory in ("GHSA-29pf-2h5f-8g72", "GHSA-fgcw-684q-jj6r"):
         assert advisory not in ci_workflow
 
@@ -220,13 +281,10 @@ def test_chromadb_posthog_transitive_dependency_uses_compatible_api() -> None:
 def test_torch_cve_2025_3000_is_patched_not_ignored() -> None:
     """CVE-2025-3000 affects torch <= 2.12.0; the lock ships a fixed torch, so the
     pip-audit and Trivy exceptions are gone and must not come back."""
-    security_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "security.yml"
-    ).read_text(encoding="utf-8")
     trivyignore = (REPO_ROOT / ".trivyignore").read_text(encoding="utf-8")
 
     assert _uv_packages()["torch"] >= Version("2.13.0")
-    assert "CVE-2025-3000" not in security_workflow
+    assert "CVE-2025-3000" not in _ignored_advisories()
     assert "CVE-2025-3000" not in trivyignore
 
 

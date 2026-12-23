@@ -1,0 +1,23 @@
+# Accepted Python advisories, shared by .github/workflows/security.yml and
+# `make security-python`. One entry per line:
+#
+#   <advisory id>  <review by, YYYY-MM-DD>  <why it does not affect us>
+#
+# Only list advisories without a compatible patched release. After the review date the
+# weekly Security Scanning run stops ignoring the entry: re-check it, then drop the line
+# or move the date. The accepted chromadb advisories are also listed in .trivyignore and
+# in the Dependency Review allowlist in ci.yml.
+
+# chromadb 1.x is required to read the published multi-vector data bundles (0.6.x fails
+# with KeyError '_type'); 1.5.9 is the latest release and no patched 1.x exists. The last
+# three need the ChromaDB HTTP server; Phentrieve only uses chromadb.PersistentClient.
+GHSA-f4j7-r4q5-qw2c  2027-03-31  chromadb <=1.5.9 (CVE-2026-45829), no patched 1.x release
+CVE-2026-45830       2027-03-31  chromadb server /api/v2 endpoints, never started
+CVE-2026-45831       2027-03-31  chromadb server SimpleRBACAuthorizationProvider, never used
+CVE-2026-45833       2027-03-31  chromadb server cross-tenant authorization, never used
+
+# orjson is pulled in by chromadb, which imports it only in its HTTP client and server
+# modules, never in PersistentClient.
+PYSEC-2026-4403      2027-03-31  orjson <=3.13.0 (CVE-2026-111182), no patched release
+PYSEC-2026-4405      2027-03-31  orjson <=3.13.0 (CVE-2026-111189), no patched release
+PYSEC-2026-4406      2027-03-31  orjson <=3.13.0 (CVE-2026-120506), no patched release
