@@ -26,6 +26,8 @@ ENV/
 phentrieve/data/
 data/hf_cache/
 data/indexes/
+# Previous indexes kept by `phentrieve data download`
+data/indexes.previous-*/
 data/hpo_terms/
 data/hpo_core_data/
 data/disease_index/
