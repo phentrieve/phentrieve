@@ -23,8 +23,8 @@ watch(storageFailed, (failed) => (visible.value = failed), { immediate: true });
 </script>
 
 <style scoped>
-/* Keep clear of the floating theme and account buttons */
+/* The page is a flex column that would otherwise squash the warning */
 .storage-warning {
-  padding-right: 112px;
+  flex: none;
 }
 </style>

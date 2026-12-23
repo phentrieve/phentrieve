@@ -7,7 +7,7 @@
       <AccountButton />
     </div>
     <v-main class="bg-background main-container">
-      <StorageWarning />
+      <StorageWarning class="page-storage-warning" />
       <router-view v-slot="{ Component }">
         <component :is="Component" />
       </router-view>
@@ -194,6 +194,11 @@ body {
 
 <style>
 /* Global styles */
+
+/* Keep clear of the floating actions */
+.page-storage-warning {
+  padding-right: 112px;
+}
 
 .top-actions {
   position: fixed;

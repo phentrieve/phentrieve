@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 import * as components from 'vuetify/components';
 import * as directives from 'vuetify/directives';
+import { createSyncedStorage } from '../../stores/syncedStorage';
 
 const vuetify = createVuetify({ components, directives });
 
@@ -72,6 +73,33 @@ describe('PhenotypeCollectionPanel drawer (#464)', () => {
 });
 
 describe('PhenotypeCollectionPanel actions', () => {
+  it('says so when the collection could not be saved', async () => {
+    const wrapper = await mountLegacyBridge();
+    expect(wrapper.find('[data-testid="storage-warning"]').exists()).toBe(false);
+
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
+    });
+    const adapter = createSyncedStorage({
+      key: 'collection-panel-test',
+      serialize: JSON.stringify,
+      merge: () => {},
+    });
+    adapter.attach({ $state: { phenotypes: [] }, $persist: () => {} });
+    adapter.options.storage.setItem();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="storage-warning"]').exists()).toBe(true);
+
+    vi.unstubAllGlobals();
+    adapter.options.storage.setItem();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="storage-warning"]').exists()).toBe(false);
+    localStorage.removeItem('collection-panel-test');
+  });
+
   it('only clears the collection on a second click', async () => {
     const wrapper = await mountLegacyBridge({
       phenotypes: [{ hpo_id: 'HP:0001250', label: 'Seizure', assertion_status: 'affirmed' }],

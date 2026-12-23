@@ -61,6 +61,9 @@
 
       <v-divider />
 
+      <!-- On small screens the open panel covers the one of the page -->
+      <StorageWarning />
+
       <v-list v-if="phenotypes.length > 0" class="pt-0">
         <v-list-subheader>
           {{
@@ -346,6 +349,7 @@ import { getActivePinia } from 'pinia';
 import DiseaseRankingPanel from './DiseaseRankingPanel.vue';
 import ModifierChips from './ModifierChips.vue';
 import ConflictNote from './ConflictNote.vue';
+import StorageWarning from './StorageWarning.vue';
 import {
   isAffirmed,
   isExcluded,
@@ -356,6 +360,7 @@ import { useDiseaseRankingStore } from '../stores/diseaseRanking';
 export default {
   name: 'PhenotypeCollectionPanel',
   components: {
+    StorageWarning,
     DiseaseRankingPanel,
     ModifierChips,
     ConflictNote,
