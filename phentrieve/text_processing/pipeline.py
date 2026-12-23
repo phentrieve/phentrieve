@@ -6,6 +6,9 @@ of text processing operations including chunking and assertion detection.
 """
 
 import logging
+import re
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
 from typing import Any
 
 from sentence_transformers import SentenceTransformer
@@ -14,11 +17,12 @@ from phentrieve.text_processing.assertion_detection import (
     AssertionDetector,
     AssertionStatus,
     CombinedAssertionDetector,
-    _is_cue_match,
+    _iter_cue_spans,
     _same_length_lower,
     get_spacy_model,
     load_context_cues,
     pseudo_cue_spans,
+    unmatched_closing_bracket,
 )
 from phentrieve.text_processing.chunkers import (
     _FINE_GRAINED_ABBR_PATTERN,
@@ -32,6 +36,18 @@ from phentrieve.text_processing.cleaners import (
     normalize_line_endings,
     rejoin_line_break_hyphens,
 )
+from phentrieve.text_processing.family_context import (
+    HISTORY_CUES,
+    FamilyRole,
+    classify_family_cue,
+    mentions_patient,
+)
+from phentrieve.text_processing.form_answers import FormAnswer, find_form_answers
+from phentrieve.text_processing.line_wrapping import join_wrapped_lines
+from phentrieve.text_processing.normality_scope import (
+    load_normality_cues,
+    split_normality_contrast,
+)
 from phentrieve.text_processing.spans import find_span_in_text
 from phentrieve.utils import normalize_language_code
 from phentrieve.utils import sanitize_log_value as _sanitize
@@ -39,8 +55,13 @@ from phentrieve.utils import sanitize_log_value as _sanitize
 logger = logging.getLogger(__name__)
 
 _SENTENCE_BREAKS = (".", "!", "?", ";", "\n")
+_SENTENCE_BREAK_PATTERN = re.compile(r"[.!?;\n]")
+# "- No seizures", "-No seizures"
+_LEADING_BULLET = " \t\r-*+\u2022\u2013\u2014"
 _SUBJECT_DEPS = ("nsubj", "nsubjpass", "nsubj:pass", "sb")
 FAMILY_EXPERIENCER = "family_history"
+# Text on each side of a relative that shows its role in the sentence.
+_FAMILY_WINDOW_CHARS = 300
 # A relative who reports, not has, the finding (en/de/fr/es/nl verb lemmas).
 _REPORTING_LEMMAS = frozenset(
     {
@@ -56,16 +77,8 @@ _REPORTING_LEMMAS = frozenset(
 _SOURCE_LEMMAS = frozenset(
     {"accord", "according", "laut", "angabe", "selon", "según", "volgens"}
 )
-# Family cues that name a history section, not a person who could report.
-_HISTORY_CUES = frozenset(
-    {
-        "family history",
-        "familienanamnese",
-        "antécédents familiaux",
-        "antecedentes familiares",
-        "familieanamnese",
-    }
-)
+# "or" goes on with a negated list even if a verb follows it.
+_LIST_CONTINUATION = re.compile(r"\W*(?:or|nor|oder|noch|ou|ni|o|u|of)\b")
 
 
 def _is_infinitive(token: Any) -> bool:
@@ -87,18 +100,6 @@ def _is_relative_pronoun(token: Any) -> bool:
     )
 
 
-def _cue_spans(text_lower: str, cues: tuple[str, ...]) -> list[tuple[int, int]]:
-    """All word-bounded matches of the cues, sorted by position."""
-    spans = []
-    for cue in cues:
-        index = text_lower.find(cue)
-        while index >= 0:
-            if _is_cue_match(text_lower, cue, index):
-                spans.append((index, index + len(cue)))
-            index = text_lower.find(cue, index + 1)
-    return sorted(spans)
-
-
 def _mask_non_sentence_periods(text: str) -> str:
     """Replace periods inside abbreviations and decimals with spaces (same length)."""
     text = _FINE_GRAINED_ABBR_PATTERN.sub(lambda m: m.group(0).replace(".", " "), text)
@@ -117,6 +118,7 @@ class _SentenceContext:
         # "not only" / "cannot be ruled out" hold no usable cue
         for start, end in pseudo_spans:
             self.lower = self.lower[:start] + " " * (end - start) + self.lower[end:]
+        self.language = language
         self.nlp = get_spacy_model(language)
         self.forward_negation = load_context_cues(
             language, "NEGATED_EXISTENCE", "FORWARD"
@@ -124,15 +126,20 @@ class _SentenceContext:
         self.terminate = load_context_cues(language, "TERMINATE")
         self.family = load_context_cues(language, "FAMILY")
         self._docs: dict[int, Any] = {}
+        # Looked up by bisection: a note can be one sentence of thousands of chunks.
+        self._breaks = [
+            m.start() for m in _SENTENCE_BREAK_PATTERN.finditer(self._break_text)
+        ]
+        self._cue_spans: dict[tuple[str, ...], list[tuple[int, int]]] = {}
 
     def sentence_start(self, pos: int) -> int:
-        return max(self._break_text.rfind(t, 0, pos) for t in _SENTENCE_BREAKS) + 1
+        index = bisect_left(self._breaks, pos)
+        return self._breaks[index - 1] + 1 if index else 0
 
     def _sentence_end(self, pos: int) -> int:
-        return min(
-            (i for t in _SENTENCE_BREAKS if (i := self._break_text.find(t, pos)) >= 0),
-            default=len(self.text),
-        )
+        """End of the sentence with its punctuation, which the parser relies on."""
+        index = bisect_left(self._breaks, pos)
+        return self._breaks[index] + 1 if index < len(self._breaks) else len(self.text)
 
     def prefetch_sentences(
         self, chunks: list[dict[str, Any]], spans: list[tuple[int, int]]
@@ -152,7 +159,7 @@ class _SentenceContext:
             sent_start = self.sentence_start(start)
             status = chunk["status"]
             if status is AssertionStatus.NEGATED:
-                if self.cues(self.forward_negation, sent_start, end):
+                if self.last_cue(self.forward_negation, sent_start, end):
                     active_neg_sent_start = sent_start
                 else:
                     active_neg_sent_start = None
@@ -177,9 +184,8 @@ class _SentenceContext:
                 if start < 0:
                     continue
                 sent_start = self.sentence_start(start)
-                cue_spans = self.cues(self.family, sent_start, end)
-                if cue_spans:
-                    cue_start, cue_end = cue_spans[-1]
+                if cue_span := self.last_cue(self.family, sent_start, end):
+                    cue_start, cue_end = cue_span
                     candidate_starts.add(self.sentence_start(cue_start))
                     candidate_starts.add(self.sentence_start(cue_end))
 
@@ -191,12 +197,25 @@ class _SentenceContext:
             ):
                 self._docs[s] = doc
 
-    def cues(
+    def cues_backwards(
         self, cues: tuple[str, ...], start: int, end: int
-    ) -> list[tuple[int, int]]:
-        return [
-            (start + s, start + e) for s, e in _cue_spans(self.lower[start:end], cues)
-        ]
+    ) -> Iterator[tuple[int, int]]:
+        """Word-bounded matches of the cues inside [start, end), last one first."""
+        if cues not in self._cue_spans:
+            self._cue_spans[cues] = sorted(
+                {span for cue in cues for span in _iter_cue_spans(self.lower, cue)}
+            )
+        spans = self._cue_spans[cues]
+        for index in range(bisect_left(spans, (end, 0)) - 1, -1, -1):
+            if spans[index][0] < start:
+                return
+            if spans[index][1] <= end:
+                yield spans[index]
+
+    def last_cue(
+        self, cues: tuple[str, ...], start: int, end: int
+    ) -> tuple[int, int] | None:
+        return next(self.cues_backwards(cues, start, end), None)
 
     def tokens(self, start: int, end: int) -> list[Any]:
         """Parsed tokens in [start, end); the whole sentence is parsed for context."""
@@ -206,17 +225,31 @@ class _SentenceContext:
         if sent_start not in self._docs:
             sent_end = self._sentence_end(start)
             self._docs[sent_start] = self.nlp(self.text[sent_start:sent_end])
-        return [
-            t
-            for t in self._docs[sent_start]
-            if start <= sent_start + t.idx < end and not t.is_space
-        ]
+        doc = self._docs[sent_start]
+        first = bisect_left(doc, start - sent_start, key=lambda t: t.idx)
+        last = bisect_left(doc, end - sent_start, key=lambda t: t.idx)
+        return [t for t in doc[first:last] if not t.is_space]
 
     def opens_clause(self, start: int, end: int) -> bool:
         """True if [start, end) holds a new clause: a finite verb or a subject."""
         return any(
             "Fin" in t.morph.get("VerbForm") or t.dep_ in _SUBJECT_DEPS
             for t in self.tokens(start, end)
+        )
+
+    def has_new_subject(self, start: int, end: int, *, skip_first_verb: bool) -> bool:
+        """True if a subject other than a relative pronoun stands in [start, end).
+
+        ``skip_first_verb`` leaves out the object of "Ein Onkel hatte Epilepsie",
+        which the parser may take for the subject of that verb.
+        """
+        tokens = self.tokens(start, end)
+        verb = None
+        if skip_first_verb:
+            verb = next((t.i for t in tokens if t.pos_ in ("VERB", "AUX")), None)
+        return any(
+            t.dep_ in _SUBJECT_DEPS and not _is_relative_pronoun(t) and t.head.i != verb
+            for t in tokens
         )
 
     def is_informant(self, start: int, end: int) -> bool:
@@ -226,15 +259,15 @@ class _SentenceContext:
         patient: the relative is the subject of a reporting verb or the source
         of "according to" / "laut" / "nach Angaben".
         """
-        if self.lower[start:end] in _HISTORY_CUES:
+        if self.lower[start:end] in HISTORY_CUES:
             return False  # "Family history reports ..." is no person
         if self.nlp is None:
             # shortcut: without spaCy, inflected reporting verbs are not detected; install the language's spaCy model to enable
-            return bool(
-                _cue_spans(
-                    self.lower[self.sentence_start(start) : start],
-                    tuple(_SOURCE_LEMMAS),
+            return (
+                self.last_cue(
+                    tuple(sorted(_SOURCE_LEMMAS)), self.sentence_start(start), start
                 )
+                is not None
             )
         for token in self.tokens(start, end):
             head = token.head
@@ -279,26 +312,31 @@ def _propagate_list_negation(
             or start < prev_end
         ):
             continue
+        # Only a cue of the sentence that the chunk belongs to can reach it.
+        sentence_start = context.sentence_start(start)
         if not prev["assertion_details"].get("propagated_negation"):
             # The cue must open a list: a forward cue, and the chunk must end
             # in its object ("Seizures were not observed, ataxia" does not).
-            cue_spans = context.cues(
-                context.forward_negation, context.sentence_start(prev_start), prev_end
+            cue_span = context.last_cue(
+                context.forward_negation, sentence_start, prev_end
             )
             prev_tokens = [
                 t for t in context.tokens(prev_start, prev_end) if not t.is_punct
             ]
             if (
-                not cue_spans
-                or context.cues(context.terminate, cue_spans[-1][1], prev_end)
+                cue_span is None
+                or context.last_cue(context.terminate, cue_span[1], prev_end)
                 or (prev_tokens and prev_tokens[-1].pos_ in ("VERB", "AUX"))
             ):
                 continue
-        between = context._break_text[prev_end:start]
         if (
-            any(t in between for t in _SENTENCE_BREAKS)
-            or context.cues(context.terminate, prev_end, end)
-            or context.opens_clause(prev_end, end)
+            sentence_start > prev_end
+            or unmatched_closing_bracket(context.lower[prev_end:start]) >= 0
+            or context.last_cue(context.terminate, prev_end, end)
+            or (
+                not _LIST_CONTINUATION.match(context.lower, prev_end)
+                and context.opens_clause(prev_end, end)
+            )
         ):
             continue
         chunk["status"] = AssertionStatus.NEGATED
@@ -311,6 +349,46 @@ def _propagate_list_negation(
         }
 
 
+def _is_about_relative(context: _SentenceContext, start: int, end: int) -> bool:
+    """True if a relative, not the patient, has what the chunk [start, end) says.
+
+    The nearest relative that is no bystander ("child of healthy parents")
+    decides, unless a scope terminator, the patient or another subject stands
+    between it and the end of the chunk.
+    """
+    sentence_start = context.sentence_start(start)
+    for cue_start, cue_end in context.cues_backwards(
+        context.family, sentence_start, end
+    ):
+        if context.last_cue(context.terminate, cue_end, end):
+            return False
+        window_start = max(sentence_start, cue_start - _FAMILY_WINDOW_CHARS)
+        role = classify_family_cue(
+            context.lower[window_start : min(end, cue_end + _FAMILY_WINDOW_CHARS)],
+            cue_start - window_start,
+            cue_end - window_start,
+            context.language,
+        )
+        if role is FamilyRole.BYSTANDER or context.is_informant(cue_start, cue_end):
+            continue
+        if role is FamilyRole.LOCATIVE:
+            if cue_end > start and not mentions_patient(
+                context.lower[cue_end:end], context.language
+            ):
+                return True
+            continue
+        # The parser takes the entry of "Mother: epilepsy" for a subject.
+        is_label = context.lower.startswith(":", cue_end)
+        return not (
+            mentions_patient(context.lower[cue_end:end], context.language)
+            or not is_label
+            and context.has_new_subject(
+                cue_end, end, skip_first_verb=role is FamilyRole.ATTACHED
+            )
+        )
+    return False
+
+
 def _mark_family_experiencer(
     context: _SentenceContext,
     chunks: list[dict[str, Any]],
@@ -319,30 +397,58 @@ def _mark_family_experiencer(
     """Mark chunks about a relative ("His brother has scoliosis", #400).
 
     A family cue from the bundled ConText rules counts for the rest of its
-    sentence, up to a scope terminator or another subject ("Mother reports
-    that he has seizures" stays the patient's).
-    shortcut: cue-after-finding ("scoliosis in his brother") and other people
-    (donor, neighbour) are not detected; extend the rules if that matters.
+    sentence (see _is_about_relative).
+    shortcut: other people (donor, neighbour) are not detected; extend the rules
+    if that matters.
     """
     if not context.family:
         return
     for chunk, (start, end) in zip(chunks, spans, strict=True):
+        if start >= 0 and _is_about_relative(context, start, end):
+            chunk["assertion_details"] = {
+                **chunk["assertion_details"],
+                "experiencer": FAMILY_EXPERIENCER,
+            }
+
+
+def _mask_negative_answers(text: str, answers: list[FormAnswer]) -> str:
+    """Blank out the "no" of "Seizures: no", so that it negates only its label."""
+    parts = []
+    copied_until = 0
+    for answer in answers:
+        parts.append(text[copied_until : answer.answer_start])
+        parts.append(re.sub(r"\w", " ", text[answer.answer_start : answer.answer_end]))
+        copied_until = answer.answer_end
+    parts.append(text[copied_until:])
+    return "".join(parts)
+
+
+def _apply_form_answers(
+    chunks: list[dict[str, Any]],
+    spans: list[tuple[int, int]],
+    document_text: str,
+    answers: list[FormAnswer],
+) -> None:
+    """Negate the chunks that hold the label of a negative form answer."""
+    starts = [answer.label_start for answer in answers]
+    for chunk, (start, end) in zip(chunks, spans, strict=True):
         if start < 0:
             continue
-        cue_spans = context.cues(context.family, context.sentence_start(start), end)
-        if not cue_spans:
+        labels = [
+            document_text[answer.label_start : answer.label_end].lower()
+            for answer in answers[
+                max(bisect_right(starts, start) - 1, 0) : bisect_left(starts, end)
+            ]
+            if answer.answer_end > start
+        ]
+        if not labels:
             continue
-        cue_start, cue_end = cue_spans[-1]
-        if context.is_informant(cue_start, cue_end):
-            continue
-        if context.cues(context.terminate, cue_end, end) or any(
-            t.dep_ in _SUBJECT_DEPS and not _is_relative_pronoun(t)
-            for t in context.tokens(cue_end, end)
-        ):
-            continue
+        details = chunk["assertion_details"]
+        chunk["status"] = AssertionStatus.NEGATED
         chunk["assertion_details"] = {
-            **chunk["assertion_details"],
-            "experiencer": FAMILY_EXPERIENCER,
+            **details,
+            "final_status": AssertionStatus.NEGATED.value,
+            "negated_scope_texts": [*details.get("negated_scope_texts", []), *labels],
         }
 
 
@@ -433,7 +539,7 @@ class TextProcessingPipeline:
         for stage_config in self.chunking_pipeline_config:
             if isinstance(stage_config, dict):
                 chunker_type = stage_config.get("type", "unknown")
-                chunker_config = stage_config.get("config", {})
+                chunker_config = stage_config.get("config") or {}
             else:
                 chunker_type = stage_config
                 chunker_config = {}
@@ -527,7 +633,21 @@ class TextProcessingPipeline:
             if self.rejoin_line_break_hyphens
             else RejoinedText(raw_text)
         )
-        document_text = rejoined.text
+        # Hard-wrapped lines are joined in place, so a sentence that runs over a
+        # line break is still one sentence below; offsets do not change.
+        document_text = join_wrapped_lines(rejoined.text, self.language)
+        detects_assertions = not self.assertion_config.get("disable", False)
+        negative_answers = (
+            [
+                a
+                for a in find_form_answers(document_text, self.language)
+                if a.is_negative
+            ]
+            if detects_assertions
+            else []
+        )
+        # Same length as document_text; read by the assertion steps only.
+        assertion_text = _mask_negative_answers(document_text, negative_answers)
 
         normalized_text = normalize_line_endings(document_text)
         current_segments_for_stage: list[str] = [normalized_text]
@@ -587,12 +707,27 @@ class TextProcessingPipeline:
                 len(current_segments_for_stage),
             )
 
+        if detects_assertions:
+            # A chunk has one status, so a normal finding gets a chunk of its own.
+            normality_cues = load_normality_cues(self.language)
+            split_chunks = [
+                (part, source_info)
+                for segment, source_info in zip(
+                    current_segments_for_stage, current_source_info_list, strict=True
+                )
+                for part in split_normality_contrast(
+                    segment, normality_cues, self.language
+                )
+            ]
+            current_segments_for_stage = [part for part, _ in split_chunks]
+            current_source_info_list = [info for _, info in split_chunks]
+
         final_raw_chunks_text_only: list[str] = current_segments_for_stage
 
         processed_chunks_with_assertion: list[dict[str, Any]] = []
         assertion_inputs: list[str] = []
         chunk_document_spans: list[tuple[int, int]] = []
-        break_text = _mask_non_sentence_periods(document_text)
+        break_text = _mask_non_sentence_periods(assertion_text)
         search_start = 0  # Track position for sequential search (handles duplicates)
 
         for idx, final_text_chunk in enumerate(final_raw_chunks_text_only):
@@ -632,7 +767,9 @@ class TextProcessingPipeline:
             # back to the cleaned chunk when the span could not be located.
             assertion_input = cleaned_final_chunk
             if span and end_char > assertion_context_start:
-                context_text = document_text[assertion_context_start:end_char].strip()
+                context_text = clean_internal_newlines_and_extra_spaces(
+                    assertion_text[assertion_context_start:end_char]
+                ).lstrip(_LEADING_BULLET)
                 if context_text:
                     assertion_input = context_text
 
@@ -664,7 +801,7 @@ class TextProcessingPipeline:
             processed_chunks_with_assertion.append(chunk_data)
 
         assertion_results = self.assertion_detector.detect_batch(assertion_inputs)
-        pseudo_spans = pseudo_cue_spans(document_text, self.language)
+        pseudo_spans = pseudo_cue_spans(assertion_text, self.language)
         for chunk_data, chunk_span, (assertion_status, assertion_details) in zip(
             processed_chunks_with_assertion,
             chunk_document_spans,
@@ -679,8 +816,8 @@ class TextProcessingPipeline:
             chunk_data["status"] = assertion_status
             chunk_data["assertion_details"] = assertion_details
 
-        if not self.assertion_config.get("disable", False):
-            context = _SentenceContext(document_text, self.language, pseudo_spans)
+        if detects_assertions:
+            context = _SentenceContext(assertion_text, self.language, pseudo_spans)
             context.prefetch_sentences(
                 processed_chunks_with_assertion, chunk_document_spans
             )
@@ -689,6 +826,12 @@ class TextProcessingPipeline:
             )
             _mark_family_experiencer(
                 context, processed_chunks_with_assertion, chunk_document_spans
+            )
+            _apply_form_answers(
+                processed_chunks_with_assertion,
+                chunk_document_spans,
+                document_text,
+                [a for a in negative_answers if a.is_about_finding],
             )
 
         logger.info(

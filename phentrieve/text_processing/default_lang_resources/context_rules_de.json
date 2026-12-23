@@ -422,6 +422,192 @@
       "category": "FAMILY",
       "direction": "FORWARD",
       "metadata": {"source": "phentrieve-issue-400", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "weder",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "neither/nor"}
+    },
+    {
+      "literal": "nie",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de"}
+    },
+    {
+      "literal": "niemals",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de"}
+    },
+    {
+      "literal": "keinerlei",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de"}
+    },
+    {
+      "literal": "nicht festgestellt",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht nachgewiesen",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht nachweisbar",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht beobachtet",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht gefunden",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht gesehen",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht vorhanden",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "nicht aufgetreten",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+    },
+    {
+      "literal": "Brüder",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Schwestern",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Großeltern",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Urgroßmutter",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Urgroßvater",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Halbbruder",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Halbschwester",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Tanten",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Cousins",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Cousinen",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Kindsmutter",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "Kindsvater",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "nicht verwandt",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht verwandte",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht verwandter",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht verwandten",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht konsanguin",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht konsanguine",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "nicht konsanguiner",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
     }
   ]
 }
