@@ -103,6 +103,10 @@ def test_published_images_are_rebuilt_on_a_schedule() -> None:
         encoding="utf-8"
     )
     assert re.search(r"^  schedule:\n    - cron: ", text, re.MULTILINE)
+    # The rebuild has new OS packages, so it must not replace the tag of a commit.
+    sha_tags = re.findall(r"^ +(type=sha.*)$", text, re.MULTILINE)
+    assert len(sha_tags) == 2
+    assert set(sha_tags) == {"type=sha,enable=${{ github.event_name != 'schedule' }}"}
 
 
 # Repository paths that the python filter in ci.yml does not cover (or not completely).
