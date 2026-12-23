@@ -18,16 +18,17 @@ import json
 import logging
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import anyio
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
-from pydantic import ValidationError as PydanticValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.llm_quota import QuotaExceededError, quota_reset_at_iso
@@ -57,7 +58,8 @@ _RECOVERY = {
     "ambiguous_query": "resolve_identifier",
     "rate_limited": "retry_backoff",
     "upstream_unavailable": "retry_backoff",
-    "internal": "retry_backoff",
+    # An unclassified fault is not retryable, so do not advise a retry.
+    "internal": "switch_tool",
 }
 
 _RECENT_ERRORS: deque[dict[str, Any]] = deque(maxlen=50)
@@ -88,7 +90,7 @@ class McpToolError(Exception):
 
 
 def recovery_action_for(error_code: str) -> str:
-    return _RECOVERY.get(error_code, "retry_backoff")
+    return _RECOVERY.get(error_code, _RECOVERY["internal"])
 
 
 def retryable_for(error_code: str) -> bool:
@@ -96,7 +98,14 @@ def retryable_for(error_code: str) -> bool:
 
 
 def error_code_for_exception(exc: BaseException) -> str:
-    """Map an exception to a stable error_code (used by run_mcp_tool)."""
+    """Map an exception to a stable error_code (used by run_mcp_tool).
+
+    Only a typed :class:`McpToolError` (or an HTTP 4xx) blames the input. A bare
+    ``ValueError``/``KeyError``/Pydantic error here comes from inside the server
+    (a tensor shape, a missing key, a malformed LLM answer): argument binding is
+    reported by ArgValidationMiddleware, and the adapters convert the request
+    models' errors themselves.
+    """
     if isinstance(exc, McpToolError):
         return exc.error_code
     if isinstance(exc, StarletteHTTPException):
@@ -113,8 +122,6 @@ def error_code_for_exception(exc: BaseException) -> str:
         return "rate_limited"
     if isinstance(exc, TimeoutError):
         return "upstream_unavailable"
-    if isinstance(exc, (PydanticValidationError, ValueError, KeyError)):
-        return "invalid_input"
     return "internal"
 
 
@@ -151,20 +158,40 @@ def _classify(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
         )
     if isinstance(exc, TimeoutError):
         return code, _SAFE_TIMEOUT_MESSAGE, {}
-    if isinstance(exc, PydanticValidationError):
-        first = exc.errors()[0]
-        loc = ".".join(str(p) for p in first.get("loc", ())) or "input"
-        return code, f"Invalid input -- `{loc}`: {first['msg']}", {"field": loc}
-    if code == "internal":
-        return code, _SAFE_INTERNAL_MESSAGE, {}
-    return code, _safe_message(exc), {}
+    return code, _SAFE_INTERNAL_MESSAGE, {}
 
 
-def record_error(tool: str, error_code: str, raw_message: str) -> None:
+def describe_exception(exc: BaseException) -> str:
+    """Exception types and code locations of ``exc`` and its causes, for logs.
+
+    Never the message: it can carry clinical text (a chunk, an LLM answer), so
+    ``logger.exception`` / ``exc_info`` must not be used in its place.
+    """
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(parts) < 5:
+        seen.add(id(current))
+        frames = traceback.extract_tb(current.__traceback__)[-6:]
+        where = " > ".join(
+            f"{'/'.join(Path(f.filename).parts[-2:])}:{f.lineno}:{f.name}"
+            for f in frames
+        )
+        parts.append(f"{type(current).__name__} at [{where}]")
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    return " caused by ".join(parts)
+
+
+def record_error(
+    tool: str, error_code: str, raw_message: str, error_type: str | None = None
+) -> None:
     """Append a sanitized error record to the in-process ring (diagnostics)."""
-    _RECENT_ERRORS.append(
-        {"tool": tool, "error_code": error_code, "message": raw_message[:280]}
-    )
+    record = {"tool": tool, "error_code": error_code, "message": raw_message[:280]}
+    if error_type:
+        record["error_type"] = error_type
+    _RECENT_ERRORS.append(record)
 
 
 def get_recent_errors() -> list[dict[str, Any]]:
@@ -306,9 +333,15 @@ async def run_mcp_tool(
         elapsed = (time.perf_counter() - start) * 1000.0
         code, message, extra = _classify(exc)
         diagnostic_message = _SAFE_DIAGNOSTIC_MESSAGES.get(code, _SAFE_INTERNAL_MESSAGE)
-        record_error(tool_name, code, diagnostic_message)
-        logger.warning(
-            "mcp_tool_failed",
+        record_error(tool_name, code, diagnostic_message, type(exc).__name__)
+        # In the message, not only in ``extra``: the default formatter drops extras.
+        logger.log(
+            logging.ERROR if code == "internal" else logging.WARNING,
+            "mcp_tool_failed tool=%s request_id=%s error_code=%s cause=%s",
+            tool_name,
+            request_id,
+            code,
+            describe_exception(exc),
             extra={
                 "tool": tool_name,
                 "request_id": request_id,
