@@ -1,7 +1,9 @@
-"""Second assertion corpus, written before looking at any result.
+"""Second assertion corpus, labelled before looking at any result.
 
-``assertion_corpus.py`` grew together with the rules; these invented sentences
-were labelled first and scored afterwards, so they show how the rules carry over.
+``assertion_corpus.py`` grew together with the rules. These invented sentences
+were scored on a first run (290 of 309 findings right with the default chunking)
+and only then used to fix general causes, so they are no longer unseen: write new
+sentences to measure how later changes carry over.
 """
 
 from __future__ import annotations
