@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from phentrieve.assertion_vocab import is_excluded
 from phentrieve.benchmark import energy
 from phentrieve.benchmark.comparability import SCORING_CONTRACT
 from phentrieve.benchmark.data_loader import (
@@ -38,6 +39,7 @@ from phentrieve.llm.pipeline import (
     TwoPhaseLLMPipeline,
     _render_phase1_user_prompt,
 )
+from phentrieve.llm.pipeline_trace import incomplete_extraction_signal
 from phentrieve.llm.preprocessing import (
     build_extraction_groups,
     build_grounded_chunks_from_text_pipeline,
@@ -838,8 +840,9 @@ def run_llm_benchmark(
                     },
                     "estimated_cost": estimated_cost,
                 }
-                if unrecovered_groups:
-                    # Findings of the unrecovered groups are missing (#494).
+                if incomplete_extraction_signal(pipeline_result.meta.phase_counts):
+                    # Findings of unrecovered groups (#494), modifiers or negated
+                    # qualifiers are missing.
                     result_record["status"] = "incomplete"
                 prediction_record = _build_prediction_record(
                     document=document,
@@ -1515,11 +1518,21 @@ def _serialize_predicted_terms(
     identifiers: HPOIdentifierMap | None = None,
 ) -> list[dict[str, str | None]]:
     predicted_terms: list[dict[str, str | None]] = []
-    for term in pipeline_result.terms:
+    scored_findings = [
+        (term, getattr(term, "assertion", None)) for term in pipeline_result.terms
+    ]
+    # Relatives' findings live in their own list. A relative who does NOT have the
+    # phenotype is no family-history finding, so negated ones are not scored.
+    scored_findings += [
+        (term, "family_history")
+        for term in getattr(pipeline_result, "family_history_findings", None) or []
+        if not is_excluded(getattr(term, "assertion", None))
+    ]
+    for term, assertion in scored_findings:
         projected_assertion = _project_assertion_for_dataset(
             dataset=dataset,
             source_dataset=source_dataset,
-            assertion=getattr(term, "assertion", None),
+            assertion=assertion,
         )
         if projected_assertion is None:
             continue

@@ -121,7 +121,8 @@ def _pipeline_assertion(term: dict[str, Any]) -> str:
     if term.get("experiencer") == FAMILY_EXPERIENCER:
         return "FAMILY_HISTORY"
     status = term.get("status", term.get("assertion_status", "affirmed"))
-    return ASSERTION_STATUS_MAP.get(status, "PRESENT")
+    # An unrecognized status is not evidence that the finding is present.
+    return ASSERTION_STATUS_MAP.get(status, "UNCERTAIN")
 
 
 def _build_ontology_credit_config(config: ExtractionConfig) -> OntologyCreditConfig:

@@ -71,7 +71,8 @@ def normalize_benchmark_assertion(value: object | None, *, reject_unknown: bool)
         return CANONICAL_ASSERTION_MAP[normalized]
     if reject_unknown:
         raise ValueError(f"Unknown benchmark assertion: {value!r}")
-    return DEFAULT_SIMPLE_ASSERTION
+    # An unrecognized status is not evidence that the finding is present.
+    return "UNCERTAIN"
 
 
 def load_benchmark_data(
