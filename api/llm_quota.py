@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import api.config as api_config
+from api.sqlite_wal import enable_wal
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -292,7 +293,7 @@ class DailyQuotaStore:
             if resolved in _INITIALIZED_QUOTA_DB_PATHS and self.db_path.exists():
                 return
             with closing(self._connect()) as connection:
-                connection.execute("PRAGMA journal_mode = WAL")
+                enable_wal(connection)
                 connection.execute(CREATE_LLM_DAILY_QUOTA_TABLE_SQL)
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS idx_llm_daily_quota_usage_date "
@@ -459,8 +460,8 @@ class DailyQuotaStore:
 def quota_enforced() -> bool:
     """Whether LLM quota is enforced.
 
-    Tri-state ``PHENTRIEVE_LLM_QUOTA_ENFORCE``: explicit ``true``/``false``
-    override, otherwise the legacy behaviour (enforce only in production).
+    Tri-state ``PHENTRIEVE_LLM_QUOTA_ENFORCE`` (normalized by ``api.config``):
+    explicit ``true``/``false`` override, otherwise the legacy behaviour (enforce only in production).
     """
     override = api_config.PHENTRIEVE_LLM_QUOTA_ENFORCE
     if override == "true":
@@ -470,8 +471,23 @@ def quota_enforced() -> bool:
     return api_config.PHENTRIEVE_ENV.strip().lower() == "production"
 
 
+def _quota_network(subject_ip: str) -> str:
+    """Return the unit one anonymous client controls: an IPv4 address or IPv6 /64.
+
+    A single IPv6 host can use any address of its /64, so keying on the full
+    address would give it a new quota for every address. IPv4-mapped addresses
+    are IPv4 clients and all share one /64.
+    """
+    address = ipaddress.ip_address(subject_ip)
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(address), 64), strict=False))
+
+
 def anonymous_subject_key(request: Request) -> str | None:
-    """Hashed trusted client IP of an HTTP request, or None if untrusted."""
+    """Hashed trusted client IP (IPv6: its /64) of a request, or None if untrusted."""
     subject_ip = resolve_subject_ip(
         client_host=request.client.host if request.client else None,
         x_forwarded_for=request.headers.get("x-forwarded-for"),
@@ -481,7 +497,9 @@ def anonymous_subject_key(request: Request) -> str | None:
             if cidr.strip()
         ],
     )
-    return hash_subject_key(subject_ip) if subject_ip is not None else None
+    if subject_ip is None:
+        return None
+    return hash_subject_key(_quota_network(subject_ip))
 
 
 def _quota_store(daily_limit: int) -> DailyQuotaStore:
@@ -524,7 +542,7 @@ def reserve_llm_quota(*, subject_key: str, daily_limit: int) -> QuotaStatus:
 
 
 def release_llm_quota(reservation: QuotaStatus) -> None:
-    """Give back a reservation whose LLM call failed before producing a result."""
+    """Give back a reservation whose request caused no paid LLM call."""
     try:
         _quota_store(reservation.quota_limit).release(
             subject_key=reservation.subject_key,

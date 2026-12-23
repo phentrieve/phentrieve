@@ -206,3 +206,12 @@ def test_non_finite_float_input_returns_422_not_500(
     assert post_response.status_code == 422
     assert post_response.json()["error"] == "unprocessable_entity"
     assert stub_query_path["query"] == {}
+
+
+@pytest.mark.parametrize("language", [None, "auto", "AUTO"])
+def test_auto_language_is_detected_not_reported_literally(monkeypatch, language):
+    from api.routers import query_router
+
+    monkeypatch.setattr(query_router, "detect_language", lambda *_a, **_k: "de")
+    assert query_router._resolve_query_language("Krampfanfall", language) == "de"
+    assert query_router._resolve_query_language("Krampfanfall", "fr") == "fr"

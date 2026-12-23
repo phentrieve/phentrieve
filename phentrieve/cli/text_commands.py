@@ -9,8 +9,9 @@ import logging
 import os
 from io import StringIO
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
+import click
 import typer
 
 # NOTE: SentenceTransformer is NOT imported at module level to avoid slow startup.
@@ -20,8 +21,10 @@ import typer
 from phentrieve.cli._profile import apply_profile_callback
 from phentrieve.cli.utils import (
     emit_research_use_notice,
+    export_phenopacket,
     load_text_from_input,
     resolve_chunking_pipeline_config,
+    resolve_multi_vector,
 )
 from phentrieve.config import (
     DEFAULT_ASSERTION_PREFERENCE,
@@ -30,9 +33,11 @@ from phentrieve.config import (
     DEFAULT_LANGUAGE,
     DEFAULT_MIN_CONFIDENCE_AGGREGATED,
     DEFAULT_MODEL,
+    DEFAULT_MULTI_VECTOR,
     DEFAULT_TOP_K,
     _load_yaml_config,
 )
+from phentrieve.config_schema import ProcessOutputFormat
 from phentrieve.llm import config as llm_config
 from phentrieve.retrieval.adaptive_rechunker import (
     adaptive_config_from_profile_block,
@@ -74,6 +79,25 @@ def _run_llm_backend(*, text: str, **kwargs: Any) -> dict[str, Any]:
     kwargs.setdefault("provider_factory", get_llm_provider)
     kwargs.setdefault("pipeline_factory", TwoPhaseLLMPipeline)
     return dict(run_llm_backend(text=text, **kwargs))
+
+
+def _open_retriever(model_name: str, multi_vector: bool) -> Any:
+    """Connect to a model's index with that same model as the query encoder."""
+    from phentrieve.embeddings import load_embedding_model
+    from phentrieve.retrieval.dense_retriever import DenseRetriever
+
+    typer.echo(f"Loading retrieval model: {model_name}...", err=True)
+    retriever = DenseRetriever.from_model_name(
+        model=load_embedding_model(model_name=model_name),
+        model_name=model_name,
+        multi_vector=multi_vector,
+    )
+    if retriever is None:
+        raise RuntimeError(
+            f"no index found for {model_name}. Build one with "
+            f"'phentrieve index build --model-name {model_name}'."
+        )
+    return retriever
 
 
 def _stable_chunks_to_chunk_level_results(
@@ -300,11 +324,10 @@ def main_callback(
     """Text processing commands for research phenotype text analysis."""
     if ctx.invoked_subcommand is None:
         if interactive:
-            # Call interactive mode directly
-            from phentrieve.cli.text_interactive import interactive_text_mode
-
-            emit_research_use_notice()
-            interactive_text_mode()
+            # Same as `text interactive`, including its profile defaults
+            command = cast(click.Group, ctx.command).commands["interactive"]
+            with command.make_context("interactive", [], parent=ctx) as sub_ctx:
+                command.invoke(sub_ctx)
         else:
             # Show help if no subcommand and not interactive
             typer.echo(ctx.get_help())
@@ -315,7 +338,7 @@ def main_callback(
 def process_text_for_hpo_command(
     text: str = typer.Argument(
         None,
-        help="Text to process for HPO term extraction (can be a string or file path). Not required in interactive mode.",
+        help="Text to process for HPO term extraction. Use --input-file to read a file.",
     ),
     profile: Annotated[
         str,
@@ -484,11 +507,11 @@ def process_text_for_hpo_command(
         ),
     ] = None,
     output_format: Annotated[
-        str,
+        ProcessOutputFormat,
         typer.Option(
             "--output-format",
             "-o",
-            help="Output format for results (json_lines, rich_json_summary, csv_hpo_list, phenopacket_v2_json)",
+            help="Output format for results",
         ),
     ] = "json_lines",
     phenopacket_sidecar: Annotated[
@@ -618,9 +641,7 @@ def process_text_for_hpo_command(
     )
 
     # Optional: print resolved configuration to stderr for debugging.
-    import click as _click
-
-    _ctx = _click.get_current_context(silent=True)
+    _ctx = click.get_current_context(silent=True)
     if (
         _ctx is not None
         and isinstance(_ctx.obj, dict)
@@ -640,6 +661,19 @@ def process_text_for_hpo_command(
         if assertion_preference is not None
         else DEFAULT_ASSERTION_PREFERENCE
     )
+
+    # Reject unusable output options before the model or paid LLM run.
+    if (
+        output_format == "phenopacket_v2_json"
+        and phenopacket_sidecar
+        and phenopacket_sidecar_output_file is None
+    ):
+        typer.secho(
+            "Error: --phenopacket-sidecar requires --phenopacket-sidecar-output-file.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     raw_text = load_text_from_input(text, input_file)
 
@@ -682,6 +716,8 @@ def process_text_for_hpo_command(
     model_name = retrieval_model or DEFAULT_MODEL
     logger.info("Using model: %s", model_name)
 
+    # Encoder the service would use for queries unless it gets a retriever
+    query_encoder_name = DEFAULT_MODEL if extraction_backend == "llm" else model_name
     sbert_model_for_chunking = None
     if extraction_backend == "standard":
         if needs_semantic_model(chunking_pipeline_config):
@@ -700,6 +736,7 @@ def process_text_for_hpo_command(
                     "Successfully loaded model for chunking: %s",
                     semantic_model_name,
                 )
+                query_encoder_name = semantic_model_name
             except Exception as e:
                 typer.secho(
                     f"Error loading semantic chunker model '{semantic_model_name}': {e!s}",
@@ -707,6 +744,19 @@ def process_text_for_hpo_command(
                     err=True,
                 )
                 raise typer.Exit(code=1)
+
+    # Queries must be encoded with the model that built the index. Left alone, the
+    # service would reuse the chunking model and the default index type.
+    retriever_kwargs: dict[str, Any] = {}
+    multi_vector = resolve_multi_vector(model_name)
+    if query_encoder_name != model_name or multi_vector != DEFAULT_MULTI_VECTOR:
+        try:
+            retriever_kwargs["retriever"] = _open_retriever(model_name, multi_vector)
+        except Exception as e:
+            typer.secho(
+                f"Error initializing retriever: {e!s}", fg=typer.colors.RED, err=True
+            )
+            raise typer.Exit(code=1) from e
 
     # Resolve adaptive_rechunking config: CLI > profile > YAML > defaults.
     # The eager --profile callback (Plan A) intentionally skips the
@@ -720,9 +770,7 @@ def process_text_for_hpo_command(
     )
     adaptive_profile_block = None
     try:
-        import click as _click_for_profile
-
-        _profile_ctx = _click_for_profile.get_current_context(silent=True)
+        _profile_ctx = click.get_current_context(silent=True)
     except Exception:  # noqa: BLE001 - defensive: keep CLI working without click ctx
         _profile_ctx = None
 
@@ -814,6 +862,7 @@ def process_text_for_hpo_command(
             min_confidence_for_aggregated=aggregated_term_confidence,
             include_details=include_details,
             adaptive_rechunking=adaptive_config,
+            **retriever_kwargs,
         )
     except Exception as e:
         typer.secho(f"Error processing text: {e!s}", fg=typer.colors.RED, err=True)
@@ -958,10 +1007,8 @@ def chunk_text_command(
         ),
     ] = DEFAULT_MODEL,
     output_format: Annotated[
-        str,
-        typer.Option(
-            "--output-format", "-o", help="Output format for chunks (lines, json_lines)"
-        ),
+        Literal["lines", "json_lines"],
+        typer.Option("--output-format", "-o", help="Output format for chunks"),
     ] = "lines",
     debug: Annotated[
         bool,
@@ -1062,7 +1109,7 @@ def chunk_text_command(
     if output_format == "lines":
         for i, chunk_data in enumerate(processed_chunks):
             typer.echo(f"[{i + 1}] {chunk_data['text']}")
-    elif output_format == "json_lines":
+    else:
         for chunk_data in processed_chunks:
             # Ensure Enum values are serialized properly
             chunk_json = {
@@ -1070,14 +1117,6 @@ def chunk_text_command(
                 "source_indices": chunk_data["source_indices"],
             }
             typer.echo(json.dumps(chunk_json))
-    else:
-        typer.secho(
-            f"Error: Unknown output format '{output_format}'. "
-            f"Supported formats: lines, json_lines",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=1)
 
     # Summary
     typer.secho(
@@ -1134,7 +1173,7 @@ def _format_and_output_results(
     term_level_results: list[dict],
     processed_chunks: list[dict],
     language: str,
-    output_format: str,
+    output_format: ProcessOutputFormat,
     embedding_model: str | None = None,
     input_text: str | None = None,
     phenopacket_sidecar: bool = False,
@@ -1156,20 +1195,15 @@ def _format_and_output_results(
         input_text: Original input text for phenopacket metadata
     """
     if output_format == "phenopacket_v2_json":
-        from phentrieve.phenopackets.utils import export_phenopacket_bundle
-
-        if phenopacket_sidecar and phenopacket_sidecar_output_file is None:
-            typer.secho(
-                "Error: --phenopacket-sidecar requires --phenopacket-sidecar-output-file.",
-                fg=typer.colors.RED,
-                err=True,
-            )
-            raise typer.Exit(code=1)
-
         # One feature per term: chunk results would repeat a term once per
-        # cited chunk (#399).
-        bundle = export_phenopacket_bundle(
-            aggregated_results=term_level_results,
+        # cited chunk (#399). Findings of other people are passed on too, so that
+        # the exporter can name what it leaves out.
+        from phentrieve.phenopackets.utils import findings_for_export
+
+        bundle = export_phenopacket(
+            findings_for_export(
+                term_level_results, family_history_findings, other_person_findings
+            ),
             embedding_model=embedding_model,
             input_text=input_text,
             include_annotation_sidecar=phenopacket_sidecar,
@@ -1195,7 +1229,7 @@ def _format_and_output_results(
         # Output chunk-level results with positions as final JSON object when present.
         # LLM mode can legitimately return no chunks, so skip the preview in that case.
         if chunk_level_results:
-            typer.echo(json.dumps({"aggregated_hpo_terms": chunk_level_results}))
+            typer.echo(json.dumps({"chunk_results": chunk_level_results}))
 
         if family_history_findings:
             for finding in family_history_findings:
@@ -1242,7 +1276,7 @@ def _format_and_output_results(
         formatted_json = json.dumps(summary, indent=2, ensure_ascii=False)
         typer.echo(formatted_json)
 
-    elif output_format == "csv_hpo_list":
+    else:  # csv_hpo_list
         # Create a CSV with HPO terms and chunk positions
         output = StringIO()
         fieldnames = [
@@ -1291,14 +1325,23 @@ def _format_and_output_results(
 
         typer.echo(output.getvalue())
 
-    else:
-        typer.secho(
-            f"Error: Unknown output format '{output_format}'. "
-            f"Supported formats: json_lines, rich_json_summary, csv_hpo_list, phenopacket_v2_json",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=1)
+        # The columns have no place for the person, so the rows are the patient's.
+        omitted = [
+            f"{finding.get('hpo_id') or finding.get('id')} ({person})"
+            for findings, person in (
+                (family_history_findings, "family_history"),
+                (other_person_findings, "other_person"),
+            )
+            for finding in findings or []
+        ]
+        if omitted:
+            typer.secho(
+                f"Warning: {len(omitted)} finding(s) about other people are not in "
+                f"the CSV: {', '.join(omitted)}. Use --output-format json_lines to "
+                "get them.",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
 
     # Summary
     typer.secho(

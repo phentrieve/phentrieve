@@ -3,10 +3,8 @@
     "auto": "Détection automatique",
     "cancel": "Annuler",
     "delete": "Supprimer",
-    "reset": "Réinitialiser",
     "close": "Fermer",
-    "dismiss": "Fermer",
-    "unknown": "Inconnu"
+    "dismiss": "Fermer"
   },
   "conversationSettings": {
     "tooltip": "Paramètres de conversation",
@@ -20,7 +18,9 @@
     "clearAll": "Tout effacer",
     "close": "Fermer",
     "confirmClearTitle": "Effacer toutes les données ?",
-    "confirmClearMessage": "Cela supprimera définitivement tout l'historique de conversation et les phénotypes collectés. Cette action est irréversible."
+    "confirmClearMessage": "Cela supprimera définitivement tout l'historique de conversation et les phénotypes collectés. Cette action est irréversible.",
+    "confirmTrimTitle": "Supprimer les échanges plus anciens ?",
+    "confirmTrimMessage": "L'historique plus court supprime définitivement l'échange le plus ancien et ses annotations. Les phénotypes collectés sont conservés. | L'historique plus court supprime définitivement les {count} échanges les plus anciens et leurs annotations. Les phénotypes collectés sont conservés."
   },
   "home": {
     "logoAlt": "Logo Phentrieve - réinitialiser l'application",
@@ -30,27 +30,18 @@
     "resetConfirm": "Réinitialiser",
     "resetTooltip": "Recommencer : effacer la conversation et les phénotypes collectés"
   },
-  "models": {
-    "biolord": "BioLORD 2023-M"
-  },
   "app": {
     "footer": {
-      "disclaimer": "Avertissement",
       "disclaimerTooltip": "Voir l'avertissement et les informations importantes sur l'utilisation",
       "disclaimerAcknowledgedTooltip": "Accepté le {date}",
-      "tutorial": "Tutoriel",
       "tutorialTooltip": "Voir le tutoriel guidé",
-      "faq": "FAQ",
       "faqTooltip": "Voir la foire aux questions",
-      "logs": "Journaux",
       "logsTooltip": "Voir les journaux de l'application et les informations de débogage",
-      "copyright": "© {year} Phentrieve",
       "githubTooltip": "Voir le code source sur GitHub",
       "docsTooltip": "Voir la documentation du projet",
       "licenseTooltip": "Voir la licence du projet",
       "apiTooltip": "Ouvrir la documentation de l'API (OpenAPI)",
       "mcpTooltip": "Connecter un agent IA (MCP)",
-      "homeTooltip": "Aller à l'accueil",
       "theme": {
         "system": "Thème : celui du système. Cliquez pour le thème clair",
         "light": "Thème : clair. Cliquez pour le thème sombre",
@@ -84,40 +75,10 @@
   },
   "queryInterface": {
     "textNotStored": "La note n’est plus affichée après un rechargement. Des extraits restent enregistrés dans ce navigateur avec les résultats jusqu’à ce que vous réinitialisiez la conversation.",
-    "title": "Phentrieve",
-    "subtitle": "Association de descriptions phénotypiques de recherche aux termes HPO",
     "welcomeText": "Phentrieve est un outil de recherche fondé sur l'IA qui associe des textes phénotypiques aux termes standardisés de la Human Phenotype Ontology (HPO), pour l'annotation en recherche et la découverte de connaissances.",
-    "queryModeLabel": "Mode requête",
-    "documentModeLabel": "Mode texte intégral",
     "modeSwitch": {
       "autoFullTextNotice": "Passage au mode texte intégral pour un texte de recherche plus long"
     },
-    "inputLabel": "Saisir un texte de recherche",
-    "examples": {
-      "title": "Exemples",
-      "loadExample": "Charger l'exemple",
-      "example1": "La note de recherche décrit une petite taille, des fractures récurrentes et des sclérotiques bleues.",
-      "example2": "Le résumé de recherche mentionne une dysmorphie faciale avec hypertélorisme, fentes palpébrales orientées en bas et en dehors, oreilles bas implantées, cardiopathies congénitales et retard de développement."
-    },
-    "formLabel": "Métadonnées du sujet de recherche (facultatif)",
-    "idLabel": "ID du sujet",
-    "sexLabel": "Sexe",
-    "dobLabel": "Date de naissance",
-    "sexOptions": {
-      "male": "Masculin",
-      "female": "Féminin",
-      "other": "Autre",
-      "unknown": "Inconnu"
-    },
-    "analyzeButton": "Analyser le texte",
-    "clearButton": "Effacer",
-    "copyButton": "Copier les termes HPO",
-    "exportButton": "Exporter en Phenopacket",
-    "processingMessage": "Traitement en cours...",
-    "noInputError": "Veuillez saisir un texte à analyser",
-    "copySuccess": "Termes HPO copiés dans le presse-papiers",
-    "exportSuccess": "Phenopacket copié dans le presse-papiers",
-    "error": "Erreur : {message}",
     "piiReview": {
       "title": "Identifiants potentiels détectés",
       "description": "Phentrieve a détecté des identifiants personnels potentiels dans ce texte. Les éléments cochés sont remplacés par un espace réservé dans votre navigateur avant l'envoi du texte. Décochez ce qui n'est pas un identifiant.",
@@ -155,11 +116,8 @@
       "exportText": "Exporter en texte",
       "exportError": "Impossible d'exporter le Phenopacket. Veuillez réessayer.",
       "clear": "Effacer la collection",
-      "assertionToggle": "Changer le statut d'assertion",
       "assertionStatus": {
         "affirmed": "Affirmé",
-        "present": "Présent",
-        "absent": "Absent",
         "negated": "Nié",
         "uncertain": "Incertain",
         "unknown": "Inconnu"
@@ -178,7 +136,8 @@
       "copied": "{count} ID HPO copiés",
       "clearConfirm": "Cliquez à nouveau pour tout effacer",
       "markExcluded": "Marquer comme exclu (absent)",
-      "markPresent": "Marquer comme présent"
+      "markPresent": "Marquer comme présent",
+      "leftOutOfPhenopacket": "Non inclus dans le Phenopacket, car ni présent ni absent : {terms}"
     },
     "advancedOptions": {
       "title": "Options avancées",
@@ -211,15 +170,9 @@
       "splitThreshold": "Seuil de découpage",
       "minSegmentLength": "Longueur minimale de segment",
       "numResultsPerChunk": "Résultats par fragment",
-      "topTermPerChunk": "Ne conserver que le meilleur terme HPO par fragment",
-      "strategies": {
-        "sliding_window_punct_cleaned": "Fenêtre glissante + ponctuation + nettoyage",
-        "sliding_window_punct_conj_cleaned": "Fenêtre glissante + ponctuation + conjonctions + nettoyage"
-      }
+      "topTermPerChunk": "Ne conserver que le meilleur terme HPO par fragment"
     },
     "tooltips": {
-      "advancedOptions": "Configurer les paramètres de recherche avancés",
-      "phenotypeCollection": "Afficher et gérer les phénotypes collectés",
       "embeddingModel": "Sélectionner le modèle d'IA utilisé pour le plongement vectoriel (embedding) du texte",
       "similarityThreshold": "Définir le score de similarité minimal requis pour les résultats",
       "includeDetails": "Inclure les définitions et synonymes des termes HPO dans les résultats de recherche (limité à 20 résultats pour des raisons de performance)",
@@ -277,13 +230,17 @@
       "otherFindings": "Autres personnes",
       "relatedFindingsHint": "Ce ne sont pas des observations du patient ; elles ne sont pas incluses dans « Tout ajouter ».",
       "relatedFindingAbsent": "Absent"
+    },
+    "turn": {
+      "expand": "Afficher cet échange",
+      "collapse": "Réduire cet échange",
+      "failed": "Échec",
+      "results": "{count} terme | {count} terme | {count} termes"
     }
   },
   "annotatedDocumentPane": {
     "actions": {
       "title": "Outils d'annotation",
-      "inspect": "Inspecter",
-      "addToCase": "Ajouter au cas",
       "changeTerm": "Modifier le terme",
       "removeAnnotation": "Supprimer l'annotation",
       "annotateSelection": "Annoter la sélection",
@@ -295,7 +252,6 @@
       "action": "Annuler"
     },
     "origin": {
-      "auto": "Auto",
       "manual": "Manuel"
     },
     "spanAriaLabel": "Modifier l'annotation : {label}",
@@ -317,18 +273,10 @@
     "cancel": "Annuler",
     "empty": "Aucun terme HPO correspondant trouvé",
     "loading": "Recherche...",
-    "scoreLabel": "Score"
+    "scoreLabel": "Score",
+    "assertionUncertain": "Incertain"
   },
   "resultsDisplay": {
-    "title": "Termes HPO extraits",
-    "termCountLabel": "{count} termes trouvés",
-    "noResultsMessage": "Aucun terme HPO trouvé. Essayez de reformuler le texte ou d'abaisser le seuil de similarité.",
-    "termIdHeader": "ID HPO",
-    "termNameHeader": "Nom du terme",
-    "confidenceHeader": "Confiance",
-    "actionsHeader": "Actions",
-    "removeTermTooltip": "Supprimer ce terme",
-    "confidenceTooltip": "Score de confiance : {score}",
     "viewTermLink": "Voir sur le site HPO",
     "modelLabel": "Modèle",
     "languageLabel": "Langue",
@@ -355,10 +303,6 @@
     "defaultError": "Une erreur s'est produite lors du traitement de votre requête. Veuillez réessayer.",
     "addToCollectionTooltip": "Ajouter le terme HPO {id} à votre collection",
     "alreadyInCollectionTooltip": "Le terme HPO {id} est déjà dans votre collection",
-    "confidenceScoreTooltip": "Score de confiance : {score}",
-    "sourceChunksTooltip": "Trouvé dans {count} fragments de texte",
-    "maxScoreTooltip": "Confiance maximale : {score}",
-    "topEvidenceTooltip": "Meilleure preuve dans le fragment n° {id}",
     "addToCollectionAriaLabel": "Ajouter {label} ({id}) à la collection",
     "alreadyInCollectionAriaLabel": "{label} ({id}) est déjà dans la collection",
     "showDetails": "Afficher les détails",
@@ -368,32 +312,14 @@
     "modifiersLabel": "Modificateurs",
     "warningsLabel": "Avertissements d'extraction",
     "textProcess": {
-      "title": "Analyse en texte intégral",
-      "chunksTitle": "Fragments traités et termes HPO par fragment",
-      "aggregatedTitle": "Phénotypes agrégés du document",
-      "chunksLabel": "Fragments",
-      "strategyLabel": "Stratégie",
-      "chunkLabel": "Fragment",
-      "chunkHPOTerms": "Termes HPO identifiés dans ce fragment :",
-      "noChunkHPOTerms": "Aucun terme HPO n'a été identifié pour ce fragment.",
-      "hpoInChunkTitle": "Termes HPO trouvés dans ce fragment :",
-      "noChunkHPOTermsMatched": "Aucun terme HPO n'a atteint le seuil de récupération pour ce fragment.",
-      "avgConfidenceTooltip": "Score de confiance moyen de tous les fragments de preuve",
-      "maxScoreTooltip": "Score maximal obtenu dans un fragment",
-      "evidenceFromChunksShort": "Fragments :",
-      "hitsText": "résultats",
-      "evidenceCountTooltip": "Nombre de fragments fournissant des preuves",
-      "evidenceTooltip": "Fragments sources. Cliquez pour voir le meilleur fragment de preuve.",
-      "confidenceTooltip": "Score de confiance moyen de tous les fragments de preuve",
-      "sourceChunks": "Fragments sources",
-      "topEvidence": "Meilleure preuve",
-      "llmLimitedNotice": "Démonstration publique limitée : {quotaLimit} analyses LLM par jour.",
-      "noChunksProcessed": "Aucun fragment de texte n'a été traité.",
-      "noAggregatedTerms": "Aucun terme HPO agrégé trouvé.",
-      "strategyUnknown": "Stratégie inconnue",
-      "assertionDetail": "Méthode d'assertion :",
-      "finalStatus": "Statut final :"
-    }
+      "noChunksProcessed": "Aucun fragment de texte n'a été traité."
+    },
+    "current": "Actuel",
+    "historical": "Antécédent",
+    "conflictingReports": "Mentions contradictoires. Aussi mentionné comme : {reports}",
+    "notPatientHint": "Ces résultats ne concernent pas le patient et ne peuvent donc pas être ajoutés à la collection.",
+    "personUnclear": "Personne indéterminée",
+    "personUnclearHint": "Il n'est pas certain que ces résultats concernent le patient. Pour les ajouter, recherchez uniquement le signe du patient."
   },
   "logViewer": {
     "title": "Journaux de l'application",
@@ -402,9 +328,7 @@
     "emptyLogsMessage": "Aucun journal à afficher",
     "searchPlaceholder": "Rechercher dans les journaux",
     "logLevels": "Niveaux de journal",
-    "timestamp": "Horodatage",
     "level": "Niveau",
-    "message": "Message",
     "details": "Détails",
     "stats": {
       "received": "Reçus",
@@ -416,7 +340,8 @@
       "description": "Définissez le nombre maximal d'entrées de journal conservées en mémoire. Une fois la limite atteinte, les entrées les plus anciennes sont supprimées en premier.",
       "cancel": "Annuler",
       "save": "Enregistrer"
-    }
+    },
+    "downloadButton": "Télécharger les journaux"
   },
   "errors": {
     "api": {
@@ -425,11 +350,9 @@
       "clientSide": "Une erreur s'est produite lors de {context}. Veuillez réessayer.",
       "badRequest": "Le serveur n'a pas pu traiter cette requête. Vérifiez votre saisie et réessayez. (Statut : {status})",
       "validation": "La saisie a été refusée. Vérifiez-la en tenant compte des limites de taille : 50 000 caractères en texte intégral, 10 000 pour une requête simple. (Statut : {status})",
-      "badRequestModel": "Le modèle sélectionné est invalide ou non pris en charge. Sélectionnez un autre modèle dans les paramètres et réessayez. (Statut : {status})",
       "unauthorized": "Vous devez être connecté pour effectuer cette action. Connectez-vous et réessayez. (Statut : {status})",
       "forbidden": "Vous n'avez pas la permission d'accéder à cette ressource. (Statut : {status})",
       "notFound": "La ressource demandée est introuvable. (Statut : {status})",
-      "notFoundModel": "Le modèle sélectionné n'est pas disponible sur le serveur. Sélectionnez un autre modèle dans les paramètres et réessayez. (Statut : {status})",
       "serverError": "Une erreur serveur s'est produite. Veuillez réessayer plus tard. (Statut : {status})",
       "serviceUnavailable": "Le service est temporairement indisponible. Veuillez réessayer plus tard. (Statut : {status})",
       "llmQuotaExceeded": "Vous avez atteint la limite quotidienne d'analyses LLM en texte intégral. Réessayez demain ou choisissez l'extraction standard comme moteur d'extraction dans les paramètres.",
@@ -516,10 +439,6 @@
       "previous": "Précédent",
       "skip": "Passer la visite",
       "finish": "Terminer la visite"
-    },
-    "tooltips": {
-      "startTour": "Démarrer la visite guidée",
-      "restartTour": "Relancer la visite guidée"
     }
   },
   "phenopacket": {
@@ -653,5 +572,9 @@
       "summary": "Top {shown} sur {total} · HPO {hpo} · MONDO {mondo}",
       "attribution": "Sources : Human Phenotype Ontology · Orphanet (CC BY 4.0, modifié : fusionné avec les annotations OMIM) · MONDO (CC BY 4.0) · OMIM"
     }
+  },
+  "storageWarning": {
+    "title": "Non enregistré : le stockage du navigateur est plein ou bloqué",
+    "text": "Les résultats récents ou les phénotypes collectés seront perdus si vous rechargez ou fermez cette page. Exportez votre collection ou supprimez d'anciens échanges dans les paramètres de conversation."
   }
 }

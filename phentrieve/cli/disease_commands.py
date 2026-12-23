@@ -12,6 +12,12 @@ from typing import Annotated, Any, Literal, TextIO
 
 import typer
 
+from phentrieve.assertion_vocab import (
+    first_assertion_value,
+    is_proband_experiencer,
+    status_error,
+)
+
 app = typer.Typer(
     no_args_is_help=True,
     help="Rank rare diseases or genes from HPO profiles or GA4GH Phenopackets (research use).",
@@ -23,22 +29,105 @@ def _disease_callback() -> None:
     """Rank rare diseases or genes from HPO profiles or GA4GH Phenopackets."""
 
 
+Case = tuple[str, list[tuple[str, str | None]]]
+
+_TERM_KEYS = ("terms", "aggregated_hpo_terms", "hpo_terms", "hpo_ids")
+_OTHER_PEOPLE_KEYS = ("family_history_findings", "other_person_findings")
+# Records of `text process --output-format json_lines` besides the terms.
+_TEXT_PROCESS_EXTRAS = ("chunk_results", *_OTHER_PEOPLE_KEYS)
+# Keys of `phentrieve query`, REST /query and MCP search_hpo_terms output.
+_QUERY_OUTPUT_KEYS = (
+    "query_text_processed",
+    "query_text_received",
+    "original_query_assertion_status",
+    "query_assertion_status",
+)
+
+
+def _is_excluded(entry: dict[str, Any]) -> bool:
+    """Read an ``excluded`` flag strictly: neither polarity may be guessed."""
+    flag = entry.get("excluded")
+    if flag is None or isinstance(flag, bool):
+        return bool(flag)
+    if str(flag).strip().lower() in ("true", "false"):
+        return str(flag).strip().lower() == "true"
+    raise ValueError(f"excluded must be true or false, got {flag!r}")
+
+
+def _is_patient_finding(entry: dict[str, Any]) -> bool:
+    """False for findings about relatives, other people or an unclear person."""
+    return is_proband_experiencer(entry.get("experiencer"))
+
+
+def _parse_term_entry(entry: Any) -> tuple[str, str | None] | None:
+    """Read one profile term; None if it is empty or not about the patient."""
+    if isinstance(entry, str):
+        return (entry.strip(), "affirmed") if entry.strip() else None
+    if not isinstance(entry, dict):
+        raise ValueError(f"Unsupported term entry type: {type(entry).__name__}")
+    if not _is_patient_finding(entry):
+        return None
+    tid = entry.get("hpo_id") or entry.get("id") or entry.get("term_id")
+    if not isinstance(tid, str) or not tid.strip():
+        raise ValueError(f"Term entry has no HPO ID: {json.dumps(entry)[:80]}")
+    if error := status_error(entry):
+        raise ValueError(f"{tid.strip()}: {error[1]}")
+    if _is_excluded(entry):
+        return tid.strip(), "excluded"
+    raw = first_assertion_value(entry)
+    return tid.strip(), "affirmed" if raw is None else str(raw)
+
+
+def _reject_query_output(record: Any, name: str) -> None:
+    """Query hits are candidates for one phrase, not findings of the patient."""
+    if isinstance(record, dict) and any(key in record for key in _QUERY_OUTPUT_KEYS):
+        raise ValueError(
+            f"{name}: this is the output of a term search. Its terms are alternative "
+            "matches for one phrase, which may be negated or about a relative, so they "
+            "are not a patient profile. Use 'phentrieve text process', or "
+            "'phentrieve query --output-format phenopacket_v2_json'."
+        )
+
+
 def _parse_terms_from_payload(
-    payload: Any, default_case_id: str
-) -> tuple[str, list[tuple[str, str | None]]]:
-    """Parse GA4GH Phenopacket v2 JSON or HPO profile JSON into (case_id, [(hpo_id, assertion)])."""
+    payload: Any, default_case_id: str, *, in_batch: bool = False
+) -> Case:
+    """Parse one case: a GA4GH Phenopacket v2, an HPO profile or a list of terms.
+
+    A case that only has findings about other people is an error, or a warning in a
+    batch, where the other cases can still be ranked.
+    """
+    case_id = default_case_id
+    # An MCP tool result keeps its record under "result"
+    if (
+        isinstance(payload, dict)
+        and "success" in payload
+        and isinstance(payload.get("result"), dict)
+    ):
+        if (payload.get("_meta") or {}).get("truncated"):
+            typer.echo(
+                f"Warning: {case_id}: this tool result holds only part of the "
+                "findings, see _meta.truncated.",
+                err=True,
+            )
+        payload = payload["result"]
+    for record in payload if isinstance(payload, list) else [payload]:
+        _reject_query_output(record, default_case_id)
     if isinstance(payload, list):
         items: Any = payload
-        case_id = default_case_id
     elif isinstance(payload, dict):
         case_id = str(payload.get("id") or payload.get("case_id") or default_case_id)
+        # `text process --output-format rich_json_summary` nests its terms
+        document = payload.get("document")
+        if isinstance(document, dict) and "hpo_terms" in document:
+            payload = document
         if "phenotypicFeatures" in payload:
             raw_pfs = payload.get("phenotypicFeatures")
             if raw_pfs is None:
-                return case_id, []
+                raw_pfs = []
             if not isinstance(raw_pfs, list):
                 raise ValueError("phenotypicFeatures must be a JSON list")
-            out: list[tuple[str, str | None]] = []
+            features: list[dict[str, Any]] = []
             for pf in raw_pfs:
                 if not isinstance(pf, dict):
                     raise ValueError("Each phenotypicFeature must be a JSON object")
@@ -47,18 +136,15 @@ def _parse_terms_from_payload(
                     raise ValueError("phenotypicFeature.type must be a JSON object")
                 tid = pf_type.get("id")
                 if isinstance(tid, str) and tid.strip():
-                    assertion = "excluded" if pf.get("excluded") else "affirmed"
-                    out.append((tid.strip(), assertion))
-            return case_id, out
-        items = (
-            payload.get("terms")
-            if "terms" in payload
-            else payload.get("aggregated_hpo_terms")
-            if "aggregated_hpo_terms" in payload
-            else payload.get("hpo_terms")
-            if "hpo_terms" in payload
-            else payload.get("hpo_ids", [])
-        )
+                    features.append({**pf, "hpo_id": tid})
+            payload = {"terms": features}
+        key = next((name for name in _TERM_KEYS if name in payload), None)
+        if key is None:
+            raise ValueError(
+                f"{default_case_id}: no HPO terms found. Expected a Phenopacket "
+                f"(phenotypicFeatures) or one of these keys: {', '.join(_TERM_KEYS)}."
+            )
+        items = payload[key]
         if items is None:
             items = []
         if not isinstance(items, list):
@@ -66,73 +152,118 @@ def _parse_terms_from_payload(
     else:
         raise ValueError(f"Unsupported input JSON type: {type(payload).__name__}")
 
-    terms: list[tuple[str, str | None]] = []
-    for entry in items:
-        if isinstance(entry, str):
-            if entry.strip():
-                terms.append((entry.strip(), "affirmed"))
-        elif isinstance(entry, dict):
-            tid = entry.get("hpo_id") or entry.get("id") or entry.get("term_id")
-            if not isinstance(tid, str) or not tid.strip():
-                continue
-            if entry.get("excluded") is True:
-                assertion = "excluded"
-            else:
-                raw = (
-                    entry.get("assertion")
-                    or entry.get("assertion_status")
-                    or entry.get("status")
-                )
-                assertion = str(raw) if raw is not None else "affirmed"
-            terms.append((tid.strip(), assertion))
-        else:
-            raise ValueError(f"Unsupported term entry type: {type(entry).__name__}")
+    other_people = [entry for entry in items if isinstance(entry, dict)]
+    other_people = [e for e in other_people if not _is_patient_finding(e)]
+    if isinstance(payload, dict):
+        for key in _OTHER_PEOPLE_KEYS:
+            other_people.extend(payload.get(key) or [])
+    others = [str(entry.get("hpo_id") or entry.get("id")) for entry in other_people]
+    if others:
+        typer.echo(
+            f"Warning: {case_id}: ignoring findings not attributed to the patient: "
+            f"{', '.join(others)}",
+            err=True,
+        )
+    parsed = (_parse_term_entry(entry) for entry in items)
+    terms = [term for term in parsed if term is not None]
+    if others and not terms and not in_batch:
+        raise ValueError(f"{case_id}: no findings of the patient to rank")
     return case_id, terms
 
 
-def _iter_input_cases(
-    inputs: list[Path],
-) -> list[tuple[str, list[tuple[str, str | None]]]]:
+def _is_text_process_record(record: Any) -> bool:
+    """True for a line of `text process --output-format json_lines` output.
+
+    Such output describes one text: a line per term, then the chunks and the
+    findings about other people.
+    """
+    if not isinstance(record, dict) or "phenotypicFeatures" in record:
+        return False
+    chunks = record.get("aggregated_hpo_terms")  # former key of the chunks
+    if isinstance(chunks, list) and any(
+        isinstance(chunk, dict) and "matches" in chunk and "chunk_idx" in chunk
+        for chunk in chunks
+    ):
+        return True
+    if any(key in record for key in _TERM_KEYS):
+        return False  # a whole extraction (REST, MCP) or a profile
+    if any(key in record for key in _TEXT_PROCESS_EXTRAS):
+        return True
+    term_id = record.get("hpo_id") or record.get("id")
+    return isinstance(term_id, str) and term_id.upper().startswith("HP:")
+
+
+def _parse_input_text(
+    text: str, name: str, *, is_jsonl: bool = False, in_batch: bool = False
+) -> list[Case]:
+    """Parse one JSON document, or JSON Lines with one case per line."""
+    if not is_jsonl:
+        try:
+            records = [json.loads(text)]
+        except json.JSONDecodeError:
+            if "\n" not in text.strip():
+                raise
+            is_jsonl = True
+    if is_jsonl:
+        numbered = [
+            (line_no, json.loads(line))
+            for line_no, line in enumerate(text.splitlines(), start=1)
+            if line.strip()
+        ]
+        records = [record for _, record in numbered]
+
+    from_text_process = [_is_text_process_record(record) for record in records]
+    if records and all(from_text_process):
+        terms = [
+            record
+            for record in records
+            if not any(
+                key in record for key in (*_TEXT_PROCESS_EXTRAS, "aggregated_hpo_terms")
+            )
+        ]
+        other_people = {
+            key: [finding for record in records for finding in record.get(key) or []]
+            for key in _OTHER_PEOPLE_KEYS
+        }
+        return [
+            _parse_terms_from_payload(
+                {"terms": terms, **other_people}, name, in_batch=in_batch
+            )
+        ]
+    if any(from_text_process):
+        raise ValueError(
+            f"{name}: mixes 'text process' output with other records. "
+            "Use one file per text."
+        )
+    if is_jsonl:
+        return [
+            _parse_terms_from_payload(record, f"{name}:{line_no}", in_batch=True)
+            for line_no, record in numbered
+        ]
+    return [_parse_terms_from_payload(records[0], name, in_batch=in_batch)]
+
+
+def _iter_input_cases(inputs: list[Path]) -> list[Case]:
     """Expand files, directories of *.json, JSONL files, or '-' (stdin) into cases."""
-    cases: list[tuple[str, list[tuple[str, str | None]]]] = []
+    cases: list[Case] = []
+    in_batch = len(inputs) > 1
     for item in inputs:
         if str(item) == "-":
-            raw = sys.stdin.read().strip()
-            if not raw:
-                continue
-            try:
-                cases.append(_parse_terms_from_payload(json.loads(raw), "stdin"))
-            except json.JSONDecodeError:
-                if "\n" not in raw:
-                    raise
-                for line_no, line in enumerate(raw.splitlines(), start=1):
-                    stripped = line.strip()
-                    if stripped:
-                        cases.append(
-                            _parse_terms_from_payload(
-                                json.loads(stripped), f"stdin:{line_no}"
-                            )
-                        )
+            raw = sys.stdin.read()
+            if raw.strip():
+                cases.extend(_parse_input_text(raw, "stdin", in_batch=in_batch))
             continue
-        if item.is_dir():
-            for child in sorted(item.glob("*.json")):
-                data = json.loads(child.read_text(encoding="utf-8"))
-                cases.append(_parse_terms_from_payload(data, child.stem))
-            continue
-        if not item.is_file():
+        if not item.is_dir() and not item.is_file():
             raise FileNotFoundError(f"Input path not found: {item}")
-        if item.suffix.lower() == ".jsonl":
-            for line_no, line in enumerate(
-                item.read_text(encoding="utf-8").splitlines(), start=1
-            ):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                data = json.loads(stripped)
-                cases.append(_parse_terms_from_payload(data, f"{item.stem}:{line_no}"))
-        else:
-            data = json.loads(item.read_text(encoding="utf-8"))
-            cases.append(_parse_terms_from_payload(data, item.stem))
+        for path in sorted(item.glob("*.json")) if item.is_dir() else [item]:
+            cases.extend(
+                _parse_input_text(
+                    path.read_text(encoding="utf-8"),
+                    path.stem,
+                    is_jsonl=path.suffix.lower() == ".jsonl",
+                    in_batch=in_batch or item.is_dir(),
+                )
+            )
     return cases
 
 
@@ -151,7 +282,11 @@ def rank_cmd(
     inputs: Annotated[
         list[Path],
         typer.Argument(
-            help="Phenopacket v2 JSON, HPO profile JSON, JSONL batch, directory of *.json, or '-' for stdin.",
+            help=(
+                "Phenopacket v2 JSON, HPO profile JSON, JSONL batch, 'text process' "
+                "output (json_lines, rich_json_summary or phenopacket_v2_json), "
+                "directory of *.json, or '-' for stdin."
+            ),
         ),
     ],
     level: Annotated[
@@ -252,6 +387,8 @@ def rank_cmd(
 
         json_records: list[dict[str, Any]] = []
         for case_id, raw_terms in cases:
+            if not raw_terms:
+                typer.echo(f"Warning: {case_id}: no findings to rank.", err=True)
             terms = [ProfileTerm(hpo_id, assertion) for hpo_id, assertion in raw_terms]
             res = rank(
                 index,

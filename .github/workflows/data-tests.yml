@@ -1,0 +1,101 @@
+name: Tests with Real HPO Data
+
+# These tests need the HPO release files, a published index bundle or the embedding model,
+# so the pull request checks skip or exclude them.
+on:
+  schedule:
+    - cron: '30 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: '0.11.28'
+  HPO_URL: https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01
+  BUNDLE_URL: https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1
+
+jobs:
+  data-tests:
+    name: Conformance, Benchmark & Slow Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: full-py3.12
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras --dev
+
+      - name: Download pinned test data
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hpo" "$RUNNER_TEMP/multivec" data
+          cd "$RUNNER_TEMP"
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "$2" "$1"; }
+          fetch "$HPO_URL/hp.json" hpo/hp.json
+          fetch "$HPO_URL/phenotype.hpoa" hpo/phenotype.hpoa
+          fetch "$HPO_URL/genes_to_phenotype.txt" hpo/genes_to_phenotype.txt
+          fetch "$BUNDLE_URL/phentrieve-data-v2026-09-01-biolord.tar.gz" single.tar.gz
+          fetch "$BUNDLE_URL/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz" multivec.tar.gz
+          sha256sum --check --strict <<'EOF'
+          a7b3a012e7b4007a35a7cf8da35f2373b54cc16907f80d13d62470d31f833501  hpo/hp.json
+          e89aa39c8f97bf5a52c5d160f9250a603681d630ade8ec2679d84ac5aece1f72  hpo/phenotype.hpoa
+          507a17bff9c49e6329fbd88b1f91734fa7e9fdea5c06304044c0892eb6ab248c  hpo/genes_to_phenotype.txt
+          8a58cc6c38c8ddbb279c18ade3a5728616e160662518593ef823f4b293b72ad0  single.tar.gz
+          3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8  multivec.tar.gz
+          EOF
+          tar -xzf single.tar.gz -C "$GITHUB_WORKSPACE/data"
+          tar -xzf multivec.tar.gz -C multivec
+
+      # The benchmark workflow tests look for the index in ./data.
+      - name: Conformance, HPO graph and benchmark tests (single-vector index)
+        env:
+          PHENTRIEVE_DATA_ROOT_DIR: ${{ github.workspace }}/data
+          PHENTRIEVE_DISEASE_CONFORMANCE_HPO_DIR: ${{ runner.temp }}/hpo
+        run: |
+          uv run pytest -q -rs --no-cov --junitxml "$RUNNER_TEMP/junit-single.xml" \
+            tests/unit/disease_matching/test_conformance.py \
+            tests/unit/evaluation/test_ontology_credit.py \
+            tests/unit/evaluation/test_resnik_similarity.py \
+            tests/integration/test_benchmark_workflow.py
+
+      # test_benchmark_integration.py has unconditional skips for its slow tests.
+      - name: Slow tests (multi-vector index)
+        if: ${{ !cancelled() }}
+        env:
+          PHENTRIEVE_DATA_ROOT_DIR: ${{ runner.temp }}/multivec
+        run: |
+          uv run pytest -q -rs --no-cov --junitxml "$RUNNER_TEMP/junit-slow.xml" \
+            -m "slow and not e2e" --ignore tests/unit/cli/test_benchmark_integration.py tests/
+
+      # A skip here means that the data was not found, so nothing was tested.
+      - name: Fail on skipped tests
+        run: |
+          uv run python - "$RUNNER_TEMP/junit-single.xml" "$RUNNER_TEMP/junit-slow.xml" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          skipped = [
+              f"{case.get('classname')}::{case.get('name')}"
+              for path in sys.argv[1:]
+              for case in ET.parse(path).iter("testcase")
+              if case.find("skipped") is not None
+          ]
+          for test in skipped:
+              print(f"::error::skipped although its data was provided: {test}")
+          sys.exit(bool(skipped))
+          EOF

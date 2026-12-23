@@ -4,6 +4,13 @@ import { createVuetify } from 'vuetify';
 import * as components from 'vuetify/components';
 import * as directives from 'vuetify/directives';
 
+const storageWarningVisible = vi.hoisted(() => ({ current: null }));
+vi.mock('../../stores/syncedStorage', async (importOriginal) => {
+  const { ref } = await import('vue');
+  storageWarningVisible.current = ref(false);
+  return { ...(await importOriginal()), storageWarningVisible: storageWarningVisible.current };
+});
+
 const vuetify = createVuetify({ components, directives });
 
 async function mountLegacyBridge({ locale = 'en', ...props } = {}) {
@@ -25,7 +32,7 @@ async function mountLegacyBridge({ locale = 'en', ...props } = {}) {
       },
       mocks: {
         $i18n: { locale },
-        $t: (key) => `legacy-copy:${locale}:${key}`,
+        $t: (key, params) => `legacy-copy:${locale}:${key}${params?.terms ?? ''}`,
       },
     },
   });
@@ -71,7 +78,43 @@ describe('PhenotypeCollectionPanel drawer (#464)', () => {
   });
 });
 
+describe('PhenotypeCollectionPanel storage warning', () => {
+  it.each([
+    ['repeats it where the open panel covers the page', 600, true],
+    ['leaves it to the page where both are visible', 1280, false],
+  ])('%s', async (_label, width, shown) => {
+    const wrapper = await mountDrawerAtWidth(width);
+    const isShown = () =>
+      wrapper
+        .get('[data-testid="case-workspace-drawer"]')
+        .find('[data-testid="storage-warning"]')
+        .exists();
+    expect(isShown()).toBe(false);
+
+    storageWarningVisible.current.value = true;
+    await flushPromises();
+    expect(isShown()).toBe(shown);
+    storageWarningVisible.current.value = false;
+    wrapper.unmount();
+  });
+});
+
 describe('PhenotypeCollectionPanel actions', () => {
+  it('names the terms that the phenopacket leaves out, and only those', async () => {
+    const entry = (label, assertion_status) => ({ hpo_id: 'HP:' + label, label, assertion_status });
+    const observed = [entry('Seizure', 'affirmed'), entry('Ataxia', 'negated')];
+    const wrapper = await mountLegacyBridge({ phenotypes: observed });
+    const note = () => wrapper.find('[data-testid="phenopacket-left-out"]');
+    expect(note().exists()).toBe(false);
+
+    await wrapper.setProps({
+      phenotypes: [...observed, entry('Hypotonia', 'uncertain'), entry('Dysphagia', 'unknown')],
+    });
+    expect(note().text()).toContain('leftOutOfPhenopacket');
+    expect(note().text()).toContain('Hypotonia, Dysphagia');
+    expect(note().text()).not.toMatch(/Seizure|Ataxia/);
+  });
+
   it('only clears the collection on a second click', async () => {
     const wrapper = await mountLegacyBridge({
       phenotypes: [{ hpo_id: 'HP:0001250', label: 'Seizure', assertion_status: 'affirmed' }],

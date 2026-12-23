@@ -22,6 +22,16 @@ from phenopackets import (
     TimeElement,
 )
 
+from phentrieve.assertion_vocab import (
+    FAMILY_HISTORY,
+    NON_PROBAND_EXPERIENCERS,
+    OTHER_PERSON,
+    PROBAND,
+    UNCERTAIN,
+    UNKNOWN,
+    is_proband_experiencer,
+    parse_experiencer,
+)
 from phentrieve.phenopackets.export_models import (
     NormalizedModifier,
     NormalizedPhenotypeExportRecord,
@@ -31,6 +41,15 @@ from phentrieve.phenopackets.sidecar import (
     build_annotation_sidecar,
     validate_annotation_sidecar,
 )
+
+__all__ = [
+    "NON_PROBAND_EXPERIENCERS",
+    "drop_reason",
+    "export_phenopacket_bundle",
+    "findings_for_export",
+    "format_as_phenopacket_v2",
+    "is_proband_experiencer",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +63,6 @@ _DEFAULT_MODIFIER_SLOT_ROOTS: dict[str, str] = {
     "severity": _SEVERITY_ROOT,
     "onset": _ONSET_ROOT,
 }
-_NON_PROBAND_EXPERIENCERS = frozenset(
-    {"family_history", "family history", "family_member", "other"}
-)
 
 
 def _coerce_rank(value: Any) -> int:
@@ -56,13 +72,68 @@ def _coerce_rank(value: Any) -> int:
         return 0
 
 
+def drop_reason(assertion: object, experiencer: object) -> str | None:
+    """Why a finding cannot be a phenotypic feature of the patient, else None.
+
+    A packet feature is observed or excluded in the subject. A hedged finding is
+    neither, a relative's or another person's finding is not the subject's, and an
+    unreadable assertion or experiencer must never be guessed to be either.
+    ``assertion`` is a normalized value, as on ``NormalizedPhenotypeExportRecord``.
+    """
+    person = parse_experiencer(experiencer) or UNKNOWN
+    if person == FAMILY_HISTORY or assertion == FAMILY_HISTORY:
+        return "family_history"
+    if person == OTHER_PERSON:
+        return "other_person"
+    if person != PROBAND:
+        return "unknown_experiencer"
+    if assertion == UNCERTAIN:
+        return "uncertain"
+    if assertion == UNKNOWN:
+        return "unknown_assertion"
+    return None
+
+
+def findings_for_export(
+    patient_terms: Sequence[Mapping[str, Any]],
+    family_history_findings: Sequence[Mapping[str, Any]] | None = None,
+    other_person_findings: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The three finding lists of an extraction as one exporter input.
+
+    The exporter leaves findings of relatives and other people out of the packet and
+    lists them in ``dropped_phenotypes``; it cannot do so for lists it never sees.
+    Every such finding names its person, so it can never be taken for the patient's.
+    """
+    findings = [dict(term) for term in patient_terms]
+    for terms, person in (
+        (family_history_findings, FAMILY_HISTORY),
+        (other_person_findings, OTHER_PERSON),
+    ):
+        findings.extend(
+            {**term, "experiencer": term.get("experiencer") or person}
+            for term in terms or ()
+        )
+    return findings
+
+
+def _dropped_phenotypes(
+    records: list[NormalizedPhenotypeExportRecord],
+) -> list[dict[str, str]]:
+    """Findings left out of the packet, as ``{hpo_id, reason}``."""
+    return [
+        {"hpo_id": record.hpo_id, "reason": reason}
+        for record in records
+        if (reason := drop_reason(record.assertion, record.experiencer)) is not None
+    ]
+
+
 def _select_export_records(
     records: list[NormalizedPhenotypeExportRecord],
 ) -> list[tuple[int, list[NormalizedPhenotypeExportRecord]]]:
     """Pick the records that become phenotypic features (#399).
 
-    Uncertain findings are dropped: a packet feature can only be observed or
-    excluded, and a hedged finding is neither. Records of the same HPO term
+    Findings with a :func:`drop_reason` are left out. Records of the same HPO term
     collapse into one feature (no per-chunk duplicates, no observed/excluded
     twins): an observed record wins over an excluded one, a non-historical
     over a historical one. Returns ``(index, other_records)`` per feature, in
@@ -70,10 +141,7 @@ def _select_export_records(
     """
     groups: dict[str, list[int]] = {}
     for index, record in enumerate(records):
-        if (
-            record.assertion not in {"uncertain", "family_history"}
-            and record.experiencer not in _NON_PROBAND_EXPERIENCERS
-        ):
+        if drop_reason(record.assertion, record.experiencer) is None:
             groups.setdefault(record.hpo_id, []).append(index)
     selected: list[tuple[int, list[NormalizedPhenotypeExportRecord]]] = []
     for indices in groups.values():
@@ -272,62 +340,21 @@ def format_as_phenopacket_v2(
     Returns:
         A JSON string representing the Phenopacket.
     """
-    # Retrieve missing metadata from sources
-    if phentrieve_version is None:
-        try:
-            from phentrieve import __version__
-
-            phentrieve_version = __version__
-        except ImportError:
-            phentrieve_version = "unknown"
-
-    if hpo_version is None:
-        hpo_version = _get_hpo_version_from_db()
-
-    # Use chunk_results if provided, otherwise fall back to aggregated_results
-    # Note: Explicit length checks prevent empty lists from taking wrong branch
-    if chunk_results is not None and len(chunk_results) > 0:
-        return _format_from_chunk_results(
-            chunk_results,
-            phentrieve_version=phentrieve_version,
-            embedding_model=embedding_model,
-            hpo_version=hpo_version,
-            input_text=input_text,
-            ancestors_map=ancestors_map,
-            slot_roots=slot_roots,
-            phenopacket_id=phenopacket_id,
-            subject_id=subject_id,
-            subject_sex=subject_sex,
-            created=created,
-        )
-    elif aggregated_results is not None and len(aggregated_results) > 0:
-        return _format_from_aggregated_results(
-            aggregated_results,
-            phentrieve_version=phentrieve_version,
-            embedding_model=embedding_model,
-            hpo_version=hpo_version,
-            input_text=input_text,
-            ancestors_map=ancestors_map,
-            slot_roots=slot_roots,
-            phenopacket_id=phenopacket_id,
-            subject_id=subject_id,
-            subject_sex=subject_sex,
-            created=created,
-        )
-    else:
-        # Return valid empty Phenopacket instead of raw "{}" string
-        resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
-        return _create_phenopacket_json(
-            resolved_id,
-            [],
-            phentrieve_version=phentrieve_version,
-            embedding_model=embedding_model,
-            hpo_version=hpo_version,
-            input_text=input_text,
-            subject_id=subject_id,
-            subject_sex=subject_sex,
-            created=created,
-        )
+    bundle = export_phenopacket_bundle(
+        aggregated_results=aggregated_results,
+        chunk_results=chunk_results,
+        phentrieve_version=phentrieve_version,
+        embedding_model=embedding_model,
+        hpo_version=hpo_version,
+        input_text=input_text,
+        ancestors_map=ancestors_map,
+        slot_roots=slot_roots,
+        phenopacket_id=phenopacket_id,
+        subject_id=subject_id,
+        subject_sex=subject_sex,
+        created=created,
+    )
+    return str(bundle["phenopacket_json"])
 
 
 def _build_chunk_phenotypic_features(
@@ -430,7 +457,11 @@ def export_phenopacket_bundle(
     subject_sex: str | None = None,
     created: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Export a strict Phenopacket JSON string and optional annotation sidecar."""
+    """Export a strict Phenopacket JSON string and optional annotation sidecar.
+
+    ``dropped_phenotypes`` lists the findings that are not in the packet as
+    ``{hpo_id, reason}`` (see :func:`drop_reason`), so nothing vanishes silently.
+    """
     resolved_phentrieve_version = phentrieve_version
     if resolved_phentrieve_version is None:
         try:
@@ -520,85 +551,8 @@ def export_phenopacket_bundle(
     return {
         "phenopacket_json": phenopacket_json,
         "annotation_sidecar": annotation_sidecar,
+        "dropped_phenotypes": _dropped_phenotypes(normalized_records),
     }
-
-
-def _format_from_chunk_results(
-    chunk_results: list[dict[str, Any]],
-    phentrieve_version: str = "unknown",
-    embedding_model: str | None = None,
-    hpo_version: str = "unknown",
-    input_text: str | None = None,
-    ancestors_map: Mapping[str, frozenset[str]] | None = None,
-    slot_roots: Mapping[str, str] | None = None,
-    phenopacket_id: str | None = None,
-    subject_id: str | None = None,
-    subject_sex: str | None = None,
-    created: datetime.datetime | None = None,
-) -> str:
-    """Format phenopacket from chunk-level results with text evidence."""
-    resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
-    normalized_records = _normalize_export_records(chunk_results=chunk_results)
-    selected_records = _select_export_records(normalized_records)
-    phenotypic_features = _build_chunk_phenotypic_features(
-        normalized_records,
-        selected_records,
-        ancestors_map=ancestors_map,
-        slot_roots=slot_roots,
-    )
-
-    return _create_phenopacket_json(
-        resolved_id,
-        phenotypic_features,
-        phentrieve_version=phentrieve_version,
-        embedding_model=embedding_model,
-        hpo_version=hpo_version,
-        input_text=input_text,
-        subject_id=subject_id,
-        subject_sex=subject_sex,
-        created=created,
-    )
-
-
-def _format_from_aggregated_results(
-    aggregated_results: list[dict[str, Any]],
-    phentrieve_version: str = "unknown",
-    embedding_model: str | None = None,
-    hpo_version: str = "unknown",
-    input_text: str | None = None,
-    ancestors_map: Mapping[str, frozenset[str]] | None = None,
-    slot_roots: Mapping[str, str] | None = None,
-    phenopacket_id: str | None = None,
-    subject_id: str | None = None,
-    subject_sex: str | None = None,
-    created: datetime.datetime | None = None,
-) -> str:
-    """Format phenopacket from aggregated results (legacy/fallback format)."""
-    resolved_id = phenopacket_id or f"phentrieve-phenopacket-{uuid.uuid4()}"
-    sorted_results = sorted(
-        aggregated_results, key=lambda x: _coerce_rank(x.get("rank", 0))
-    )
-    normalized_results = _normalize_aggregated_results(sorted_results)
-    selected_records = _select_export_records(normalized_results)
-    phenotypic_features = _build_aggregated_phenotypic_features(
-        sorted_results,
-        normalized_results,
-        selected_records,
-        ancestors_map=ancestors_map,
-        slot_roots=slot_roots,
-    )
-
-    return _create_phenopacket_json(
-        resolved_id,
-        phenotypic_features,
-        phentrieve_version=phentrieve_version,
-        embedding_model=embedding_model,
-        hpo_version=hpo_version,
-        input_text=input_text,
-        subject_id=subject_id,
-        subject_sex=subject_sex,
-        created=created,
-    )
 
 
 def _normalize_aggregated_results(

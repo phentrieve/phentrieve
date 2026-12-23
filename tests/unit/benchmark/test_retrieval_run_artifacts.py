@@ -75,7 +75,7 @@ def test_run_evaluation_writes_ranked_canonical_and_legacy_artifacts(
         lambda **kwargs: _FakeRetriever(),
     )
     monkeypatch.setattr(
-        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: None
+        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: ({}, {})
     )
     monkeypatch.setattr(
         "phentrieve.evaluation.runner.calculate_test_case_max_ont_sim",

@@ -17,6 +17,7 @@ from typing import Any
 
 from api.mcp.arg_help import ARG_ALIASES
 from api.mcp.shaping import BUDGETS, DEFAULT_MODE, MODES
+from phentrieve.assertion_vocab import ASSERTION_VALUES, EXPERIENCER_VALUES
 from phentrieve.text_processing.config_resolver import KNOWN_CHUNK_STRATEGIES
 
 _LANGUAGES = ["en", "de", "es", "fr", "nl"]
@@ -151,8 +152,39 @@ def _descriptor_body(details: tuple[str, ...]) -> dict[str, Any]:
             "(proband / family_history / other), temporality (current / "
             "historical / unknown, LLM backend) and a derived excluded:bool "
             "(true when the finding is negated/absent/ruled-out); the raw "
-            "assertion/status value is left unchanged. The family and "
-            "other-person lists are budgeted independently under response_mode."
+            "assertion/status value is left unchanged. processed_chunks and their "
+            "hpo_matches carry experiencer when the sentence is about someone "
+            "other than the patient; such a match is not a patient finding. When "
+            "a response is over its response_mode budget, processed_chunks are "
+            "trimmed first, then other_person_findings, then "
+            "family_history_findings, and aggregated_hpo_terms last; the two lists "
+            "about other people always keep a few entries. Every cut is "
+            "reported: _meta.truncated is about aggregated_hpo_terms, and "
+            "_meta.<list>_truncated about the other lists."
+        ),
+        "export_input_contract": {
+            "assertion": list(ASSERTION_VALUES),
+            "experiencer": list(EXPERIENCER_VALUES),
+            "rules": (
+                "Common synonyms are accepted (absent / denied / ruled out -> "
+                "negated; mother / relative -> family_history); any other value is "
+                "rejected with invalid_input and allowed_values, and so are unknown "
+                "keys (e.g. negated, person) and assertion fields that contradict "
+                "each other. Without an assertion a phenotype counts as affirmed; "
+                "with a null or empty one it is unknown. Only affirmed and "
+                "negated/normal findings of the proband enter the packet; "
+                "everything left out is listed in _meta.dropped_phenotypes as "
+                "{hpo_id, reason}."
+            ),
+        },
+        "search_output_contract": (
+            "query_assertion_status is the assertion of the query text (affirmed / "
+            "negated / normal, or unknown if detection failed). Hedged wording "
+            "('possible seizures') is not detected and reads as affirmed. "
+            "query_experiencer says whose finding the query is (proband / "
+            "family_history, or unknown if it names both or detection failed). "
+            "results name the concept in the query, so for a negated query or one "
+            "about a relative they are not observed findings of the patient."
         ),
         "llm_modes": ["two_phase"],
         "llm_internal_modes": ["whole_document_grounded", "whole_document_legacy"],
@@ -200,6 +232,9 @@ def _descriptor_body(details: tuple[str, ...]) -> dict[str, Any]:
             "phentrieve://schema/overview": "Server overview (markdown).",
             "phentrieve://schema/tool-guide": "Per-tool usage guide (markdown).",
             "phentrieve://capabilities": "This capability descriptor (JSON).",
+            "phentrieve://hpo/languages": "Supported language codes (JSON).",
+            "phentrieve://hpo/extraction-profiles": "Standard vs LLM extraction "
+            "guidance (JSON).",
             "phentrieve://compliance/research-use": "Research-use statement.",
         },
         "cache_contract": (

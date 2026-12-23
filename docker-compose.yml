@@ -47,7 +47,7 @@ services:
         # DATA PREPARATION MODE (three options - see api/Dockerfile for details)
         # =============================================================================
         # MODE 1 (Default): Download pre-built bundle (~1-2 min)
-        #   BUNDLE_URL set to GitHub release URL
+        #   BUNDLE_URL set to GitHub release URL, BUNDLE_SHA256 to its checksum
         #
         # MODE 2: Build indexes from scratch (~10-20 min)
         #   BUNDLE_URL: ""
@@ -57,8 +57,12 @@ services:
         # MODE 3: External volume mount (no embedded data)
         #   BUNDLE_URL: ""
         #   BUILD_INDEXES: "false"
+        #
+        # `${VAR-default}` (not `:-`) keeps an explicitly empty PHENTRIEVE_BUNDLE_URL
+        # empty, which is what selects modes 2 and 3.
         # =============================================================================
-        BUNDLE_URL: ${PHENTRIEVE_BUNDLE_URL:-https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz}
+        BUNDLE_URL: ${PHENTRIEVE_BUNDLE_URL-https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz}
+        BUNDLE_SHA256: ${PHENTRIEVE_BUNDLE_SHA256-3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8}
         BUILD_INDEXES: ${PHENTRIEVE_BUILD_INDEXES:-false}
         BUILD_MODEL: ${PHENTRIEVE_BUILD_MODEL:-FremyCompany/BioLORD-2023-M}
       cache_from:
@@ -155,6 +159,9 @@ services:
       - PHENTRIEVE_PUBLIC_HOSTED_MODE=${PHENTRIEVE_PUBLIC_HOSTED_MODE:-false}
       - PHENTRIEVE_REQUIRE_RESEARCH_ACK=${PHENTRIEVE_REQUIRE_RESEARCH_ACK:-false}
       - PHENTRIEVE_MAX_CONCURRENT_INFERENCE=${PHENTRIEVE_MAX_CONCURRENT_INFERENCE:-2}
+      - PHENTRIEVE_MAX_CONCURRENT_QUERIES=${PHENTRIEVE_MAX_CONCURRENT_QUERIES:-}
+      - PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS=${PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS:-10}
+      - PHENTRIEVE_SERVING_MODELS=${PHENTRIEVE_SERVING_MODELS:-}
       - PHENTRIEVE_LLM_DAILY_LIMIT=${PHENTRIEVE_LLM_DAILY_LIMIT:-3}
       - PHENTRIEVE_LLM_QUOTA_DB_PATH=${PHENTRIEVE_LLM_QUOTA_DB_PATH:-/phentrieve_data_mount/app/llm_quota.db}
       - PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT=${PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT:-20}

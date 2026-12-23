@@ -179,8 +179,8 @@ Text: "No fever or cough"
 
 Extraction:
 1. Find trigger: "no" at position 0
-2. Extract N words AFTER trigger (default: 7 words)
-3. Stop at TERMINATE if encountered
+2. Extract the text AFTER the trigger to the end of the phrase
+3. Stop at TERMINATE, `;`, a sentence end, a closing bracket, "because" or a new clause
 4. Result: "fever or cough"
 ```
 
@@ -367,7 +367,8 @@ status, details = detector.detect(text)
 
 ### Keyword Detection Window
 
-The detection window size controls how many words are examined for scope extraction:
+A backward scope covers at most this many words. A forward scope covers these words and then
+runs on to the end of the phrase, so long noun phrases stay negated as a whole:
 
 ```python
 # In assertion_detection.py

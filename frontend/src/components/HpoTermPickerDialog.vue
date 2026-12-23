@@ -34,32 +34,20 @@
         <div
           class="hpo-term-picker__assertion mt-3"
           role="group"
-          :aria-label="
-            t('hpoTermPicker.assertionAffirmed') + ' / ' + t('hpoTermPicker.assertionNegated')
-          "
+          :aria-label="ASSERTIONS.map(({ label }) => t(label)).join(' / ')"
         >
           <v-btn
+            v-for="{ value, label, color, icon } in ASSERTIONS"
+            :key="value"
             size="small"
-            data-testid="hpo-picker-affirmed"
-            :variant="assertionValue === 'affirmed' ? 'flat' : 'outlined'"
-            :color="assertionValue === 'affirmed' ? 'success' : undefined"
-            :aria-pressed="assertionValue === 'affirmed' ? 'true' : 'false'"
-            @click="selectAssertion('affirmed')"
+            :data-testid="`hpo-picker-${value}`"
+            :variant="assertionValue === value ? 'flat' : 'outlined'"
+            :color="assertionValue === value ? color : undefined"
+            :aria-pressed="assertionValue === value ? 'true' : 'false'"
+            @click="selectAssertion(value)"
           >
-            <v-icon start size="small">mdi-check-circle-outline</v-icon>
-            {{ t('hpoTermPicker.assertionAffirmed') }}
-          </v-btn>
-          <v-btn
-            size="small"
-            class="ml-2"
-            data-testid="hpo-picker-negated"
-            :variant="assertionValue === 'negated' ? 'flat' : 'outlined'"
-            :color="assertionValue === 'negated' ? 'error' : undefined"
-            :aria-pressed="assertionValue === 'negated' ? 'true' : 'false'"
-            @click="selectAssertion('negated')"
-          >
-            <v-icon start size="small">mdi-block-helper</v-icon>
-            {{ t('hpoTermPicker.assertionNegated') }}
+            <v-icon start size="small">{{ icon }}</v-icon>
+            {{ t(label) }}
           </v-btn>
         </div>
       </div>
@@ -172,6 +160,28 @@ function t(key) {
   return i18n ? i18n.t(key) : key;
 }
 
+// An assertion outside this list ("unknown") shows no button pressed and is kept as is.
+const ASSERTIONS = [
+  {
+    value: 'affirmed',
+    label: 'hpoTermPicker.assertionAffirmed',
+    color: 'success',
+    icon: 'mdi-check-circle-outline',
+  },
+  {
+    value: 'negated',
+    label: 'hpoTermPicker.assertionNegated',
+    color: 'error',
+    icon: 'mdi-block-helper',
+  },
+  {
+    value: 'uncertain',
+    label: 'hpoTermPicker.assertionUncertain',
+    color: 'warning',
+    icon: 'mdi-help-circle-outline',
+  },
+];
+
 const titleId = `hpo-term-picker-title-${useId()}`;
 const searchText = ref(props.spanText);
 const selectedId = ref(null);
@@ -272,6 +282,12 @@ function truncate(text, max = 120) {
   gap: 0.4rem;
   align-items: baseline;
   flex-wrap: wrap;
+}
+
+.hpo-term-picker__assertion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .hpo-term-picker__results {

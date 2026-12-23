@@ -84,7 +84,23 @@ This is the [GeneFoundry response envelope v1.2](https://github.com/berntpopp/ge
 HPO provenance `source`, `data_version` (the HPO release) and `retrieved_at`.
 An error sets the MCP `isError` flag. Error codes are the closed set
 `invalid_input`, `not_found`, `ambiguous_query`, `rate_limited` (LLM quota),
-`upstream_unavailable` and `internal`.
+`upstream_unavailable` and `internal`. `invalid_input` is only for caller errors;
+server faults are `internal`. `_meta.dropped_phenotypes` lists findings an export
+left out.
+
+`search_hpo_terms` returns the matching terms even if the query is negated or about
+someone else, so read two more fields before you use them as findings:
+
+- `query_assertion_status`: `affirmed`, `negated`, `normal`, or `unknown` if the
+  detection failed. Hedged wording ("possible seizures") is not detected.
+- `query_experiencer`: `proband`, `family_history`, or `unknown` if the query names
+  both the patient and a relative. `next_commands` offers no export for a relative.
+
+`export_phenopacket` accepts the terms of an extract unchanged. It rejects any key it
+does not know (e.g. `negated` or `person`) and assertion fields that contradict each
+other. State the polarity as `assertion` and the person as `experiencer`. Without an
+`assertion` a phenotype counts as affirmed; a null or empty one is unknown and is left
+out. Findings of anyone but the patient are left out too.
 
 The standalone server (`phentrieve mcp serve`) is stateless, answers
 `application/json`, rejects foreign browser `Origin`s with 403 (allow more with
@@ -92,8 +108,11 @@ The standalone server (`phentrieve mcp serve`) is stateless, answers
 `GET /health` (`status`, `version`, `transport`).
 
 Pass `response_mode` (`minimal | compact | standard | full`, default `compact`)
-on any tool to control token cost. Over-budget list results are truncated and
-report `_meta.truncated`. Common argument synonyms (e.g. `query`/`phrase` →
+on any tool to control token cost. Over-budget lists are trimmed and disclosed in
+`_meta`: `truncated` for the main list, `<list>_truncated` for others. Extracts
+trim `processed_chunks` first, then other-person, family-history and patient
+terms. The two lists about other people always keep at least one entry and up to
+about 10% of the budget each, so a long note cannot hide them. Common argument synonyms (e.g. `query`/`phrase` →
 `text`, `limit` → `num_results`) are accepted and disclosed via
 `_meta.argument_aliases_applied`. Call `get_capabilities` once, then
 compare the returned `capabilities_version` to the value echoed in `_meta` to

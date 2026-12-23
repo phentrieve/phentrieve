@@ -1,4 +1,4 @@
-.PHONY: help format format-check lint typecheck typecheck-fast typecheck-fresh check ci-local precommit ci ci-python-quality ci-python-quality-clean ci-python-compat ci-python-compat-all ci-python ci-frontend ci-frontend-clean ci-quick test test-cov test-ci test-scripts test-all clean all install install-dev install-text-processing install-editable python-install-ci python-deps lock upgrade add remove clean-venv frontend-install frontend-install-ci frontend-deps frontend-lint frontend-lint-fix frontend-format frontend-format-check frontend-dev frontend-build frontend-build-ci frontend-test frontend-test-ci frontend-test-ui frontend-test-cov frontend-i18n-check frontend-i18n-report docker-build docker-up docker-down docker-logs docker-dev dev-api dev-frontend dev-all test-api test-api-cov test-e2e test-e2e-security test-e2e-health test-e2e-api test-e2e-fast test-e2e-clean test-e2e-logs test-e2e-shell cov-package cov-api cov-frontend cov-all security security-python security-frontend security-audit security-report version version-cli version-api version-frontend bump-cli-patch bump-cli-minor bump-cli-major bump-api-patch bump-api-minor bump-api-major bump-frontend-patch bump-frontend-minor bump-frontend-major benchmark-compare-vectors benchmark-single benchmark-multi mcp-serve mcp-serve-http mcp-info mcp-install
+.PHONY: help format format-check lint typecheck typecheck-fast typecheck-fresh check ci-local precommit ci ci-python-quality ci-python-quality-clean ci-python-compat ci-python-compat-all ci-python ci-frontend ci-frontend-clean ci-quick test test-cov test-ci test-scripts test-policy compose-check test-all clean all install install-dev install-text-processing install-editable python-install-ci python-deps lock upgrade add remove clean-venv frontend-install frontend-install-ci frontend-deps frontend-lint frontend-lint-fix frontend-format frontend-format-check frontend-dev frontend-build frontend-build-ci frontend-test frontend-test-ci frontend-test-ui frontend-test-cov frontend-i18n-check frontend-i18n-report docker-build docker-up docker-down docker-logs docker-dev dev-api dev-frontend dev-all test-api test-api-cov test-e2e test-e2e-security test-e2e-health test-e2e-api test-e2e-fast test-e2e-clean test-e2e-logs test-e2e-shell cov-package cov-api cov-frontend cov-all security security-python security-frontend security-audit security-report version version-cli version-api version-frontend bump-cli-patch bump-cli-minor bump-cli-major bump-api-patch bump-api-minor bump-api-major bump-frontend-patch bump-frontend-minor bump-frontend-major benchmark-compare-vectors benchmark-single benchmark-multi mcp-serve mcp-serve-http mcp-info mcp-install
 
 # Docker Compose command detection (supports both v1 and v2)
 # Prefer v2 (docker compose) over v1 (docker-compose)
@@ -50,16 +50,16 @@ python-deps: ## Ensure Python dependencies exist without resyncing an existing v
 	fi
 
 format: ## Format Python code with Ruff
-	uv run ruff format phentrieve/ api/ tests/
+	uv run ruff format phentrieve/ api/ tests/ scripts/
 
 format-check: ## Check Python formatting without writing (CI mode)
-	uv run ruff format --check phentrieve/ api/ tests/
+	uv run ruff format --check phentrieve/ api/ tests/ scripts/
 
 lint: ## Lint Python code with Ruff
-	uv run ruff check phentrieve/ api/ tests/
+	uv run ruff check phentrieve/ api/ tests/ scripts/
 
 lint-fix: ## Lint and auto-fix Python code
-	uv run ruff check phentrieve/ api/ tests/ --fix
+	uv run ruff check phentrieve/ api/ tests/ scripts/ --fix
 
 typecheck: ## Type check with mypy (incremental with SQLite cache)
 	uv run mypy phentrieve/ api/
@@ -88,6 +88,40 @@ test-ci: ## Run Python tests exactly as CI does (pytest -m "not slow and not e2e
 
 test-scripts: ## Run script tests (scripts/tests/)
 	uv run pytest scripts/tests/ -v --cov=scripts --cov-report=term-missing
+
+# Tests that check files which are not Python: documentation, frontend, Docker and CI
+# configuration. CI runs them on their own when a pull request changes no Python input.
+POLICY_TESTS := \
+	tests/integration/test_documented_yaml.py \
+	tests/unit/mcp_server/test_mcp_gts_conformance.py \
+	tests/unit/profiles/test_frontend_constant_parity.py \
+	tests/unit/test_ci_supply_chain_policy.py \
+	tests/unit/test_dependency_security_policy.py \
+	tests/unit/test_docker_data_release_policy.py \
+	tests/unit/test_docker_entrypoint_data_sync.py \
+	tests/unit/test_dockerfile_shell_policy.py \
+	tests/unit/test_documented_commands.py \
+	tests/unit/test_frontend_toolchain_policy.py \
+	tests/unit/test_nginx_privacy_policy.py \
+	tests/unit/test_project_metadata_consistency.py \
+	tests/unit/test_pytest_resource_policy.py \
+	tests/unit/test_*_removed.py \
+	tests/unit/test_setup_script.py
+
+test-policy: ## Run the tests that check documentation, frontend and deployment files
+	uv run pytest $(POLICY_TESTS) $(PYTEST_OUTPUT) -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --no-cov $(PYTEST_ARGS)
+
+compose-check: ## Validate the Docker Compose files (skipped without Docker, except in CI)
+	@if [ -z "$$CI" ] && ! $(DOCKER_COMPOSE) version >/dev/null 2>&1; then \
+		echo "Docker Compose is not installed; skipping validation"; \
+	else \
+		set -e; \
+		export PHENTRIEVE_HOST_DATA_DIR=/tmp/phentrieve-data VITE_API_URL_PUBLIC=/api/v1 NPM_SHARED_NETWORK_NAME=npm_proxy_network; \
+		$(DOCKER_COMPOSE) --env-file /dev/null -f docker-compose.yml config --quiet; \
+		$(DOCKER_COMPOSE) --env-file /dev/null -f docker-compose.yml -f docker-compose.dev.yml config --quiet; \
+		$(DOCKER_COMPOSE) --env-file /dev/null -f docker-compose.test.yml config --quiet; \
+		echo "Docker Compose files are valid"; \
+	fi
 
 test-all: test test-scripts ## Run all tests (package + scripts)
 
@@ -190,7 +224,7 @@ dev-api: ## Start API with hot reload (custom port 8734)
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 	@echo ""
 	@echo "API:       http://localhost:8734 (custom port - HPOD)"
-	@echo "API Docs:  http://localhost:8734/docs"
+	@echo "API Docs:  http://localhost:8734/api/v1/docs"
 	@echo ""
 	@echo "Hot Reload: Enabled (<1s on .py file changes)"
 	@echo "Press CTRL+C to stop"
@@ -221,7 +255,7 @@ dev-all: ## Display instructions to start both API and frontend
 	@echo "  Terminal 1 (API):"
 	@echo "    $$ make dev-api"
 	@echo "    → http://localhost:8734 (custom HPOD port)"
-	@echo "    → http://localhost:8734/docs (OpenAPI)"
+	@echo "    → http://localhost:8734/api/v1/docs (OpenAPI)"
 	@echo ""
 	@echo "  Terminal 2 (Frontend):"
 	@echo "    $$ make dev-frontend"
@@ -237,7 +271,8 @@ dev-all: ## Display instructions to start both API and frontend
 	@echo "  • 100x faster than Docker development"
 	@echo ""
 	@echo "First time setup:"
-	@echo "  $$ ./scripts/setup-local-dev.sh"
+	@echo "  $$ make install-dev frontend-install"
+	@echo "  See docs/development/dev-environment.md for the API configuration"
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -263,7 +298,7 @@ benchmark-compare-vectors: ## Compare single-vector vs multi-vector with differe
 	phentrieve benchmark compare-vectors
 
 benchmark-single: ## Run benchmark with single-vector index
-	phentrieve benchmark run
+	phentrieve benchmark run --no-multi-vector
 
 benchmark-multi: ## Run benchmark with multi-vector index
 	phentrieve benchmark run --multi-vector
@@ -300,24 +335,30 @@ ci-python-quality: ## Run Python pull request quality checks
 	@echo ""
 	@echo "Running Python quality checks..."
 	@echo ""
-	@echo "[1/5] Ensure Python dependencies are present..."
+	@echo "[1/7] Ensure Python dependencies are present..."
 	@$(MAKE) python-deps
 	@echo "✅ Dependencies ready"
 	@echo ""
-	@echo "[2/5] Ruff format check..."
+	@echo "[2/7] Ruff format check..."
 	@$(MAKE) format-check || (echo "❌ Format check failed. Run: make format" && exit 1)
 	@echo "✅ Format check passed"
 	@echo ""
-	@echo "[3/5] Ruff lint check..."
+	@echo "[3/7] Ruff lint check..."
 	@$(MAKE) lint || (echo "❌ Lint check failed. Run: make lint-fix" && exit 1)
 	@echo "✅ Lint check passed"
 	@echo ""
-	@echo "[4/5] mypy type check (incremental cache)..."
+	@echo "[4/7] mypy type check (incremental cache)..."
 	@$(MAKE) typecheck-fast
 	@echo ""
-	@echo "[5/5] pytest with coverage (unit + integration only)..."
+	@echo "[5/7] pytest with coverage (unit + integration only)..."
 	@$(MAKE) test-ci || (echo "❌ Tests failed" && exit 1)
 	@echo "✅ Tests passed"
+	@echo ""
+	@echo "[6/7] Script tests..."
+	@$(MAKE) test-scripts || (echo "❌ Script tests failed" && exit 1)
+	@echo ""
+	@echo "[7/7] Docker Compose validation..."
+	@$(MAKE) compose-check
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 	@echo "  ✅ Python Quality Pipeline Complete"
@@ -392,14 +433,11 @@ security-python: ## Run Python security scans (pip-audit + Bandit)
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 	@echo ""
 	@echo "[1/3] Running pip-audit (dependency vulnerabilities)..."
-	@# Mirrors .github/workflows/security.yml (keep the ignore list in sync). Auditing the
-	@# exported lock avoids --strict aborting on the non-PyPI spaCy model wheels.
+	@# Mirrors .github/workflows/security.yml; both read .github/pip-audit-ignores.txt.
+	@# Auditing the exported lock avoids --strict aborting on the non-PyPI spaCy wheels.
 	@uv export --format requirements-txt --all-extras --dev --no-emit-project --no-hashes --quiet > .audit-requirements.txt
 	@uv run pip-audit --requirement .audit-requirements.txt --vulnerability-service pypi \
-		--ignore-vuln GHSA-f4j7-r4q5-qw2c \
-		--ignore-vuln CVE-2026-45830 \
-		--ignore-vuln CVE-2026-45831 \
-		--ignore-vuln CVE-2026-45833 \
+		$$(.github/scripts/pip-audit-ignores.sh) \
 		--no-deps --disable-pip; status=$$?; rm -f .audit-requirements.txt; exit $$status
 	@echo ""
 	@echo "[2/3] Running Bandit via Ruff (SAST - security rules)..."

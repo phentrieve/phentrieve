@@ -15,10 +15,14 @@ from typing import Any
 import pandas as pd
 from tqdm import tqdm
 
-from phentrieve.benchmark.data_loader import canonicalize_gold_ids
+from phentrieve.benchmark.data_loader import (
+    canonicalize_gold_ids,
+    load_hpo_identifier_map,
+)
 from phentrieve.benchmark.result_store import (
     RunLayout,
     create_run_layout,
+    reset_run_artifacts,
     sha256_file,
     write_json,
     write_jsonl,
@@ -26,7 +30,6 @@ from phentrieve.benchmark.result_store import (
 )
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
-    DEFAULT_HPO_DB_FILENAME,
     DEFAULT_K_VALUES,
     DEFAULT_SIMILARITY_THRESHOLD,
 )
@@ -49,9 +52,7 @@ from phentrieve.retrieval.model_policy import lookup_release_model_spec
 from phentrieve.retrieval.utils import convert_multi_vector_to_chromadb_format
 from phentrieve.utils import (
     calculate_similarity,
-    get_default_data_dir,
     get_model_slug,
-    resolve_data_path,
 )
 
 # Alias for backward compatibility within this module
@@ -125,6 +126,7 @@ def run_evaluation(
             run_id=run_id,
             exact_run_id=run_id is not None,
             overwrite=overwrite,
+            reset_existing=False,
         )
         summaries_dir = run_layout.legacy_dir
         detailed_results_dir = run_layout.legacy_dir
@@ -137,6 +139,9 @@ def run_evaluation(
     logging.info(f"Test file: {test_file} ({len(test_cases)} test cases)")
 
     try:
+        # Convert similarity formula string to enum
+        formula = SimilarityFormula.from_string(similarity_formula)
+
         # Load embedding model (apply pinned release spec when known; allow custom models)
         release_spec = lookup_release_model_spec(model_name)
         model_kwargs: dict[str, Any] = {
@@ -153,27 +158,19 @@ def run_evaluation(
 
         # Load the HPO graph data for similarity metrics
         logging.info("Loading HPO graph data for semantic similarity calculation")
-        load_hpo_graph_data()
+        ancestors, _ = load_hpo_graph_data()
+        # Without the graph every inexact match would score 0.0, which reads like a
+        # bad model. Leave the ontology metrics out instead.
+        ontology_metrics_available = bool(ancestors)
+        ontology_k_values = k_values if ontology_metrics_available else ()
+        if not ontology_metrics_available:
+            logging.warning(
+                "HPO graph data is not available; ontology similarity metrics are "
+                "omitted. Run 'phentrieve data prepare' to include them."
+            )
 
         # Load HPO alias map for gold ID canonicalization when DB is available
-        alias_map: dict[str, str] = {}
-        active_hpo_ids: set[str] | None = None
-        try:
-            from phentrieve.data_processing.hpo_database import HPODatabase
-
-            db_path = (
-                resolve_data_path(None, "data_dir", get_default_data_dir)
-                / DEFAULT_HPO_DB_FILENAME
-            )
-            if db_path.is_file():
-                with HPODatabase(db_path) as hpo_db:
-                    alias_map = hpo_db.load_alias_map()
-                    active_hpo_ids = set(hpo_db.get_label_map()) or None
-        except Exception as exc:
-            logging.debug(f"Skipping gold ID alias canonicalization: {exc}")
-
-        # Convert similarity formula string to enum
-        formula = SimilarityFormula.from_string(similarity_formula)
+        identifiers = load_hpo_identifier_map()
 
         # Initialize retrieval system
         if index_dir is None and not os.path.exists("data"):
@@ -202,7 +199,9 @@ def run_evaluation(
         # Initialize dense retrieval metric containers.
         mrr_dense_values = []
         hit_rate_dense_values: dict[int, list[float]] = {k: [] for k in k_values}
-        max_ont_sim_dense_values: dict[int, list[float]] = {k: [] for k in k_values}
+        max_ont_sim_dense_values: dict[int, list[float]] = {
+            k: [] for k in ontology_k_values
+        }
         ndcg_dense_values: dict[int, list[float]] = {k: [] for k in k_values}
         recall_dense_values: dict[int, list[float]] = {k: [] for k in k_values}
         precision_dense_values: dict[int, list[float]] = {k: [] for k in k_values}
@@ -240,9 +239,11 @@ def run_evaluation(
                 )
                 continue
 
-            if alias_map or active_hpo_ids is not None:
+            if identifiers.aliases or identifiers.active_ids is not None:
                 expected_ids, canon_stats = canonicalize_gold_ids(
-                    expected_ids, alias_map, active_ids=active_hpo_ids
+                    expected_ids,
+                    identifiers.aliases,
+                    active_ids=identifiers.active_ids,
                 )
                 total_remapped += canon_stats["remapped"]
                 total_missing += canon_stats["missing"]
@@ -361,7 +362,7 @@ def run_evaluation(
                     dense_maps[f"map_dense@{k}"] = map_score
 
                 # Calculate baseline ontology similarity at different K values
-                for k in k_values:
+                for k in ontology_k_values:
                     if dense_term_ids:
                         # Extract HPO IDs from results
                         retrieved_ids = dense_term_ids[:k]
@@ -417,7 +418,11 @@ def run_evaluation(
                 for k in k_values:
                     for bucket in (
                         hit_rate_dense_values[k],
-                        max_ont_sim_dense_values[k],
+                        *(
+                            [max_ont_sim_dense_values[k]]
+                            if ontology_metrics_available
+                            else []
+                        ),
                         ndcg_dense_values[k],
                         recall_dense_values[k],
                         precision_dense_values[k],
@@ -442,12 +447,30 @@ def run_evaluation(
 
         end_time = time.time()
         elapsed_time = end_time - start_time
+        failed_cases = sum(case["status"] == "failed" for case in case_records)
+        completed_cases = sum(case["status"] == "complete" for case in case_records)
+        run_status = "complete"
+        if failed_cases:
+            run_status = "partial" if completed_cases else "failed"
+            logging.warning(
+                "%d of %d test cases failed and are scored 0.0",
+                failed_cases,
+                len(test_cases),
+            )
         if total_remapped or total_missing:
             logging.info(
                 "Gold HPO ID canonicalization summary: remapped=%d, missing_from_active_db=%d",
                 total_remapped,
                 total_missing,
             )
+
+        gold_canonicalization = {
+            # Without aliases nothing can be mapped, even if there is a database.
+            "applied": bool(identifiers.aliases),
+            "hpo_version": identifiers.hpo_version,
+            "remapped": total_remapped,
+            "missing": total_missing,
+        }
 
         # Calculate average dense retrieval metrics.
         avg_mrr_dense = (
@@ -467,7 +490,7 @@ def run_evaluation(
                 if max_ont_sim_dense_values[k]
                 else 0
             )
-            for k in k_values
+            for k in ontology_k_values
         }
         avg_ndcg_dense = {
             k: (
@@ -508,6 +531,10 @@ def run_evaluation(
             "model_slug": model_slug,
             "test_file": test_file,
             "num_test_cases": len(test_cases),
+            "status": run_status,
+            "failed_cases": failed_cases,
+            "ontology_metrics_available": ontology_metrics_available,
+            "gold_canonicalization": gold_canonicalization,
             "similarity_threshold": similarity_threshold,
             "timestamp": datetime.now().isoformat(),
             "elapsed_time": elapsed_time,
@@ -526,7 +553,7 @@ def run_evaluation(
             results[f"avg_hit_rate_dense@{k}"] = avg_hit_rates_dense[k]
 
         # Add maximum ontology similarity metrics - dense
-        for k in k_values:
+        for k in ontology_k_values:
             results[f"max_ont_similarity_dense@{k}"] = max_ont_sim_dense_values[k]
             results[f"avg_max_ont_similarity_dense@{k}"] = avg_max_ont_sim_dense[k]
 
@@ -562,6 +589,10 @@ def run_evaluation(
 
         # Save results if requested
         if save_results:
+            assert run_layout is not None
+            if run_layout.preexisting:
+                # Drop the previous run's files only now that there is a new result.
+                reset_run_artifacts(run_layout)
             # Create summary dictionary with dense metrics
             summary: dict[str, Any] = {
                 "model": model_slug,
@@ -569,6 +600,10 @@ def run_evaluation(
                 "timestamp": datetime.now().strftime("%Y%m%d_%H%M%S"),
                 "test_file": os.path.basename(test_file),
                 "num_test_cases": len(test_cases),
+                "status": run_status,
+                "failed_cases": failed_cases,
+                "ontology_metrics_available": ontology_metrics_available,
+                "gold_canonicalization": gold_canonicalization,
                 # Multi-vector configuration (Issue #136)
                 "multi_vector": multi_vector,
                 "aggregation_strategy": aggregation_strategy if multi_vector else None,
@@ -583,10 +618,11 @@ def run_evaluation(
                 summary[f"hit_rate_dense@{k}"] = avg_hit_rates_dense[k]
                 summary[f"hit_rate_dense@{k}_per_case"] = hit_rate_dense_values[k]
                 # Ontology similarity
-                summary[f"max_ont_similarity_dense@{k}"] = avg_max_ont_sim_dense[k]
-                summary[f"max_ont_similarity_dense@{k}_per_case"] = (
-                    max_ont_sim_dense_values[k]
-                )
+                if ontology_metrics_available:
+                    summary[f"max_ont_similarity_dense@{k}"] = avg_max_ont_sim_dense[k]
+                    summary[f"max_ont_similarity_dense@{k}_per_case"] = (
+                        max_ont_sim_dense_values[k]
+                    )
                 # NDCG
                 summary[f"ndcg_dense@{k}"] = avg_ndcg_dense[k]
                 summary[f"ndcg_dense@{k}_per_case"] = ndcg_dense_values[k]
@@ -603,7 +639,6 @@ def run_evaluation(
             # Add confidence intervals
             summary["confidence_intervals"] = confidence_intervals
 
-            assert run_layout is not None
             summary.update(
                 {
                     "run_id": run_layout.run_id,
@@ -636,16 +671,6 @@ def run_evaluation(
             write_json(run_layout.summary_path, summary)
             write_jsonl(run_layout.terms_path, term_records)
             write_jsonl(run_layout.cases_path, case_records)
-            run_status = (
-                "failed"
-                if case_records
-                and all(case["status"] == "failed" for case in case_records)
-                else (
-                    "partial"
-                    if any(case["status"] == "failed" for case in case_records)
-                    else "complete"
-                )
-            )
             write_manifest(
                 run_layout,
                 {
@@ -668,12 +693,8 @@ def run_evaluation(
                         ),
                     },
                     "counts": {
-                        "complete": sum(
-                            case["status"] == "complete" for case in case_records
-                        ),
-                        "failed": sum(
-                            case["status"] == "failed" for case in case_records
-                        ),
+                        "complete": completed_cases,
+                        "failed": failed_cases,
                         "not_evaluable": sum(
                             case["status"] == "not_evaluable" for case in case_records
                         ),
@@ -721,7 +742,8 @@ def run_evaluation(
                 logging.info(
                     f"    95% CI: [{ci['ci_lower']:.4f}, {ci['ci_upper']:.4f}]"
                 )
-            logging.info(f"  MaxOntSim@{k} (Dense): {avg_max_ont_sim_dense[k]:.4f}")
+            if ontology_metrics_available:
+                logging.info(f"  MaxOntSim@{k} (Dense): {avg_max_ont_sim_dense[k]:.4f}")
             if f"max_ont_similarity_dense@{k}" in confidence_intervals:
                 ci = confidence_intervals[f"max_ont_similarity_dense@{k}"]
                 logging.info(
@@ -754,6 +776,8 @@ def compare_models(results_list: list[dict[str, Any]]) -> pd.DataFrame:
     for result in results_list:
         model_data = {
             "Model": result["model_slug"],
+            "Status": result.get("status", "unknown"),
+            "Failed Cases": result.get("failed_cases"),
         }
 
         # Add Dense Retrieval metrics

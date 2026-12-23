@@ -114,6 +114,39 @@ describe('QueryForm submit shortcut (#572)', () => {
     expect(wrapper.emitted('submit')).toHaveLength(2);
   });
 
+  it('submits a query on plain Enter, but breaks the line on Shift+Enter', async () => {
+    const wrapper = mountForm({ modelValue: 'short stature' });
+    const textarea = wrapper.get('textarea');
+    expect(textarea.attributes('rows')).toBe('1');
+
+    const press = (init) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      textarea.element.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press({ shiftKey: true })).toBe(false);
+    expect(press({ isComposing: true })).toBe(false);
+    // Safari, for the Enter that confirms a composition
+    expect(press({ keyCode: 229 })).toBe(false);
+    expect(wrapper.emitted('submit')).toBeUndefined();
+
+    expect(press()).toBe(true);
+    expect(wrapper.emitted('submit')).toHaveLength(1);
+  });
+
+  it('does not add a line break or submit when Enter is pressed in an empty query', () => {
+    const wrapper = mountForm({ modelValue: '' });
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    wrapper.get('textarea').element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(wrapper.emitted('submit')).toBeUndefined();
+  });
+
   it('emphasises the hint only while the note has text', () => {
     const empty = mountForm({ modelValue: '', isTextProcessModeActive: true });
     expect(empty.find('.search-input--has-text').exists()).toBe(false);

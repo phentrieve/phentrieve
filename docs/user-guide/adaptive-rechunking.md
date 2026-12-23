@@ -8,6 +8,13 @@ without affecting users who don't enable it.
 
 The feature is opt-in. Default behavior is unchanged.
 
+!!! warning "No effect with the built-in chunking strategies"
+
+    All built-in strategies already contain a sentence step, so their chunks hold
+    one sentence or less and cannot be subdivided. The feature only does something
+    with a custom pipeline (`--config-file` with a `chunking_pipeline` list) whose
+    chunks span several sentences, for example `paragraph` alone.
+
 ## When to Enable
 
 Enable adaptive re-chunking when:
@@ -32,7 +39,7 @@ Skip it when:
 CLI:
 
 ```bash
-phentrieve text process note.txt --adaptive-rechunking
+phentrieve text process --input-file note.txt --adaptive-rechunking
 ```
 
 YAML (`phentrieve.yaml`):
@@ -57,7 +64,7 @@ profiles:
 ```
 
 ```bash
-phentrieve text process note.txt --profile high_recall
+phentrieve text process --input-file note.txt --profile high_recall
 ```
 
 ## How It Works
@@ -81,8 +88,14 @@ before the response is adapted. It has four steps per recursion level:
 2. **Subdivide**: Each flagged chunk is re-chunked at sentence boundaries via
    `SentenceChunker`, grouped into sliding windows of
    `max_sentences_per_subchunk` sentences with `overlap_sentences` overlap.
-   Sub-chunks shorter than `min_chunk_chars` are dropped. If only one
-   sub-chunk falls out, the parent is kept (no useful subdivision).
+   Sub-chunks shorter than `min_chunk_chars` are merged with a neighbour, so
+   the sub-chunks together cover every sentence of the parent. If only one
+   sub-chunk remains, the parent is kept (no useful subdivision).
+
+   Assertion and family context are detected again for each sentence, and a
+   sub-chunk never mixes sentences that differ in either. "She denies headache.
+   She has ataxia." gives one negated and one affirmed sub-chunk, even if one of
+   them is shorter than `min_chunk_chars`.
 
 3. **Query and gate**: All accepted child chunks are queried in a single
    batched `query_batch` call. For each parent, the score-improvement gate
@@ -90,13 +103,14 @@ before the response is adapted. It has four steps per recursion level:
    that don't lift the top-1 by `score_improvement_gate` are reverted - the
    parent stays in the flat list and its children are dropped.
 
-4. **Re-aggregate**: A combined raw-results dict is built (kept original
-   results for non-subdivided / reverted parents, plus accepted child
-   results) and `orchestrate_hpo_extraction` is called with
-   `precomputed_query_results=combined_raw_results`. This re-runs filtering
-   and aggregation only - no new `query_batch` call.
+4. **Rebuild the chunk list**: Accepted children replace their parent. All other
+   chunks keep their original results.
 
-Steps 1-4 then recurse on surviving children up to `max_depth` levels.
+Steps 1-4 then recurse on surviving children up to `max_depth` levels. At the
+end, the matches of the final chunks are rebuilt from the results that are
+already there, without another `query_batch` call. The extraction service then
+aggregates them once, separately for the patient and for family members, so
+findings of relatives stay out of the patient's terms.
 
 ## Configuration
 
@@ -106,7 +120,7 @@ Steps 1-4 then recurse on surviving children up to `max_depth` levels.
 | `quality_threshold` | `0.55` | top-1 similarity floor. Encoder-calibrated for BioLORD. |
 | `margin_threshold` | `0.03` | Minimum top-1 minus top-2 distance. |
 | `max_depth` | `2` | Recursion cap (depth-1 = subdivide once, depth-2 = subdivide children). |
-| `min_chunk_chars` | `30` | Sub-chunks shorter than this are dropped. |
+| `min_chunk_chars` | `30` | Sub-chunks shorter than this are merged with a neighbour of the same assertion status and person. |
 | `max_sentences_per_subchunk` | `3` | Sliding-window size in sentences. |
 | `overlap_sentences` | `1` | Sentence-level overlap between windows. |
 | `score_improvement_gate` | `0.05` | Children below this top-1 lift over the parent are reverted. |
@@ -219,7 +233,7 @@ profiles:
 ```
 
 ```bash
-phentrieve text process note.txt --profile german_recall
+phentrieve text process --input-file note.txt --profile german_recall
 ```
 
 ## Response Metadata

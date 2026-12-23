@@ -50,7 +50,8 @@ uv sync --extra api
 2. Make sure HPO data is initialized (if not already done):
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index
+uv run phentrieve data prepare
+uv run phentrieve index build
 ```
 
 ### Running the API Server
@@ -87,6 +88,15 @@ PHENTRIEVE_INDEX_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/indexes
 PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 ```
 
+Optional limits, read from the environment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PHENTRIEVE_MAX_CONCURRENT_INFERENCE` | 2 | Full-text runs at the same time |
+| `PHENTRIEVE_MAX_CONCURRENT_QUERIES` | same as above | Extra slots reserved for `/query` |
+| `PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS` | 10 | LLM full-text runs at the same time |
+| `PHENTRIEVE_SERVING_MODELS` | unset | Comma-separated models the server may load besides the default. If unset, retrieval accepts any allowlisted model that has an index, and semantic chunking the retrieval or the default model |
+
 ## Available Endpoints
 
 ### Health Check
@@ -96,8 +106,9 @@ PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 
 ### HPO Term Query
 
-- `GET /api/v1/query/`: Query for HPO terms with GET parameters
 - `POST /api/v1/query/`: Query for HPO terms with JSON request body
+- `GET /api/v1/query/`: Deprecated. The query text becomes part of the URL, which
+  proxies and browsers record; use POST
 
 ### HPO Term Similarity
 
@@ -135,15 +146,15 @@ PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 
 When running locally, API documentation is available at:
 
-- Swagger UI: `http://localhost:8001/docs`
-- ReDoc: `http://localhost:8001/redoc`
+- Swagger UI: `http://localhost:8734/api/v1/docs`
+- ReDoc: `http://localhost:8734/api/v1/redoc`
 
 ## Docker Deployment
 
-For production deployment, use the provided Dockerfile:
+For production deployment, use the provided Dockerfile from the repository root:
 
 ```bash
-docker build -t phentrieve-api .
+docker build -t phentrieve-api -f api/Dockerfile .
 docker run -p 8000:8000 -v /path/to/data:/phentrieve_data_mount phentrieve-api
 ```
 
@@ -157,10 +168,11 @@ If you see errors about missing HPO data files:
 ERROR: HPO graph data (ancestors or depths) is critically unavailable.
 ```
 
-Run the setup script to initialize HPO data:
+Prepare the HPO data and build the index:
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index
+uv run phentrieve data prepare
+uv run phentrieve index build
 ```
 
 ### Index Issues
@@ -174,7 +186,7 @@ ERROR: DenseRetriever: Failed to connect to Chroma collection
 Build the vector indexes:
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index --build-index
+uv run phentrieve index build
 ```
 
 ### Path Configuration

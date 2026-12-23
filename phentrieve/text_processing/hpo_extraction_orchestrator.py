@@ -10,11 +10,13 @@ from typing import Any
 from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.retrieval.utils import query_chunk_candidates
 from phentrieve.text_processing._hpo_extraction_helpers import (
+    _find_negated_scope_spans,
     aggregate_and_rank,
     build_evidence_map,
     load_term_details,
     process_chunk_matches,
 )
+from phentrieve.text_processing.cleaners import same_length_lower
 from phentrieve.text_processing.orchestration_result import OrchestrationResult
 
 logger = logging.getLogger(__name__)
@@ -25,19 +27,41 @@ _RESULT_KEYS = ("ids", "documents", "metadatas", "distances", "similarities")
 _NON_PHENOTYPE_OVERFETCH = 3
 
 
+def _scope_in_chunk(chunk_text: str, scope: str) -> str:
+    """Part of a negated scope that lies in the chunk, or all of it if not found.
+
+    In a list ("no cysts, stones or masses") the scope of the first chunk goes on in
+    the next ones, which are searched themselves.
+    """
+    lowered = same_length_lower(scope)
+    for start, end in _find_negated_scope_spans(chunk_text, [scope]):
+        inside = same_length_lower(chunk_text[start:end])
+        # Punctuation at the edges is not worth a separate search text.
+        if (at := lowered.find(inside)) >= 0 and len(inside) < len(
+            scope.rstrip(".,;:")
+        ):
+            return scope[at : at + len(inside)]
+    return scope
+
+
 def _collect_negated_scopes(
-    num_chunks: int,
+    text_chunks: list[str],
     assertion_statuses: list[str | None] | None,
     chunk_negated_scope_texts: list[list[str]] | None,
 ) -> dict[int, str]:
     """Return chunk_idx -> non-empty scope text for negated chunks."""
     if not assertion_statuses or not chunk_negated_scope_texts:
         return {}
-    limit = min(num_chunks, len(assertion_statuses), len(chunk_negated_scope_texts))
+    limit = min(
+        len(text_chunks), len(assertion_statuses), len(chunk_negated_scope_texts)
+    )
     scopes: dict[int, str] = {}
     for idx in range(limit):
         if assertion_statuses[idx] == "negated":
-            scope = " ".join(chunk_negated_scope_texts[idx]).strip()
+            scope = " ".join(
+                _scope_in_chunk(text_chunks[idx], text)
+                for text in chunk_negated_scope_texts[idx]
+            ).strip()
             if scope:
                 scopes[idx] = scope
     return scopes
@@ -147,7 +171,7 @@ def orchestrate_hpo_extraction(
             # Coalesce primary chunks and unique negated scopes into one batch
             # query to avoid a second encode + retrieval round-trip.
             scopes = _collect_negated_scopes(
-                len(text_chunks),
+                text_chunks,
                 assertion_statuses,
                 chunk_negated_scope_texts,
             )

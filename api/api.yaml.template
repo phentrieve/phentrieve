@@ -1,15 +1,9 @@
 # Phentrieve API Configuration Template
 # Copy this file to api/api.yaml to customize API server settings
 
-# =============================================================================
-# SERVER SETTINGS
-# =============================================================================
-
-# server:
-#   port: 8734
-#   host: "0.0.0.0"
-#   reload: true
-#   workers: 1
+# Host, port, reload and workers are not set here: they belong to the process
+# that starts uvicorn (API_HOST and API_PORT for run_api_local.py, the container
+# command in Docker).
 
 # =============================================================================
 # LOGGING CONFIGURATION

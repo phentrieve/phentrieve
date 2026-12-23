@@ -323,6 +323,124 @@
       "category": "FAMILY",
       "direction": "FORWARD",
       "metadata": {"source": "phentrieve-issue-400", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "hermanas",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "abuelos",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "tíos",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "tías",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "primos",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "primas",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "Experiencer is a relative"}
+    },
+    {
+      "literal": "no consanguíneos",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "no emparentados",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {"source": "phentrieve", "language": "es", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "sobrino",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "sobrina",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "marido",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "esposa",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "hijos",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "hijas",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "prima facie",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Names no relative with a finding"
+      }
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { useConversationStore } from '../../stores/conversation';
 import { createPinia, setActivePinia } from 'pinia';
 import { createVuetify } from 'vuetify';
 import * as components from 'vuetify/components';
@@ -75,7 +76,6 @@ async function mountQueryInterface({
           props: ['error'],
           template: '<div class="results-display-stub">{{ error?.detail || "" }}</div>',
         },
-        ConversationSkeleton: true,
         'v-navigation-drawer': true,
       },
       provide: {
@@ -170,22 +170,20 @@ describe('QueryInterface (characterization)', () => {
     expect(wrapper.vm.aggregatedTermConfidence).toBe(0.75);
   });
 
-  it('renders the closed input for the forced processing mode', async () => {
+  it('keeps one multi-line input and only relabels it for the forced processing mode', async () => {
     const wrapper = await mountQueryInterface();
     const queryModeLabel = 'Phenotype query';
     const documentModeLabel = 'Research note';
 
     await setVmState(wrapper, { forceEndpointMode: 'query' });
 
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(false);
+    const input = wrapper.get('[data-testid="search-bar-container"] textarea').element;
     expect(wrapper.text()).toContain(queryModeLabel);
     expect(wrapper.text()).not.toContain(documentModeLabel);
 
     await setVmState(wrapper, { forceEndpointMode: 'textProcess' });
 
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(false);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(true);
+    expect(wrapper.get('[data-testid="search-bar-container"] textarea').element).toBe(input);
     expect(wrapper.text()).toContain(documentModeLabel);
     expect(wrapper.text()).not.toContain(queryModeLabel);
   });
@@ -203,8 +201,8 @@ describe('QueryInterface (characterization)', () => {
     await wrapper.find('[data-testid="mode-pill-text-process"]').trigger('click');
 
     expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(false);
+    expect(wrapper.find('.search-input--text-process').exists()).toBe(true);
+    expect(wrapper.find('.search-input--query').exists()).toBe(false);
   });
 
   it('uses a distinct shell class for full-text mode so textarea styling can diverge from query mode', async () => {
@@ -244,8 +242,8 @@ describe('QueryInterface (characterization)', () => {
     await wrapper.find('[data-testid="mode-pill-query"]').trigger('click');
 
     expect(wrapper.vm.forceEndpointMode).toBe('query');
-    expect(wrapper.findComponent({ name: 'VTextField' }).exists()).toBe(true);
-    expect(wrapper.findComponent({ name: 'VTextarea' }).exists()).toBe(false);
+    expect(wrapper.find('.search-input--query').exists()).toBe(true);
+    expect(wrapper.find('.search-input--text-process').exists()).toBe(false);
   });
 
   it('auto-switches to full-text mode for long text and shows a helper notice', async () => {
@@ -271,6 +269,142 @@ describe('QueryInterface (characterization)', () => {
 
     expect(wrapper.vm.forceEndpointMode).toBe(null);
     expect(wrapper.find('[data-testid="mode-auto-switch-notice"]').exists()).toBe(false);
+  });
+
+  it('sends the line breaks of a note pasted into the default field and keeps focus', async () => {
+    const wrapper = await mountQueryInterface();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    const input = wrapper.get('[data-testid="search-bar-container"] input, textarea').element;
+    input.focus();
+
+    const note = `Family history\nMother: epilepsy\n\nFindings\n${'Severe muscle weakness. '.repeat(6)}\nNo seizures`;
+    input.value = note;
+    input.dispatchEvent(new Event('input'));
+    await flushPromises();
+
+    expect(wrapper.vm.forceEndpointMode).toBe('textProcess');
+    expect(document.activeElement).toBe(input);
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    );
+    await vi.waitFor(() => expect(PhentrieveService.processText).toHaveBeenCalledTimes(1));
+    expect(PhentrieveService.processText.mock.calls[0][0].text).toBe(note);
+    wrapper.unmount();
+  });
+
+  describe('older turns', () => {
+    const response = {
+      processed_chunks: [],
+      aggregated_hpo_terms: [
+        { hpo_id: 'HP:0001250', name: 'Seizure', status: 'present' },
+        { hpo_id: 'HP:0001251', name: 'Ataxia', status: 'present' },
+      ],
+    };
+
+    const hit = (label) => ({ results: [{ hpo_id: 'HP:0002650', label, similarity: 0.9 }] });
+
+    async function mountWithTurns(...turns) {
+      const wrapper = await mountQueryInterface();
+      const store = useConversationStore();
+      const ids = turns.map((turn, i) =>
+        store.addQuery({
+          query: `note ${i}`,
+          type: 'textProcess',
+          loading: false,
+          response,
+          ...turn,
+        })
+      );
+      await flushPromises();
+      return { wrapper, store, ids };
+    }
+    const turnsOf = (wrapper) => wrapper.findAll('[data-testid="conversation-turn"]');
+    const isRendered = (turn) => turn.find('.user-query').exists();
+
+    it('are one line until opened, and close again', async () => {
+      const { wrapper } = await mountWithTurns({}, {}, {}, {}, {});
+      expect(turnsOf(wrapper).map(isRendered)).toEqual([true, true, true, false, false]);
+
+      const oldest = turnsOf(wrapper)[4];
+      const summary = oldest.get('[data-testid="turn-summary"]');
+      expect(summary.text()).toContain('note 0');
+      expect(summary.text()).toContain('2 terms');
+      expect(summary.attributes('aria-expanded')).toBe('false');
+
+      await summary.trigger('click');
+      expect(isRendered(oldest)).toBe(true);
+      // The same button stays, so keyboard focus does too
+      expect(summary.attributes('aria-expanded')).toBe('true');
+      expect(oldest.get('[data-testid="turn-summary"]').element).toBe(summary.element);
+      expect(oldest.findAll('[data-testid="full-text-response-phenotype"]')).toHaveLength(2);
+
+      await summary.trigger('click');
+      expect(isRendered(oldest)).toBe(false);
+    });
+
+    it('are told apart by their findings once their text is gone', async () => {
+      const { wrapper, store } = await mountWithTurns(
+        { type: 'query', response: { ...hit('Scoliosis'), query_assertion_status: 'negated' } },
+        { type: 'query', response: { ...hit('Epilepsy'), query_experiencer: 'family_history' } },
+        {
+          response: {
+            aggregated_hpo_terms: [
+              ...response.aggregated_hpo_terms,
+              { hpo_id: 'HP:0001252', name: 'Hypotonia', status: 'negated' },
+            ],
+          },
+        },
+        { response: { aggregated_hpo_terms: [] } },
+        {},
+        {},
+        {}
+      );
+      const summaries = () =>
+        wrapper.findAll('.turn-summary__text').map((summary) => summary.text());
+      expect(summaries()).toEqual(['note 3', 'note 2', 'note 1', 'note 0']);
+
+      // As after a reload
+      store.queryHistory.forEach((item) => {
+        delete item.rawQuerySessionOnly;
+        delete item.submittedQuerySessionOnly;
+        item.query = item.redactedQuery = '[redacted]';
+      });
+      await flushPromises();
+      expect(summaries()).toEqual([
+        expect.stringContaining('not shown again after a reload'),
+        // An absent finding, or one of a relative, must not read as present in the patient
+        'Seizure, Ataxia, Hypotonia (Negated)',
+        'Epilepsy (Family history)',
+        'Scoliosis (Negated)',
+      ]);
+    });
+
+    it('stay open while they are loading, and say when they failed', async () => {
+      const { wrapper, store, ids } = await mountWithTurns(
+        { loading: true, response: null },
+        { response: null, error: { userMessageKey: 'errors.requestInterrupted' } },
+        {},
+        {},
+        {}
+      );
+      expect(isRendered(turnsOf(wrapper)[4])).toBe(true);
+      expect(turnsOf(wrapper)[3].text()).toContain('Failed');
+
+      store.updateQueryResponse(ids[0], response);
+      await flushPromises();
+      expect(turnsOf(wrapper)[4].text()).toContain('2 terms');
+      expect(isRendered(turnsOf(wrapper)[4])).toBe(false);
+    });
+
+    it('keep a turn that was opened by hand open when a new one arrives', async () => {
+      const { wrapper, store } = await mountWithTurns({}, {}, {}, {});
+      await turnsOf(wrapper)[3].get('[data-testid="turn-summary"]').trigger('click');
+      store.addQuery({ query: 'new', loading: false, type: 'textProcess', response });
+      await flushPromises();
+      expect(turnsOf(wrapper).map(isRendered)).toEqual([true, true, true, false, true]);
+    });
   });
 
   it('hydrates URL parameters and auto-submits once models finish loading', async () => {

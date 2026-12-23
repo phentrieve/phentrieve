@@ -7,6 +7,13 @@ reset), and rotating ``refresh_sessions``.
 
 All timestamps are stored as ISO-8601 UTC strings, which compare correctly
 lexicographically for expiry checks.
+
+``refresh_sessions.revoked_reason`` says why a session ended. Only a replayed
+``rotated`` token means the token was copied: a client drops a token when it
+rotates it, but keeps one that was revoked from elsewhere (password reset,
+verification, logout). Rows revoked before the column existed have a NULL
+reason and are treated as ``rotated``, which is how they were handled then;
+they disappear when the refresh TTL expires.
 """
 
 from __future__ import annotations
@@ -17,6 +24,11 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
+
+from api.sqlite_wal import enable_wal
+
+RevokedReason = Literal["rotated", "logout", "reset", "verify", "reclaim", "reuse"]
 
 _INITIALIZED_DB_PATHS: set[Path] = set()
 _INIT_LOCK = threading.Lock()
@@ -52,7 +64,8 @@ CREATE TABLE IF NOT EXISTS refresh_sessions (
     user_id INTEGER NOT NULL,
     expires_at TEXT NOT NULL,
     revoked_at TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    revoked_reason TEXT
 )
 """
 
@@ -109,37 +122,85 @@ class UserStore:
         with _INIT_LOCK:
             if resolved in _INITIALIZED_DB_PATHS and self.db_path.exists():
                 return
-            with closing(self._connect()) as connection:
-                connection.execute("PRAGMA journal_mode = WAL")
-                connection.execute(CREATE_USERS_TABLE_SQL)
-                connection.execute(CREATE_AUTH_TOKENS_TABLE_SQL)
-                connection.execute(CREATE_REFRESH_SESSIONS_TABLE_SQL)
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_refresh_sessions_user_id "
-                    "ON refresh_sessions(user_id)"
-                )
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_refresh_sessions_expires_at "
-                    "ON refresh_sessions(expires_at)"
-                )
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_id "
-                    "ON auth_tokens(user_id)"
-                )
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires_at "
-                    "ON auth_tokens(expires_at)"
-                )
+            self._migrate()
+            _INITIALIZED_DB_PATHS.add(resolved)
+
+    def _migrate(self) -> None:
+        """Create missing tables, indexes and columns in place."""
+        with closing(self._connect()) as connection:
+            enable_wal(connection)
+            # One write transaction, so two workers starting together cannot
+            # both see a missing column and both try to add it.
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(CREATE_USERS_TABLE_SQL)
+            connection.execute(CREATE_AUTH_TOKENS_TABLE_SQL)
+            connection.execute(CREATE_REFRESH_SESSIONS_TABLE_SQL)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_refresh_sessions_user_id "
+                "ON refresh_sessions(user_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_refresh_sessions_expires_at "
+                "ON refresh_sessions(expires_at)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_id "
+                "ON auth_tokens(user_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires_at "
+                "ON auth_tokens(expires_at)"
+            )
+            # Columns added after a table first shipped (pre-existing DBs).
+            for table, column in (
+                ("users", "password_changed_at"),
+                ("refresh_sessions", "revoked_reason"),
+            ):
                 columns = {
                     row["name"]
-                    for row in connection.execute("PRAGMA table_info(users)")
+                    for row in connection.execute(f"PRAGMA table_info({table})")
                 }
-                if "password_changed_at" not in columns:  # pre-existing DBs
-                    connection.execute(
-                        "ALTER TABLE users ADD COLUMN password_changed_at TEXT"
-                    )
-                connection.commit()
-            _INITIALIZED_DB_PATHS.add(resolved)
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            connection.commit()
+
+    @staticmethod
+    def _revoke_user_sessions(
+        connection: sqlite3.Connection,
+        user_id: int,
+        *,
+        reason: RevokedReason,
+        now: str,
+    ) -> None:
+        """Revoke all active sessions of a user inside the caller's transaction."""
+        connection.execute(
+            """
+            UPDATE refresh_sessions
+            SET revoked_at = ?, revoked_reason = ?
+            WHERE user_id = ? AND revoked_at IS NULL
+            """,
+            (now, reason, user_id),
+        )
+
+    @staticmethod
+    def _insert_refresh_session(
+        connection: sqlite3.Connection,
+        token_hash: str,
+        *,
+        user_id: int,
+        expires_at: datetime,
+        now: str,
+    ) -> None:
+        """Prune expired sessions and add one inside the caller's transaction."""
+        connection.execute("DELETE FROM refresh_sessions WHERE expires_at <= ?", (now,))
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO refresh_sessions (
+                token_hash, user_id, expires_at, revoked_at, created_at
+            ) VALUES (?, ?, ?, NULL, ?)
+            """,
+            (token_hash, user_id, expires_at.isoformat(), now),
+        )
 
     # ------------------------------------------------------------------ users
     @staticmethod
@@ -241,13 +302,8 @@ class UserStore:
                     """,
                     (now, user_id),
                 )
-                connection.execute(
-                    """
-                    UPDATE refresh_sessions
-                    SET revoked_at = ?
-                    WHERE user_id = ? AND revoked_at IS NULL
-                    """,
-                    (now, user_id),
+                self._revoke_user_sessions(
+                    connection, user_id, reason="reclaim", now=now
                 )
                 connection.commit()
                 return True
@@ -293,13 +349,8 @@ class UserStore:
                     """,
                     (now, user_id),
                 )
-                connection.execute(
-                    """
-                    UPDATE refresh_sessions
-                    SET revoked_at = ?
-                    WHERE user_id = ? AND revoked_at IS NULL
-                    """,
-                    (now, user_id),
+                self._revoke_user_sessions(
+                    connection, user_id, reason="verify", now=now
                 )
                 connection.commit()
                 return True
@@ -350,14 +401,7 @@ class UserStore:
                     """,
                     (now, user_id),
                 )
-                connection.execute(
-                    """
-                    UPDATE refresh_sessions
-                    SET revoked_at = ?
-                    WHERE user_id = ? AND revoked_at IS NULL
-                    """,
-                    (now, user_id),
-                )
+                self._revoke_user_sessions(connection, user_id, reason="reset", now=now)
                 connection.commit()
                 return True
             except Exception:
@@ -366,44 +410,6 @@ class UserStore:
                 raise
 
     # --------------------------------------------------------------- lockout
-    def record_failed_login(
-        self, user_id: int, *, max_attempts: int, lockout_seconds: int
-    ) -> None:
-        now = datetime.now(UTC)
-        with closing(self._connect()) as connection:
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-                row = connection.execute(
-                    "SELECT failed_attempts, locked_until FROM users WHERE id = ?",
-                    (user_id,),
-                ).fetchone()
-                if row is None:
-                    connection.rollback()
-                    return
-                attempts = int(row["failed_attempts"])
-                # A served lockout starts a fresh window instead of re-locking on 1 typo.
-                if row["locked_until"] and row["locked_until"] <= now.isoformat():
-                    attempts = 0
-                attempts += 1
-                locked_until: str | None = None
-                if attempts >= max_attempts:
-                    locked_until = (
-                        now + timedelta(seconds=lockout_seconds)
-                    ).isoformat()
-                connection.execute(
-                    """
-                    UPDATE users
-                    SET failed_attempts = ?, locked_until = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (attempts, locked_until, now.isoformat(), user_id),
-                )
-                connection.commit()
-            except Exception:
-                if connection.in_transaction:
-                    connection.rollback()
-                raise
-
     def reserve_login_attempt(
         self, user_id: int, *, max_attempts: int, lockout_seconds: int
     ) -> bool:
@@ -477,17 +483,12 @@ class UserStore:
                 if cursor.rowcount == 0:
                     connection.rollback()
                     return False
-                connection.execute(
-                    "DELETE FROM refresh_sessions WHERE expires_at <= ?",
-                    (now,),
-                )
-                connection.execute(
-                    """
-                    INSERT OR REPLACE INTO refresh_sessions (
-                        token_hash, user_id, expires_at, revoked_at, created_at
-                    ) VALUES (?, ?, ?, NULL, ?)
-                    """,
-                    (token_hash, user_id, expires_at.isoformat(), now),
+                self._insert_refresh_session(
+                    connection,
+                    token_hash,
+                    user_id=user_id,
+                    expires_at=expires_at,
+                    now=now,
                 )
                 connection.commit()
                 return True
@@ -495,24 +496,6 @@ class UserStore:
                 if connection.in_transaction:
                     connection.rollback()
                 raise
-
-    def reset_failed_login(self, user_id: int) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(
-                """
-                UPDATE users
-                SET failed_attempts = 0, locked_until = NULL, updated_at = ?
-                WHERE id = ?
-                """,
-                (_now_iso(), user_id),
-            )
-            connection.commit()
-
-    @staticmethod
-    def is_locked(user: User | None) -> bool:
-        if user is None or not user.locked_until:
-            return False
-        return user.locked_until > datetime.now(UTC).isoformat()
 
     # ---------------------------------------------------------- single-use tokens
     def put_token(
@@ -545,109 +528,26 @@ class UserStore:
             )
             connection.commit()
 
-    def revoke_tokens_for_user(
-        self, user_id: int, *, purpose: str | None = None
-    ) -> None:
-        """Invalidate all unconsumed auth tokens belonging to ``user_id``."""
-        now = _now_iso()
-        with closing(self._connect()) as connection:
-            if purpose is None:
-                connection.execute(
-                    """
-                    UPDATE auth_tokens
-                    SET consumed_at = ?
-                    WHERE user_id = ? AND consumed_at IS NULL
-                    """,
-                    (now, user_id),
-                )
-            else:
-                connection.execute(
-                    """
-                    UPDATE auth_tokens
-                    SET consumed_at = ?
-                    WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
-                    """,
-                    (now, user_id, purpose),
-                )
-            connection.commit()
-
-    def consume_token(self, token_hash: str, *, purpose: str) -> int | None:
-        """Atomically consume a valid, unexpired, single-use token.
-
-        Returns the owning ``user_id`` or ``None`` if the token is missing,
-        wrong-purpose, already consumed, or expired.
-        """
-        now = _now_iso()
-        with closing(self._connect()) as connection:
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-                row = connection.execute(
-                    """
-                    SELECT user_id, expires_at, consumed_at
-                    FROM auth_tokens
-                    WHERE token_hash = ? AND purpose = ?
-                    """,
-                    (token_hash, purpose),
-                ).fetchone()
-                if (
-                    row is None
-                    or row["consumed_at"] is not None
-                    or row["expires_at"] <= now
-                ):
-                    connection.rollback()
-                    return None
-                connection.execute(
-                    "UPDATE auth_tokens SET consumed_at = ? WHERE token_hash = ?",
-                    (now, token_hash),
-                )
-                connection.commit()
-                return int(row["user_id"])
-            except Exception:
-                if connection.in_transaction:
-                    connection.rollback()
-                raise
-
     # ------------------------------------------------------- refresh sessions
-    def create_refresh_session(
-        self, token_hash: str, *, user_id: int, expires_at: datetime
-    ) -> None:
-        now = _now_iso()
-        with closing(self._connect()) as connection:
-            connection.execute(
-                "DELETE FROM refresh_sessions WHERE expires_at <= ?",
-                (now,),
-            )
-            connection.execute(
-                """
-                INSERT OR REPLACE INTO refresh_sessions (
-                    token_hash, user_id, expires_at, revoked_at, created_at
-                ) VALUES (?, ?, ?, NULL, ?)
-                """,
-                (token_hash, user_id, expires_at.isoformat(), now),
-            )
-            connection.commit()
-
-    def get_active_refresh_user(self, token_hash: str) -> int | None:
-        now = _now_iso()
-        with closing(self._connect()) as connection:
-            row = connection.execute(
-                """
-                SELECT user_id FROM refresh_sessions
-                WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
-                """,
-                (token_hash, now),
-            ).fetchone()
-        return int(row["user_id"]) if row is not None else None
-
     def rotate_refresh_session(
-        self, token_hash: str, *, reuse_grace_seconds: int
-    ) -> int | None:
-        """Atomically claim (revoke) an active refresh session, returning its user.
+        self,
+        token_hash: str,
+        *,
+        new_token_hash: str,
+        new_expires_at: datetime,
+        reuse_grace_seconds: int,
+    ) -> User | None:
+        """Atomically replace an active refresh session, returning its user.
 
-        Presenting an already-revoked token is treated as reuse of a stolen
-        token: every session of that user is revoked and ``None`` is returned.
-        Within ``reuse_grace_seconds`` of the revocation it is treated as a
-        benign multi-tab race instead: ``None``, but other sessions survive.
+        Revoking the presented token and creating its successor is one
+        transaction, so a password reset that lands at the same time either
+        rejects the old token or revokes the new one.
+
+        Presenting a token that was already rotated is treated as reuse of a
+        stolen token: every session of that user is revoked and ``None`` is
+        returned. Within ``reuse_grace_seconds`` of the rotation it is treated
+        as a benign multi-tab race instead: ``None``, but other sessions survive.
+        A token revoked for any other reason is only rejected.
         """
         now_dt = datetime.now(UTC)
         now = now_dt.isoformat()
@@ -655,60 +555,67 @@ class UserStore:
         with closing(self._connect()) as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
-                row = connection.execute(
+                session = connection.execute(
                     """
-                    SELECT user_id, expires_at, revoked_at
+                    SELECT user_id, expires_at, revoked_at, revoked_reason
                     FROM refresh_sessions WHERE token_hash = ?
                     """,
                     (token_hash,),
                 ).fetchone()
-                # shortcut: single revoked_at column gives 30s reuse grace to logout/reset revocations too, add revoked_reason column if security policy requires immediate kill-switch on post-logout replay.
-                if (
-                    row is None
-                    or (row["revoked_at"] is None and row["expires_at"] <= now)
-                    or (
-                        row["revoked_at"] is not None
-                        and row["revoked_at"] > grace_start
-                    )
-                ):
+                if session is None:
                     connection.rollback()
                     return None
-                if row["revoked_at"] is not None:
-                    connection.execute(
-                        """
-                        UPDATE refresh_sessions SET revoked_at = ?
-                        WHERE user_id = ? AND revoked_at IS NULL
-                        """,
-                        (now, row["user_id"]),
-                    )
-                    connection.commit()
+                user_id = int(session["user_id"])
+                if session["revoked_at"] is not None:
+                    # NULL: revoked before reasons were stored, see the module docstring.
+                    if (
+                        session["revoked_reason"] in (None, "rotated")
+                        and session["revoked_at"] <= grace_start
+                    ):
+                        self._revoke_user_sessions(
+                            connection, user_id, reason="reuse", now=now
+                        )
+                        connection.commit()
+                    else:
+                        connection.rollback()
+                    return None
+                user = connection.execute(
+                    "SELECT * FROM users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if user is None or session["expires_at"] <= now:
+                    connection.rollback()
                     return None
                 connection.execute(
-                    "UPDATE refresh_sessions SET revoked_at = ? WHERE token_hash = ?",
+                    """
+                    UPDATE refresh_sessions
+                    SET revoked_at = ?, revoked_reason = 'rotated'
+                    WHERE token_hash = ?
+                    """,
                     (now, token_hash),
                 )
+                self._insert_refresh_session(
+                    connection,
+                    new_token_hash,
+                    user_id=user_id,
+                    expires_at=new_expires_at,
+                    now=now,
+                )
                 connection.commit()
-                return int(row["user_id"])
+                return self._row_to_user(user)
             except Exception:
                 if connection.in_transaction:
                     connection.rollback()
                 raise
 
     def revoke_refresh_session(self, token_hash: str) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(
-                "UPDATE refresh_sessions SET revoked_at = ? WHERE token_hash = ?",
-                (_now_iso(), token_hash),
-            )
-            connection.commit()
-
-    def revoke_all_for_user(self, user_id: int) -> None:
+        """Sign out one session. An already revoked one keeps its time and reason."""
         with closing(self._connect()) as connection:
             connection.execute(
                 """
-                UPDATE refresh_sessions SET revoked_at = ?
-                WHERE user_id = ? AND revoked_at IS NULL
+                UPDATE refresh_sessions
+                SET revoked_at = ?, revoked_reason = 'logout'
+                WHERE token_hash = ? AND revoked_at IS NULL
                 """,
-                (_now_iso(), user_id),
+                (_now_iso(), token_hash),
             )
             connection.commit()

@@ -1,7 +1,7 @@
 """End-to-end smoke test for scripts/analyze_embedding_ontology.py.
 
-Runs the orchestrator against the real HPO SQLite DB but mocks the embedding
-cache (so ChromaDB is never touched and UMAP operates on tiny synthetic vectors).
+Runs the orchestrator against the real HPO SQLite DB and a temporary ChromaDB index
+with tiny synthetic vectors, so no embedding model is needed.
 """
 
 from __future__ import annotations
@@ -21,35 +21,30 @@ SCRIPT = ROOT / "scripts" / "analyze_embedding_ontology.py"
 pytestmark = [pytest.mark.slow, pytest.mark.integration]
 
 
-def _write_stub_cache(tmp_path: Path, term_ids: list[str]) -> Path:
-    """Write a fake ontology-fidelity cache with deterministic synthetic vectors."""
-    rng = np.random.default_rng(0)
-    vecs = rng.standard_normal((len(term_ids), 16)).astype(np.float32)
+def _write_stub_index(index_dir: Path, term_ids: list[str]) -> None:
+    """Build a real ChromaDB collection with deterministic synthetic vectors."""
+    import chromadb
 
-    # Mirrors the real cache layout.
+    from phentrieve.config import VectorStoreConfig
     from phentrieve.utils import generate_collection_name
 
-    collection = generate_collection_name("FremyCompany/BioLORD-2023-M")
-    cache_dir = tmp_path / "indexes" / "ontology_fidelity_cache" / collection
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    np.save(cache_dir / "embeddings.npy", vecs)
-    (cache_dir / "hpo_ids.json").write_text(json.dumps(term_ids))
-    (cache_dir / "meta.json").write_text(
-        json.dumps(
-            {
-                "model_name": "FremyCompany/BioLORD-2023-M",
-                "collection_name": collection,
-                "written_at": "2026-04-17T00:00:00+00:00",
-                "n_terms": len(term_ids),
-                "dim": 16,
-            }
-        )
+    rng = np.random.default_rng(0)
+    vecs = rng.standard_normal((len(term_ids), 16)).astype(np.float32)
+    name = generate_collection_name("FremyCompany/BioLORD-2023-M")
+    client = chromadb.PersistentClient(
+        path=str(index_dir),
+        settings=VectorStoreConfig(
+            path=str(index_dir), collection_name=name
+        ).to_chromadb_settings(),
     )
-    return cache_dir
+    collection = client.create_collection(name)
+    for start in range(0, len(term_ids), 5000):
+        batch = slice(start, start + 5000)
+        collection.add(ids=term_ids[batch], embeddings=vecs[batch])
 
 
 def test_analyze_script_smoke(tmp_path, monkeypatch):
-    """Run the script against a real HPO DB with a stubbed embedding cache."""
+    """Run the script against a real HPO DB with synthetic embeddings."""
     from phentrieve.data_processing.hpo_database import HPODatabase
     from phentrieve.utils import get_default_data_dir, resolve_data_path
 
@@ -63,10 +58,9 @@ def test_analyze_script_smoke(tmp_path, monkeypatch):
     # Use all terms so the divergence check passes; --sample 150 limits computation.
     term_ids = [t["id"] for t in all_terms]
 
-    # Point PHENTRIEVE_INDEX_DIR at a temp tree and write a stubbed cache there.
-    tmp_index_root = tmp_path
-    _write_stub_cache(tmp_index_root, term_ids)
-    monkeypatch.setenv("PHENTRIEVE_INDEX_DIR", str(tmp_index_root / "indexes"))
+    # Point PHENTRIEVE_INDEX_DIR at a temp tree and build a small index there.
+    _write_stub_index(tmp_path / "indexes", term_ids)
+    monkeypatch.setenv("PHENTRIEVE_INDEX_DIR", str(tmp_path / "indexes"))
 
     out_dir = tmp_path / "out"
     cmd = [

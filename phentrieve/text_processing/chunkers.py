@@ -9,6 +9,7 @@ The primary semantic chunking is handled by SlidingWindowSemanticSplitter in a s
 import logging
 import re
 from abc import ABC, abstractmethod
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 # Lazy imports for heavy dependencies
@@ -459,6 +460,44 @@ class ParagraphChunker(TextChunker):
         return all_paragraph_chunks
 
 
+# pysbd rescans the whole text for each abbreviation, so its cost grows with the
+# square of the length. Longer segments are cut at a sentence end first.
+_MAX_SENTENCE_SPLITTER_CHARS = 5000
+# A sentence end no splitter disputes: a line break, or a word of four or more
+# lowercase letters (no abbreviation), a period and a capitalised word.
+_CERTAIN_SENTENCE_END = re.compile(
+    r"\n|(?<=[^\W\d_A-Z]{4}\.)\s+(?=[^\W\d_a-z][^\W\d_A-Z])"
+)
+
+
+def _split_long_segment(text: str) -> list[str]:
+    """Cut a long segment into parts of about 5 kB at certain sentence ends."""
+    parts = []
+    start = 0
+    while len(text) - start > _MAX_SENTENCE_SPLITTER_CHARS:
+        cut = _CERTAIN_SENTENCE_END.search(text, start + _MAX_SENTENCE_SPLITTER_CHARS)
+        if cut is None:
+            break
+        parts.append(text[start : cut.end()])
+        start = cut.end()
+    parts.append(text[start:])
+    return parts
+
+
+@lru_cache(maxsize=128)
+def _has_sentence_rules(language: str) -> bool:
+    """Whether pysbd covers a language; cached, so it warns once per language."""
+    from pysbd.languages import LANGUAGE_CODES
+
+    if language in LANGUAGE_CODES:
+        return True
+    logger.warning(
+        "No pysbd sentence rules for lang '%s'. Using fallback sentence splitting.",
+        _sanitize(language),
+    )
+    return False
+
+
 class SentenceChunker(TextChunker):
     """
     Chunker that splits text into individual sentences using pysbd.
@@ -480,10 +519,8 @@ class SentenceChunker(TextChunker):
                 logger.debug("SentenceChunker: Skipping empty segment.")
                 continue
 
-            sentences_from_segment = self._segment_into_sentences(
-                segment_str, self.language
-            )
-            all_sentences.extend(sentences_from_segment)
+            for part in _split_long_segment(segment_str):
+                all_sentences.extend(self._segment_into_sentences(part, self.language))
 
         logger.debug(
             "SentenceChunker produced %s sentences from %s input segments.",
@@ -507,36 +544,36 @@ class SentenceChunker(TextChunker):
             return []
 
         norm_lang = normalize_language_code(lang)
-        try:
-            # Lazy import pysbd (loads 25+ language modules, adds 30ms to import time)
-            import pysbd
+        if _has_sentence_rules(norm_lang):
+            try:
+                # Lazy import pysbd (loads 25+ language modules, adds 30ms to import time)
+                import pysbd
 
-            segmenter = pysbd.Segmenter(language=norm_lang, clean=False)
-            sentences = segmenter.segment(text)
-            return [s.strip() for s in sentences if s.strip()]
-        except Exception as e:
-            logger.warning(
-                "pysbd error for lang '%s' on text '%s...': %s. "
-                "Using fallback sentence splitting.",
-                _sanitize(norm_lang),
-                _sanitize(text[:50]),
-                _sanitize(str(e)),
-            )
-            # Fallback method for sentence splitting
-            processed_lines = []
-            for line in text.split("\n"):
-                stripped_line = line.strip()
-                if stripped_line:
-                    if not stripped_line.endswith((".", "?", "!")):
-                        processed_lines.append(stripped_line + ".")
-                    else:
-                        processed_lines.append(stripped_line)
+                segmenter = pysbd.Segmenter(language=norm_lang, clean=False)
+                sentences = segmenter.segment(text)
+                return [s.strip() for s in sentences if s.strip()]
+            except Exception as e:
+                # Neither the text nor the message, which can quote it.
+                logger.warning(
+                    "pysbd error for lang '%s' on a text of %d chars: %s. "
+                    "Using fallback sentence splitting.",
+                    _sanitize(norm_lang),
+                    len(text),
+                    type(e).__name__,
+                )
+        # Fallback method for sentence splitting
+        processed_lines = []
+        for line in text.split("\n"):
+            stripped_line = line.strip()
+            if stripped_line:
+                if not stripped_line.endswith((".", "?", "!")):
+                    processed_lines.append(stripped_line + ".")
+                else:
+                    processed_lines.append(stripped_line)
 
-            text_for_fallback_splitting = " ".join(processed_lines)
-            sentences_raw = re.findall(
-                r"[^.?!]+(?:[.?!]|$)", text_for_fallback_splitting
-            )
-            return [s.strip() for s in sentences_raw if s.strip()]
+        text_for_fallback_splitting = " ".join(processed_lines)
+        sentences_raw = re.findall(r"[^.?!]+(?:[.?!]|$)", text_for_fallback_splitting)
+        return [s.strip() for s in sentences_raw if s.strip()]
 
 
 class FineGrainedPunctuationChunker(TextChunker):
@@ -579,9 +616,13 @@ class FineGrainedPunctuationChunker(TextChunker):
             segments = _FINE_GRAINED_PUNCT_SPLIT_PATTERN.split(segment_str)
 
             # Restore abbreviations and decimal numbers
-            for i, _segment in enumerate(segments):
-                for placeholder, original in placeholders.items():
-                    segments[i] = segments[i].replace(placeholder, original)
+            segments = [
+                _FINE_GRAINED_PLACEHOLDER_PATTERN.sub(
+                    lambda m, store=placeholders: store.get(m.group(0), m.group(0)),
+                    segment,
+                )
+                for segment in segments
+            ]
 
             # Remove empty strings and whitespace
             fine_grained_chunks = [s.strip() for s in segments if s.strip()]
@@ -643,7 +684,8 @@ class ConjunctionChunker(TextChunker):
             # Pattern to split *before* " conjunction " (case-insensitive)
             # Using word boundaries (\b) is important
             self.split_pattern = re.compile(
-                r"\s+(?=(\b(?:" + "|".join(escaped_conjunctions) + r")\b\s+))",
+                # The lookbehind keeps long whitespace runs linear.
+                r"(?<!\s)\s+(?=(\b(?:" + "|".join(escaped_conjunctions) + r")\b\s+))",
                 re.IGNORECASE,
             )
             logger.info(
@@ -715,7 +757,9 @@ _FINE_GRAINED_ABBR_PATTERN = re.compile(
         ]
     )
 )
-_FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"\d+[.,]\d+")
+# The lookbehind keeps long digit runs linear: only their start can match.
+_FINE_GRAINED_DECIMAL_PATTERN = re.compile(r"(?<!\d)\d+[.,]\d+")
+_FINE_GRAINED_PLACEHOLDER_PATTERN = re.compile(r"__ABBR\d+__")
 _FINE_GRAINED_PUNCT_SPLIT_PATTERN = re.compile(r"[.,:;?!]\s+")
 
 # Multi-word progression/transition markers that introduce a second clinical

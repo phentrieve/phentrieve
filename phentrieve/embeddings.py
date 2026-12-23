@@ -37,6 +37,7 @@ import os
 import sys
 import threading
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -59,6 +60,8 @@ _VALID_EMBEDDING_BACKENDS = frozenset({"torch", "onnx", "openvino"})
 # Key: registry_key (str), Value: SentenceTransformer or OnnxEmbeddingModel instance
 _MODEL_REGISTRY: dict[str, Any] = {}
 _MODEL_KEY_NAMES: dict[str, str] = {}
+# Release models whose pinned revision could not be loaded; not tried again.
+_UNAVAILABLE_PINS: set[str] = set()
 _REGISTRY_LOCK = threading.RLock()
 _NVML_CHECK_DONE = threading.Event()
 
@@ -100,6 +103,30 @@ def _get_sentence_transformer() -> Any:
     return cls if cls is not None else __getattr__("SentenceTransformer")
 
 
+def _tag_model_identity(model: Any, model_name: str, revision: str | None) -> None:
+    """Record which model an encoder is, so indexes can check who queries them."""
+    with suppress(AttributeError, TypeError):  # e.g. slotted encoder objects
+        model._phentrieve_model_identity = (model_name, revision)
+
+
+def get_model_identity(model: Any) -> tuple[str, str | None] | None:
+    """Return ``(model_name, revision)`` of an encoder, or ``None`` if unknown.
+
+    Known for models from ``load_embedding_model`` and for standalone ONNX
+    exports whose metadata names the source model.
+    """
+    identity = getattr(model, "_phentrieve_model_identity", None)
+    if isinstance(identity, tuple) and len(identity) == 2:
+        return identity
+    if getattr(model, "_is_standalone_onnx", False) is True:
+        from phentrieve.onnx_embeddings import read_onnx_model_name
+
+        onnx_name = read_onnx_model_name(model.model_dir)
+        if onnx_name is not None:
+            return onnx_name, None
+    return None
+
+
 def load_embedding_model(
     model_name: str | None = None,
     trust_remote_code: bool = False,
@@ -121,12 +148,19 @@ def load_embedding_model(
         model_name: Name or path of the sentence transformer model to load.
             If None, uses DEFAULT_BIOLORD_MODEL.
         trust_remote_code: Whether to trust remote code. This must be provided by
-            the caller's explicit trust policy.
+            the caller's explicit trust policy, except that a release model loaded
+            at its pinned revision also gets the trust flag of its release spec.
         device: Device to load the model on ('cuda', 'cpu', 'mps'). If None, auto-detects
             best available device (CUDA > MPS > CPU).
         force_reload: If True, forces a fresh load even if model is cached.
             Useful for testing or when model files have been updated.
-        revision: Optional immutable Hugging Face revision to load.
+        revision: Optional immutable Hugging Face revision to load. If None, models
+            of the data release use their pinned revision, so every caller gets
+            the encoder that the published indexes were built with. If that
+            revision cannot be loaded (e.g. offline with another cached snapshot),
+            the default snapshot is used with a warning, but never with remote
+            code that only the release spec trusts.
+        code_revision: Optional immutable revision for the model's custom code.
 
     Returns:
         Loaded SentenceTransformer model instance. Multiple calls with the same
@@ -150,6 +184,74 @@ def load_embedding_model(
         This function is thread-safe. Concurrent calls will properly synchronize
         to ensure only one instance is loaded per model name.
     """
+    # Use default model if None is provided
+    if model_name is None:
+        model_name = DEFAULT_BIOLORD_MODEL
+        logging.info(f"No model specified, using default model: {model_name}")
+
+    options: dict[str, Any] = {
+        "device": device,
+        "force_reload": force_reload,
+        "backend": backend,
+        "onnx_model_dir": onnx_model_dir,
+    }
+    if revision is None:
+        from phentrieve.retrieval.model_policy import lookup_release_model_spec
+
+        release_spec = lookup_release_model_spec(model_name)
+        if release_spec is not None and (
+            force_reload or model_name not in _UNAVAILABLE_PINS
+        ):
+            try:
+                return _load_model(
+                    model_name,
+                    trust_remote_code or release_spec.trust_remote_code,
+                    release_spec.revision,
+                    code_revision or release_spec.code_revision,
+                    **options,
+                )
+            except ValueError as error:
+                # Hugging Face reports a missing file, revision or network this way.
+                if not isinstance(error.__cause__, OSError):
+                    raise
+                if release_spec.trust_remote_code and not trust_remote_code:
+                    raise ValueError(
+                        f"Could not load '{model_name}' at its pinned revision "
+                        f"{release_spec.revision}. Its remote code is only trusted "
+                        "at that revision, so no other cached snapshot is used. "
+                        "Load the model once while online to download it (code "
+                        f"revision {release_spec.code_revision}). Cause: {error}"
+                    ) from error
+                logging.warning(
+                    "Could not load '%s' at its pinned revision %s; using the "
+                    "default snapshot instead. Scores may differ if the index was "
+                    "built with the pinned one.",
+                    model_name,
+                    release_spec.revision,
+                )
+                model = _load_model(
+                    model_name, trust_remote_code, None, code_revision, **options
+                )
+                _UNAVAILABLE_PINS.add(model_name)
+                return model
+
+    return _load_model(
+        model_name, trust_remote_code, revision, code_revision, **options
+    )
+
+
+def _load_model(
+    model_name: str,
+    trust_remote_code: bool,
+    revision: str | None,
+    code_revision: str | None,
+    *,
+    device: str | None,
+    force_reload: bool,
+    backend: str | None,
+    onnx_model_dir: str | Path | None,
+) -> Any:
+    """Load or reuse exactly the requested model revision."""
     raw_backend = (
         backend
         if backend is not None
@@ -161,11 +263,6 @@ def load_embedding_model(
             f"Unsupported embedding backend '{resolved_backend}'. "
             f"Expected one of: {', '.join(sorted(_VALID_EMBEDDING_BACKENDS))}."
         )
-
-    # Use default model if None is provided
-    if model_name is None:
-        model_name = DEFAULT_BIOLORD_MODEL
-        logging.info(f"No model specified, using default model: {model_name}")
 
     explicit_onnx_dir = onnx_model_dir is not None
     raw_onnx_dir = (
@@ -266,6 +363,8 @@ def load_embedding_model(
                 from phentrieve.onnx_embeddings import OnnxEmbeddingModel
 
                 onnx_model = OnnxEmbeddingModel(resolved_onnx_dir)
+                # The export does not record its source revision.
+                _tag_model_identity(onnx_model, model_name, None)
                 _MODEL_REGISTRY[registry_key] = onnx_model
                 _MODEL_KEY_NAMES[registry_key] = model_name
                 logging.info(
@@ -320,6 +419,8 @@ def load_embedding_model(
             if resolved_backend == "torch":
                 model.to(device)
                 _repair_gte_multilingual_position_ids(model_name, model)
+
+            _tag_model_identity(model, model_name, revision)
 
             # Store in registry for future reuse
             _MODEL_REGISTRY[registry_key] = model
@@ -443,6 +544,7 @@ def clear_model_registry() -> None:
         num_models = len(removed_models)
         _MODEL_REGISTRY.clear()
         _MODEL_KEY_NAMES.clear()
+        _UNAVAILABLE_PINS.clear()
         logging.info(f"Model registry cleared ({num_models} model(s) removed)")
 
     for model in removed_models:

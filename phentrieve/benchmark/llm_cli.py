@@ -22,12 +22,11 @@ import typer
 from rich.console import Console
 
 from phentrieve.benchmark import llm_benchmark
-from phentrieve.benchmark.llm_benchmark import (
-    DEFAULT_LLM_BENCHMARK_DATASET,
-    DEFAULT_LLM_BENCHMARK_MODE,
-)
+from phentrieve.benchmark.comparability import SCORING_CONTRACT
+from phentrieve.benchmark.llm_benchmark import DEFAULT_LLM_BENCHMARK_MODE
 from phentrieve.benchmark.result_store import (
     ArtifactEntry,
+    RunLayout,
     _path_is_link,
     active_checkpoint_path,
     create_run_layout,
@@ -196,7 +195,7 @@ def run_llm_benchmark_cli(
     llm_seed: int | None = None,
     llm_mode: str = DEFAULT_LLM_BENCHMARK_MODE,
     llm_internal_mode: str = "whole_document_grounded",
-    dataset: str = DEFAULT_LLM_BENCHMARK_DATASET,
+    dataset: str | None = None,
     doc_ids: list[str] | None = None,
     output_dir: str = "results",
     run_id: str | None = None,
@@ -245,6 +244,10 @@ def run_llm_benchmark_cli(
                 f"Benchmark test file must be valid JSON: {test_file}"
             ) from exc
 
+    requested_dataset = dataset
+    dataset, projection_dataset = llm_benchmark.resolve_benchmark_dataset(
+        test_file_path, requested_dataset
+    )
     dataset_name = dataset if test_file_path.is_dir() else test_file_path.stem
     run_layout = create_run_layout(
         Path(output_dir),
@@ -258,7 +261,7 @@ def run_llm_benchmark_cli(
         materialize=False,
     )
     canonical_checkpoint_path = run_layout.checkpoint_path
-    resume_checkpoint_path = active_checkpoint_path(run_layout)
+    resume_checkpoint_path = _resume_checkpoint_path(run_layout)
     dataset_sha256 = sha256_path(test_file_path)
     logger.info(
         "Benchmark CLI input: test_file=%s model=%s mode=%s dataset=%s run_dir=%s",
@@ -300,7 +303,9 @@ def run_llm_benchmark_cli(
         test_file_path,
         dataset,
         effective_doc_ids,
-        projection=llm_benchmark.describe_dataset_assertion_projection(dataset),
+        projection=llm_benchmark.describe_dataset_assertion_projection(
+            projection_dataset
+        ),
     )
     prompt_identity = build_prompt_bundle_identity(
         llm_mode,
@@ -328,13 +333,13 @@ def run_llm_benchmark_cli(
     scoring_identity = cast(
         dict[str, JSONValue],
         {
-            "schema_version": "phentrieve-scoring-contract/v2",
+            "schema_version": SCORING_CONTRACT,
             "ontology_enabled": ontology_aware_metrics,
             "ontology_semantic_floor": ontology_semantic_floor,
             "ontology_similarity_formula": ontology_similarity_formula,
             "evaluation_hpo_version": resolved_evaluation_hpo,
             "assertion_projection": (
-                llm_benchmark.describe_dataset_assertion_projection(dataset)
+                llm_benchmark.describe_dataset_assertion_projection(projection_dataset)
             ),
         },
     )
@@ -396,6 +401,7 @@ def run_llm_benchmark_cli(
     if overwrite:
         reset_run_artifacts(run_layout)
 
+    journal = _CheckpointJournal(run_layout.checkpoint_journal_path)
     checkpoint_ticks = 0
     last_manifest_flush = 0.0
     manifest_flush_every_n_ticks = 10
@@ -406,14 +412,24 @@ def run_llm_benchmark_cli(
         # Commit only the checkpoint on each per-document progress tick. The full
         # prediction/trace set is derivable from the checkpoint and is
         # materialized once at completion; re-copying and re-hashing the growing
-        # artifact set into a fresh generation on every tick would be O(N^2).
+        # artifact set into a fresh generation on every tick would be O(N^2). For
+        # the same reason the journal only appends what is new since the last tick.
         checkpoint_payload = cast(
-            dict[str, Any], _sanitize_persisted_base_urls(snapshot)
+            dict[str, Any],
+            _sanitize_persisted_base_urls(
+                {
+                    key: value
+                    for key, value in snapshot.items()
+                    if key not in _JOURNAL_RECORD_KEYS
+                }
+            ),
         )
         checkpoint_payload.update(checkpoint_identity)
         checkpoint_payload["run_id"] = run_layout.run_id
         checkpoint_payload["output_dir"] = str(output_dir)
-        _write_json_atomic(canonical_checkpoint_path, checkpoint_payload, compact=True)
+        journal.append(
+            checkpoint_payload, {key: snapshot[key] for key in _JOURNAL_RECORD_KEYS}
+        )
         checkpoint_ticks += 1
         now = time.monotonic()
         if (
@@ -430,7 +446,7 @@ def run_llm_benchmark_cli(
             status="partial",
         )
         partial_inventory = [
-            ArtifactEntry(canonical_checkpoint_path, "checkpoint", "application/json")
+            ArtifactEntry(journal.path, "checkpoint", "application/x-ndjson")
         ]
         publish_manifest_v2(
             run_layout, {**partial_metadata, **identities}, partial_inventory
@@ -445,7 +461,7 @@ def run_llm_benchmark_cli(
         llm_seed=llm_seed,
         llm_mode=llm_mode,
         llm_internal_mode=llm_internal_mode,
-        dataset=dataset,
+        dataset=requested_dataset,
         doc_ids=effective_doc_ids,
         language=language,
         prompt_templates_dir=prompt_templates_dir,
@@ -462,6 +478,7 @@ def run_llm_benchmark_cli(
         _resolved_provider_request=resolved_provider_request,
         _retrieval_asset_identity=retrieval_identity,
         _retrieval_index_dir=(_data_dir or get_default_data_dir()) / "indexes",
+        _data_dir=_data_dir,
     )
 
     payload = cast(dict[str, Any], _sanitize_persisted_base_urls(result))
@@ -527,6 +544,8 @@ def run_llm_benchmark_cli(
         },
         inventory,
     )
+    # Superseded by the full checkpoint that the manifest now commits.
+    journal.path.unlink(missing_ok=True)
     _write_legacy_artifacts(
         payload=payload,
         output_path=output_path,
@@ -823,9 +842,96 @@ def _fetch_openrouter_token_pricing(
     )
 
 
-def _write_json_atomic(
-    path: Path, payload: dict[str, Any], *, compact: bool = False
-) -> None:
+_JOURNAL_RECORD_KEYS = ("results", "prediction_records")
+_JOURNAL_PROGRESS_KEYS = ("timing_breakdown", "token_usage")
+
+
+class _CheckpointJournal:
+    """Append-only checkpoint of a running benchmark, one JSON object per line.
+
+    The first line holds the run identity and settings. Every later line holds the
+    documents finished since the previous one, so writing a checkpoint costs the
+    same for the last document as for the first.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._written: dict[str, int] | None = None
+
+    def append(self, header: dict[str, Any], records: dict[str, list[Any]]) -> None:
+        """Add the entries of ``records`` that earlier calls have not written yet."""
+        if _path_is_link(self.path):
+            raise ValueError("Benchmark checkpoint path must not be a link or junction")
+        # The first write replaces the file of an interrupted earlier run, including
+        # a line that was cut off, with everything restored from it.
+        start_new_file = self._written is None or not self.path.exists()
+        written = (
+            dict.fromkeys(_JOURNAL_RECORD_KEYS, 0)
+            if start_new_file or self._written is None
+            else self._written
+        )
+        line = _compact_json_line(
+            {
+                **{
+                    key: _sanitize_persisted_base_urls(records[key][written[key] :])
+                    for key in _JOURNAL_RECORD_KEYS
+                },
+                **{key: header[key] for key in _JOURNAL_PROGRESS_KEYS if key in header},
+            }
+        )
+        if start_new_file:
+            _write_text_atomic(self.path, _compact_json_line(header) + line)
+        else:
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(line)
+                stream.flush()
+                os.fsync(stream.fileno())
+        self._written = {key: len(records[key]) for key in _JOURNAL_RECORD_KEYS}
+
+
+def _compact_json_line(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, separators=(",", ":")) + "\n"
+
+
+def _read_checkpoint_journal(path: Path) -> dict[str, Any]:
+    """Rebuild the checkpoint payload that a journal describes."""
+    *lines, cut_off = path.read_bytes().split(b"\n")
+    if cut_off:
+        # Each line is written with its newline, so this one is incomplete.
+        logger.warning(
+            "Ignoring the cut-off last line of checkpoint %s; its documents are "
+            "processed again.",
+            path,
+        )
+    header, *entries = [json.loads(line) for line in lines]
+    payload: dict[str, Any] = {**header, **{key: [] for key in _JOURNAL_RECORD_KEYS}}
+    for entry in entries:
+        for key in _JOURNAL_RECORD_KEYS:
+            payload[key].extend(entry[key])
+        for key in _JOURNAL_PROGRESS_KEYS:
+            if key in entry:
+                payload[key] = entry[key]
+    return payload
+
+
+def _resume_checkpoint_path(layout: RunLayout) -> Path:
+    """Return the most complete checkpoint of an existing run.
+
+    A journal only exists while a run is unfinished and is then newer than the copy
+    committed by the manifest. Runs written before the journal existed only have
+    the committed ``checkpoint.json``.
+    """
+    journal_path = layout.checkpoint_journal_path
+    if journal_path.exists() or _path_is_link(journal_path):
+        return journal_path
+    return active_checkpoint_path(layout)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    _write_text_atomic(path, json.dumps(payload, indent=2))
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
     temp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -837,12 +943,7 @@ def _write_json_atomic(
             suffix=f"{path.suffix}.tmp",
             delete=False,
         ) as temp_file:
-            serialized = (
-                json.dumps(payload, separators=(",", ":"))
-                if compact
-                else json.dumps(payload, indent=2)
-            )
-            temp_file.write(serialized)
+            temp_file.write(content)
             temp_path = Path(temp_file.name)
         temp_path.replace(path)
     finally:
@@ -863,8 +964,12 @@ def _load_checkpoint_payload(
     if not path.exists():
         return None
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
+        payload = (
+            _read_checkpoint_journal(path)
+            if path.suffix == ".jsonl"
+            else json.loads(path.read_text(encoding="utf-8"))
+        )
+    except (ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"Checkpoint file must be valid JSON: {path}") from exc
     if not isinstance(payload, dict):
         return None
@@ -1002,6 +1107,7 @@ def _write_benchmark_artifacts(
                             "prompt_templates_dir"
                         ),
                         "dataset": benchmark_payload.get("dataset_metadata", {}),
+                        "scoring_contract": benchmark_payload.get("scoring_contract"),
                         "num_documents": benchmark_payload["cases"],
                     },
                     "assertion_aware_metrics": metrics.get("assertion_aware", {}),
@@ -1076,12 +1182,17 @@ def benchmark_llm(
         ),
     ] = "whole_document_grounded",
     dataset: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--dataset",
-            help="Dataset subset for PhenoBERT directory input: GSC_plus, ID_68, GeneReviews.",
+            help=(
+                "Dataset of a directory input: GSC_plus, ID_68, GeneReviews "
+                "(default), GSC, CSC or all. Predicted assertions are adapted to "
+                "its annotation rules. A JSON file is scored as annotated unless "
+                "this option names a dataset."
+            ),
         ),
-    ] = DEFAULT_LLM_BENCHMARK_DATASET,
+    ] = None,
     doc_ids: Annotated[
         list[str] | None,
         typer.Option(

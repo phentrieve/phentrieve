@@ -8,6 +8,9 @@ import pytest
 from pydantic import ValidationError
 
 import phentrieve.llm.pipeline as pipeline_module
+from phentrieve.llm import finding_guard
+from phentrieve.llm.phase1_runner import Phase1Runner
+from phentrieve.llm.pipeline_phase2 import build_grounded_context, deduplicate_terms
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_batch_mapping_prompt,
@@ -373,7 +376,7 @@ def test_phase1_returns_chunk_ids_and_evidence_text():
         provider=provider, tool_executor=FakeToolExecutor([])
     )
 
-    result = pipeline._extract_phase1_phenotypes(
+    result = pipeline._phase1_runner().extract(
         text="Patient had recurrent seizures.",
         grounded_chunks=[{"chunk_id": 1, "text": "Patient had recurrent seizures."}],
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),
@@ -401,7 +404,7 @@ def test_phase1_uses_legacy_schema_without_grounding() -> None:
         provider=provider, tool_executor=FakeToolExecutor([])
     )
 
-    result = pipeline._extract_phase1_phenotypes(
+    result = pipeline._phase1_runner().extract(
         text="Patient had recurrent seizures.",
         grounded_chunks=[],
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),
@@ -1631,7 +1634,6 @@ def test_pipeline_skips_single_group_grouped_large_after_output_truncation(
             },
             {"parsed": {"phenotypes": []}, "request_count": 1},
             {"parsed": {"phenotypes": []}, "request_count": 1},
-            {"parsed": {"phenotypes": []}, "request_count": 1},
         ],
         provider_name="openai",
     )
@@ -1660,10 +1662,11 @@ def test_pipeline_skips_single_group_grouped_large_after_output_truncation(
         "ungrouped",
         "grouped_small",
     ]
+    assert [group["chunk_ids"] for group in phase1_trace["groups"]] == [[1, 2], [2, 3]]
     assert phase1_trace["final_mode"] == "grouped_small"
     assert phase1_trace["failure_class"] == "structured_json_invalid"
     assert result.meta.phase_counts["phase1_fallbacks"] == 1
-    assert result.meta.phase_request_counts["phase1_requests"] == 4
+    assert result.meta.phase_request_counts["phase1_requests"] == 3
 
 
 def test_pipeline_keeps_multi_group_grouped_large_after_output_truncation(
@@ -1717,8 +1720,8 @@ def test_pipeline_keeps_multi_group_grouped_large_after_output_truncation(
     assert result.meta.phase_request_counts["phase1_requests"] == 3
 
 
-# Issue #395 scenario: the ungrouped request truncates, then the last
-# grouped_small window ([3, 4], holding the dense negated list) truncates too.
+# Issue #395 scenario: the ungrouped request truncates, then the second half
+# ([3, 4], holding the dense negated list) truncates too.
 _TRUNCATION_CHUNKS = [
     {"chunk_id": 1, "text": "Recurrent seizures."},
     {"chunk_id": 2, "text": "Normal EEG."},
@@ -1752,13 +1755,6 @@ def _run_truncation_scenario(monkeypatch, last_group_responses):
                 "parsed": {
                     "phenotypes": [
                         grounded_phenotype("recurrent seizures", "Abnormal"),
-                    ]
-                },
-                "request_count": 1,
-            },
-            {
-                "parsed": {
-                    "phenotypes": [
                         grounded_phenotype(
                             "hypotonia", "Normal", chunk_ids=[3], assertion="absent"
                         ),
@@ -1810,13 +1806,13 @@ def test_truncated_grouped_small_group_is_retried_once_at_the_ceiling(
     budgets = [call["max_output_tokens"] for call in provider.structured_calls]
     # The runaway guard is intact: every first attempt uses the scaled budget;
     # only the truncated grouped_small group is retried, once, at the ceiling.
-    assert budgets == [2048, 2048, 2048, 2048, 65536]
+    assert budgets == [2048, 2048, 2048, 65536]
     assert provider.responses == []
     counts = result.meta.phase_counts
     assert counts["phase1_truncation_retries"] == 1
     assert counts["phase1_unrecovered_groups"] == 0
     assert counts["phase1_failed_groups"] == 0
-    retried_group = result.meta.trace["phase1"]["groups"][2]
+    retried_group = result.meta.trace["phase1"]["groups"][1]
     assert retried_group["status"] == "completed"
     assert retried_group["truncation_retry"] is True
     assert retried_group["request_count"] == 2
@@ -1826,7 +1822,14 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
     monkeypatch,
 ) -> None:
     result, provider = _run_truncation_scenario(
-        monkeypatch, [_truncated_response(), _truncated_response()]
+        monkeypatch,
+        [
+            _truncated_response(),
+            _truncated_response(),
+            # Only its unanswered chunk is then asked alone, and fails again.
+            _truncated_response(),
+            _truncated_response(),
+        ],
     )
 
     # The request still succeeds with the findings of the other groups ...
@@ -1835,18 +1838,20 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
         2048,
         2048,
         2048,
+        65536,
         2048,
         65536,
     ]
+    assert provider.responses == []
     # ... but the lost group is counted, so callers can flag the result.
     counts = result.meta.phase_counts
     assert counts["phase1_unrecovered_groups"] == 1
-    assert counts["phase1_truncation_retries"] == 1
-    assert counts["phase1_failed_groups"] == 1
-    failed_group = result.meta.trace["phase1"]["groups"][2]
+    assert counts["phase1_truncation_retries"] == 2
+    assert counts["phase1_failed_groups"] == 2
+    failed_group = result.meta.trace["phase1"]["groups"][-1]
     assert failed_group["status"] == "failed"
     assert failed_group["truncation_retry"] is True
-    assert failed_group["chunk_ids"] == [3, 4]
+    assert failed_group["chunk_ids"] == [4]
 
 
 def test_truncation_retries_stop_when_the_request_budget_is_spent(
@@ -1946,9 +1951,8 @@ def test_pipeline_retries_only_failed_grouped_large_windows_in_grouped_small(
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
@@ -2169,13 +2173,12 @@ def test_two_phase_pipeline_grouped_phase1_keeps_stable_merge_order(mocker) -> N
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
-    extracted, _, _, _, _ = pipeline._extract_grouped_phase1_phenotypes(
+    extracted, _, _, _, _ = pipeline._phase1_runner().extract_groups(
         text="Clinical note.",
         grounded_chunks=[
             {"chunk_id": 1, "text": "Chunk one."},
@@ -2225,13 +2228,12 @@ def test_two_phase_pipeline_grouped_phase1_tracks_partial_failures_under_concurr
         )
 
     run_group = mocker.patch.object(
-        pipeline,
-        "_run_phase1_group",
-        create=True,
+        Phase1Runner,
+        "_run_group",
         side_effect=fake_run,
     )
 
-    _, _, _, _, trace = pipeline._extract_grouped_phase1_phenotypes(
+    _, _, _, _, trace = pipeline._phase1_runner().extract_groups(
         text="Clinical note.",
         grounded_chunks=[
             {"chunk_id": 1, "text": "Chunk one."},
@@ -2260,11 +2262,8 @@ def test_retrieval_uses_grounded_context_instead_of_original_sentence():
         {"chunk_id": 1, "text": "The child walks independently."},
         {"chunk_id": 2, "text": "The child has frequent falls while walking."},
     ]
-    pipeline = TwoPhaseLLMPipeline(
-        provider=FakeProvider([]), tool_executor=FakeToolExecutor([])
-    )
 
-    context = pipeline._build_grounded_context(
+    context = build_grounded_context(
         item=item,
         grounded_chunks=grounded_chunks,
     )
@@ -3071,6 +3070,8 @@ def test_two_phase_pipeline_batches_unresolved_phrase_mapping_calls():
 
 
 def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> None:
+    # One mapping request per phrase and grounded context: both mentions sit in
+    # the same chunk, so the mapper would see the same item twice.
     provider = FakeProvider(
         responses=[
             {
@@ -3087,7 +3088,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
                         {
                             "phrase": "frequent falls",
                             "category": "Abnormal",
-                            "chunk_ids": [3],
+                            "chunk_ids": [1],
                             "evidence_text": "Frequent falls were also reported at school.",
                             "start_char": 52,
                             "end_char": 66,
@@ -3131,9 +3132,14 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
     result = pipeline.run(
         text="The child has frequent falls while walking. Frequent falls were also reported at school.",
         grounded_chunks=[
-            {"chunk_id": 1, "text": "The child has frequent falls while walking."},
+            {
+                "chunk_id": 1,
+                "text": (
+                    "The child has frequent falls while walking. "
+                    "Frequent falls were also reported at school."
+                ),
+            },
             {"chunk_id": 2, "text": "Bridge chunk."},
-            {"chunk_id": 3, "text": "Frequent falls were also reported at school."},
         ],
         config=LLMPipelineConfig(model="gemini-2.5-flash", mode="two_phase"),
     )
@@ -3170,7 +3176,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
             "match_method": "llm",
             "local_fallback": False,
             "evidence_text": "Frequent falls were also reported at school.",
-            "chunk_ids": [3],
+            "chunk_ids": [1],
         },
     ]
     assert result.terms == [
@@ -3195,7 +3201,7 @@ def test_unresolved_mapping_batches_skip_duplicate_phrase_candidate_sets() -> No
                 LLMPhenotypeEvidence(
                     phrase="frequent falls",
                     evidence_text="Frequent falls were also reported at school.",
-                    chunk_ids=[3],
+                    chunk_ids=[1],
                     start_char=None,
                     end_char=None,
                     offset_basis="unresolved",
@@ -3379,7 +3385,6 @@ def test_two_phase_pipeline_batch_mapping_disambiguates_duplicate_phrase_text() 
     pipeline = TwoPhaseLLMPipeline(
         provider=provider,
         tool_executor=tool_executor,
-        local_match_threshold=101.0,
         mapping_batch_size=2,
     )
 
@@ -4099,7 +4104,6 @@ def test_two_phase_pipeline_keeps_batch_mapping_prompt_for_final_one_item_slice(
     pipeline = TwoPhaseLLMPipeline(
         provider=provider,
         tool_executor=tool_executor,
-        local_match_threshold=101.0,
         mapping_batch_size=2,
     )
 
@@ -4277,7 +4281,7 @@ def test_deduplicate_terms_keeps_assertion_variants():
         ),
     ]
 
-    deduped = TwoPhaseLLMPipeline._deduplicate_terms(terms)
+    deduped = deduplicate_terms(terms)
 
     assert len(deduped) == 2
 
@@ -4303,7 +4307,7 @@ def test_deduplicate_terms_separates_by_experiencer():
         ),
     ]
 
-    deduped = TwoPhaseLLMPipeline._deduplicate_terms(terms)
+    deduped = deduplicate_terms(terms)
 
     assert len(deduped) == 2
 
@@ -4611,7 +4615,7 @@ def _run_with_fifty_candidates(**pipeline_kwargs):
     )
     # The placeholder IDs collide with real root terms when local HPO data exists.
     with patch.object(
-        pipeline_module, "is_non_phenotypic_abnormality", return_value=False
+        finding_guard, "is_non_phenotypic_abnormality", return_value=False
     ):
         result = pipeline.run(
             text="term-a",
@@ -4739,7 +4743,7 @@ def test_phase2b_cancels_queued_batches_and_preserves_completed_and_phase1_usage
     )
     with (
         patch.object(
-            pipeline_module, "is_non_phenotypic_abnormality", return_value=False
+            finding_guard, "is_non_phenotypic_abnormality", return_value=False
         ),
         pytest.raises(LLMPipelinePhaseError) as exc_info,
     ):
@@ -4790,7 +4794,7 @@ def test_phase1_grouped_cancels_queued_groups_on_cancellation(monkeypatch) -> No
     ]
     grounded_chunks = [{"chunk_id": i, "text": f"chunk {i}"} for i in range(1, 5)]
     with pytest.raises(pipeline_module.LLMRequestCancelledError):
-        pipeline._extract_grouped_phase1_phenotypes(
+        pipeline._phase1_runner().extract_groups(
             text="chunks",
             grounded_chunks=grounded_chunks,
             extraction_groups=extraction_groups,

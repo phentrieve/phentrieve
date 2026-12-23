@@ -24,10 +24,25 @@ def _status_with_left_context(
     text: str,
     chunk: dict[str, Any],
     assertion_detector: Any,
+    language: str = "en",
     left_context_chars: int = 64,
 ) -> str:
+    """Detect the chunk's status again with the text before it in its sentence.
+
+    ``text`` has its hard-wrapped lines joined, so a line break ends a sentence.
+    """
+    from phentrieve.text_processing.assertion_detection import (
+        _iter_cue_spans,
+        load_context_cues,
+    )
+    from phentrieve.text_processing.cleaners import same_length_lower
+    from phentrieve.text_processing.pipeline import (
+        _SENTENCE_BREAK_PATTERN,
+        _mask_non_sentence_periods,
+    )
+
     chunk_status = _normalize_status(chunk.get("status"))
-    if chunk_status != "affirmed":
+    if chunk_status != "affirmed" or assertion_detector is None:
         return chunk_status
 
     start_char = chunk.get("start_char")
@@ -42,6 +57,23 @@ def _status_with_left_context(
         return chunk_status
 
     context_start = max(0, start_char - left_context_chars)
+    # A negation of an earlier sentence does not reach this chunk.
+    left_context = _mask_non_sentence_periods(text[context_start:start_char])
+    for sentence_break in _SENTENCE_BREAK_PATTERN.finditer(left_context):
+        context_start = start_char - len(left_context) + sentence_break.end()
+    # Nor does one before a "but" or "however".
+    scope_text = same_length_lower(text[context_start:end_char])
+    scope_start = max(
+        (
+            cue_end
+            for cue in load_context_cues(language, "TERMINATE")
+            for _cue_start, cue_end in _iter_cue_spans(scope_text, cue)
+        ),
+        default=0,
+    )
+    if context_start + scope_start > start_char:
+        return chunk_status
+    context_start += scope_start
     context_text = text[context_start:end_char]
     if context_text.strip() == str(chunk.get("text", "")).strip():
         return chunk_status
@@ -51,9 +83,9 @@ def _status_with_left_context(
     except Exception:
         return chunk_status
 
-    normalized_context_status = _normalize_status(context_status)
-    if normalized_context_status in {"negated", "normal"}:
-        return normalized_context_status
+    # A "normal" there is about another finding ("Normal height with | ataxia").
+    if _normalize_status(context_status) == "negated":
+        return "negated"
     return chunk_status
 
 
@@ -109,6 +141,7 @@ def build_grounded_chunks_from_text_pipeline(
 ) -> list[GroundedChunk]:
     from phentrieve.config import get_default_chunk_pipeline_config
     from phentrieve.embeddings import load_embedding_model
+    from phentrieve.text_processing.line_wrapping import join_wrapped_lines
     from phentrieve.text_processing.pipeline import TextProcessingPipeline
 
     text_pipeline = TextProcessingPipeline(
@@ -131,6 +164,8 @@ def build_grounded_chunks_from_text_pipeline(
     )
     processed_chunks = text_pipeline.process(text, include_positions=include_positions)
     prompt_texts = _prompt_texts(text, processed_chunks)
+    # Joining changes no offset.
+    sentence_text = join_wrapped_lines(text, language)
     return [
         GroundedChunk(
             chunk_id=index + 1,
@@ -138,9 +173,10 @@ def build_grounded_chunks_from_text_pipeline(
             start_char=chunk.get("start_char"),
             end_char=chunk.get("end_char"),
             status=_status_with_left_context(
-                text=text,
+                text=sentence_text,
                 chunk=chunk,
                 assertion_detector=text_pipeline.assertion_detector,
+                language=language,
             ),
             prompt_text=prompt_texts[index],
         )

@@ -15,10 +15,6 @@ logger = logging.getLogger(__name__)
 
 # Public API exports - these are imported by other modules
 __all__ = [
-    "API_PORT",
-    "API_HOST",
-    "API_RELOAD",
-    "API_WORKERS",
     "LOG_LEVEL",
     "SBERT_LOAD_TIMEOUT",
     "ALLOWED_ORIGINS",
@@ -29,6 +25,9 @@ __all__ = [
     "PHENTRIEVE_ENV",
     "PHENTRIEVE_TRUSTED_PROXY_CIDRS",
     "PHENTRIEVE_MAX_CONCURRENT_INFERENCE",
+    "PHENTRIEVE_MAX_CONCURRENT_QUERIES",
+    "PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS",
+    "PHENTRIEVE_SERVING_MODELS",
     "PHENTRIEVE_LLM_DAILY_LIMIT",
     "PHENTRIEVE_LLM_QUOTA_DB_PATH",
     "PHENTRIEVE_PUBLIC_HOSTED_MODE",
@@ -62,11 +61,6 @@ __all__ = [
 ]
 
 # Default fallback values for API configuration
-_DEFAULT_SERVER_PORT = 8734
-_DEFAULT_SERVER_HOST = "0.0.0.0"
-_DEFAULT_SERVER_RELOAD = False  # Production default
-_DEFAULT_SERVER_WORKERS = 1
-
 _DEFAULT_LOG_LEVEL = "INFO"
 
 _DEFAULT_SBERT_TIMEOUT = 60
@@ -79,12 +73,28 @@ _DEFAULT_CORS_HEADERS = ["*"]
 _DEFAULT_DATA_ROOT_DIR = "../data"
 
 
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
 def _env_bool(name: str, default: bool = False) -> bool:
     """Parse a boolean environment variable with a conservative default."""
     raw_value = os.getenv(name)
     if raw_value is None:
         return default
-    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+    return raw_value.strip().lower() in _TRUE_WORDS
+
+
+def _env_tristate(name: str) -> str:
+    """Parse an optional boolean variable to ``"true"``, ``"false"`` or ``""`` (unset)."""
+    value = os.getenv(name, "").strip().lower()
+    if value in _TRUE_WORDS:
+        return "true"
+    if value in _FALSE_WORDS:
+        return "false"
+    if value:
+        logger.warning("Invalid boolean for %s; treating it as unset", name)
+    return ""
 
 
 def _env_int(name: str, default: int) -> int:
@@ -159,7 +169,6 @@ def get_api_config_value(key: str, default: Any, nested_key: str | None = None) 
         Configuration value from YAML, or default if not found
 
     Examples:
-        >>> get_api_config_value("server", 8734, "port")
         >>> get_api_config_value("logging", "INFO", "level")
     """
     config = _load_api_yaml_config()
@@ -183,25 +192,6 @@ def get_api_config_value(key: str, default: Any, nested_key: str | None = None) 
 # These constants are loaded from api.yaml if present, otherwise use
 # the fallback values defined above.
 # Environment variables take precedence over YAML config.
-
-# Server settings
-API_PORT: int = int(
-    os.getenv("API_PORT", get_api_config_value("server", _DEFAULT_SERVER_PORT, "port"))
-)
-API_HOST: str = os.getenv(
-    "API_HOST", get_api_config_value("server", _DEFAULT_SERVER_HOST, "host")
-)
-API_RELOAD: bool = (
-    os.getenv("RELOAD", "").lower() == "true"
-    if os.getenv("RELOAD")
-    else get_api_config_value("server", _DEFAULT_SERVER_RELOAD, "reload")
-)
-API_WORKERS: int = int(
-    os.getenv(
-        "API_WORKERS",
-        get_api_config_value("server", _DEFAULT_SERVER_WORKERS, "workers"),
-    )
-)
 
 # Logging
 LOG_LEVEL: str = os.getenv(
@@ -303,6 +293,26 @@ PHENTRIEVE_TRUSTED_PROXY_CIDRS: str = os.getenv("PHENTRIEVE_TRUSTED_PROXY_CIDRS"
 PHENTRIEVE_MAX_CONCURRENT_INFERENCE: int = max(
     1, _env_int("PHENTRIEVE_MAX_CONCURRENT_INFERENCE", 2)
 )
+# Slots reserved for /query, on top of the above, so long documents that occupy
+# every full-text slot cannot time out interactive queries.
+PHENTRIEVE_MAX_CONCURRENT_QUERIES: int = max(
+    1,
+    _env_int("PHENTRIEVE_MAX_CONCURRENT_QUERIES", PHENTRIEVE_MAX_CONCURRENT_INFERENCE),
+)
+# Concurrent LLM full-text runs. They mostly wait on the provider, but each holds
+# one of the 40 worker threads that login and quota checks need as well.
+PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS: int = max(
+    1, _env_int("PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS", 10)
+)
+# Embedding models this server may load, comma-separated. A loaded model stays in
+# memory, so clients must not be able to load every benchmark model. The default
+# model is always served. If unset, retrieval accepts any allowlisted model that
+# has an index, and semantic chunking the retrieval or the default model.
+PHENTRIEVE_SERVING_MODELS: tuple[str, ...] = tuple(
+    name.strip()
+    for name in os.getenv("PHENTRIEVE_SERVING_MODELS", "").split(",")
+    if name.strip()
+)
 PHENTRIEVE_LLM_DAILY_LIMIT: int = int(os.getenv("PHENTRIEVE_LLM_DAILY_LIMIT", "5"))
 _DEFAULT_APP_DATA_DIR: str = os.path.join(DATA_ROOT_DIR, "app")
 PHENTRIEVE_LLM_QUOTA_DB_PATH: str = os.getenv(
@@ -381,10 +391,8 @@ PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT: int = _env_int(
 )
 # Tri-state enforcement override:
 #   "" (unset) -> enforce only when PHENTRIEVE_ENV == "production" (legacy)
-#   "true"/"false" -> explicit on/off (useful for local testing)
-PHENTRIEVE_LLM_QUOTA_ENFORCE: str = os.getenv(
-    "PHENTRIEVE_LLM_QUOTA_ENFORCE", ""
-).lower()
+#   true/false (or 1/0, yes/no, on/off) -> explicit on/off (e.g. local testing)
+PHENTRIEVE_LLM_QUOTA_ENFORCE: str = _env_tristate("PHENTRIEVE_LLM_QUOTA_ENFORCE")
 # HMAC key for quota subject hashes (client IPs). Falls back to
 # PHENTRIEVE_AUTH_JWT_SECRET, then to a random per-process key.
 PHENTRIEVE_LLM_QUOTA_PEPPER: str = os.getenv("PHENTRIEVE_LLM_QUOTA_PEPPER", "")

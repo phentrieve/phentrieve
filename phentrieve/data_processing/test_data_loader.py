@@ -48,20 +48,23 @@ def load_test_data(test_file: str) -> list[dict[str, Any]] | None:
 
 def create_sample_test_data(output_file: str | None = None) -> list[dict[str, Any]]:
     """
-    Create a sample test dataset if none exists.
+    Write a small sample test dataset to a new file.
 
     Args:
         output_file: Optional file path to save the sample test data
 
     Returns:
         List of sample test cases
+
+    Raises:
+        FileExistsError: If the file already exists; it is never overwritten.
     """
     if output_file is None:
         # Use new benchmark data location
         project_root = Path(__file__).parent.parent.parent
         output_path = project_root / BENCHMARK_DATA_DIR / DEFAULT_BENCHMARK_FILE
-        output_path.parent.mkdir(parents=True, exist_ok=True)
         output_file = str(output_path)
+    Path(output_file).parent.mkdir(parents=True, exist_ok=True)
 
     # Sample test cases
     sample_test_cases = [
@@ -113,7 +116,7 @@ def create_sample_test_data(output_file: str | None = None) -> list[dict[str, An
     ]
 
     # Save the sample test cases to a file
-    with open(output_file, "w", encoding="utf-8") as f:
+    with open(output_file, "x", encoding="utf-8") as f:
         json.dump(sample_test_cases, f, indent=2, ensure_ascii=False)
 
     logging.info(f"Created sample test cases file: {output_file}")

@@ -33,7 +33,11 @@ _Phenotypes = Annotated[
             [{"hpo_id": "HP:0001250", "label": "Seizure", "assertion": "affirmed"}]
         ],
         description="Annotations to serialize: a list of "
-        "{hpo_id, label, assertion} objects (assertion: affirmed|negated). "
+        "{hpo_id, label, assertion, experiencer} objects (assertion: "
+        "affirmed|negated|uncertain; experiencer: proband (default)"
+        "|family_history|other). Unrecognized values are rejected. Uncertain "
+        "findings and those of anyone but the patient are left out of the packet "
+        "and listed in _meta.dropped_phenotypes. "
         "The raw extractor shape {id, name, assertion_status} is also accepted, "
         "and a per-item score is preserved as the evidence confidence, so you "
         "can hand it the aggregated_hpo_terms from an extract call unchanged.",
@@ -107,16 +111,20 @@ def register_phenopacket_tools(mcp: FastMCP) -> None:
                     include_annotation_sidecar=include_annotation_sidecar,
                 )
             )
+            dropped = raw.pop("dropped_phenotypes", None)
             # The phenopacket and sidecar objects are canonical products: pass
             # them through whole at every mode; only the redundant
             # phenopacket_json blob is gated by verbosity (R1).
             shaped = apply_response_mode(
                 raw, mode, opaque_keys=("phenopacket", "annotation_sidecar")
             )
-            shaped["_meta"] = {
+            meta: dict[str, Any] = {
                 "next_commands": [],
                 "recommended_citation": recommended_citation(),
             }
+            if dropped:
+                meta["dropped_phenotypes"] = dropped
+            shaped["_meta"] = meta
             return shaped
 
         return await run_mcp_tool(

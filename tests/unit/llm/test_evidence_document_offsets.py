@@ -9,7 +9,7 @@ instead and records how the span was found.
 from __future__ import annotations
 
 import phentrieve.llm.evidence_offsets as offsets_module
-import phentrieve.llm.pipeline as pipeline_module
+from phentrieve.llm.phase1_dedup import attach_document_offsets
 from phentrieve.llm.pipeline_phase2 import phenotype_from_candidate
 from phentrieve.llm.types import LLMPhenotype
 
@@ -146,9 +146,7 @@ def test_pipeline_replaces_model_counted_offsets_with_document_offsets():
         for cid, (s, e) in CHUNKS.items()
     ]
 
-    pipeline_module.TwoPhaseLLMPipeline._attach_document_offsets(
-        extracted, text=DOCUMENT, grounded_chunks=grounded_chunks
-    )
+    attach_document_offsets(extracted, text=DOCUMENT, grounded_chunks=grounded_chunks)
 
     item = extracted[0]
     assert DOCUMENT[item["start_char"] : item["end_char"]] == "Ohrenschmerzen"
@@ -166,9 +164,7 @@ def test_pipeline_skips_chunks_the_text_pipeline_could_not_locate():
         {"chunk_id": 2, "text": "b", "start_char": -1, "end_char": -1},
     ]
 
-    pipeline_module.TwoPhaseLLMPipeline._attach_document_offsets(
-        extracted, text=DOCUMENT, grounded_chunks=grounded_chunks
-    )
+    attach_document_offsets(extracted, text=DOCUMENT, grounded_chunks=grounded_chunks)
 
     assert (extracted[0]["start_char"], extracted[0]["end_char"]) == (0, 38)
     assert (extracted[1]["start_char"], extracted[1]["end_char"]) == (None, None)
@@ -205,9 +201,7 @@ def test_evidence_may_quote_the_text_cleanup_dropped_before_a_chunk():
         }
     ]
 
-    pipeline_module.TwoPhaseLLMPipeline._attach_document_offsets(
-        extracted, text=document, grounded_chunks=grounded_chunks
-    )
+    attach_document_offsets(extracted, text=document, grounded_chunks=grounded_chunks)
 
     item = extracted[0]
     assert (
@@ -280,9 +274,7 @@ def test_evidence_may_quote_the_punctuation_shown_after_a_chunk():
         }
     ]
 
-    pipeline_module.TwoPhaseLLMPipeline._attach_document_offsets(
-        extracted, text=document, grounded_chunks=grounded_chunks
-    )
+    attach_document_offsets(extracted, text=document, grounded_chunks=grounded_chunks)
 
     item = extracted[0]
     assert document[item["start_char"] : item["end_char"]] == "Kein Hinweis auf Asthma,"
@@ -374,9 +366,7 @@ def test_pipeline_search_region_stops_at_an_unlocated_chunk():
         },
     ]
 
-    pipeline_module.TwoPhaseLLMPipeline._attach_document_offsets(
-        extracted, text=document, grounded_chunks=grounded_chunks
-    )
+    attach_document_offsets(extracted, text=document, grounded_chunks=grounded_chunks)
 
     assert extracted[0]["offset_basis"] == "chunk_span"
     second = extracted[1]

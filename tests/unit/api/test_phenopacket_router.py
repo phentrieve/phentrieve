@@ -208,7 +208,11 @@ def test_phenopacket_router_response_matches_declared_response_model(client):
 
     assert response.status_code == 200
     payload = response.json()
-    assert set(payload) == {"phenopacket_json", "annotation_sidecar"}
+    assert set(payload) == {
+        "phenopacket_json",
+        "annotation_sidecar",
+        "dropped_phenotypes",
+    }
     assert isinstance(payload["phenopacket_json"], str)
     assert payload["annotation_sidecar"] is None
 

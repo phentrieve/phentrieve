@@ -11,6 +11,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import phentrieve.llm.ontology_guard as ontology_guard
+from phentrieve.llm.finding_guard import apply_ontology_guard
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
 from phentrieve.llm.types import LLMPhenotype
 
@@ -128,20 +129,12 @@ def test_guard_counts_drops_across_proband_family_and_other(monkeypatch):
     keep = LLMPhenotype(term_id="HP:9000002", label="term-b")
     drop = LLMPhenotype(term_id="HP:9000001", label="term-a")
 
-    *guarded, dropped = TwoPhaseLLMPipeline._apply_ontology_guard(
-        [keep, drop], [drop], []
-    )
+    *guarded, dropped = apply_ontology_guard([keep, drop], [drop], [])
     proband, family, other = guarded
 
     assert [t.term_id for t in proband] == ["HP:9000002"]
     assert family == [] and other == []
     assert dropped == 2
-
-
-def test_guard_reports_unavailable_graph(monkeypatch):
-    _guard_with_map(monkeypatch, {})
-
-    assert ontology_guard.guard_available() is False
 
 
 def test_missing_db_is_logged_as_error_once(monkeypatch, tmp_path, caplog):

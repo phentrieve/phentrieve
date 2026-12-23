@@ -11,6 +11,11 @@ from rich.table import Table
 
 from phentrieve.benchmark.extraction_cli import app as extraction_app
 from phentrieve.benchmark.llm_cli import app as llm_app
+from phentrieve.config import (
+    DEFAULT_AGGREGATION_STRATEGY,
+    DEFAULT_SIMILARITY_FORMULA,
+    DEFAULT_SIMILARITY_THRESHOLD,
+)
 from phentrieve.retrieval.aggregation import AggregationStrategy
 
 _AGGREGATION_STRATEGY_CHOICES = ", ".join(
@@ -53,7 +58,7 @@ def run_benchmarks(
     ] = False,
     similarity_threshold: Annotated[
         float, typer.Option("--similarity-threshold", help="Minimum similarity score")
-    ] = 0.1,
+    ] = DEFAULT_SIMILARITY_THRESHOLD,
     cpu: Annotated[
         bool, typer.Option("--cpu", help="Force CPU usage even if GPU is available")
     ] = False,
@@ -86,7 +91,11 @@ def run_benchmarks(
         ),
     ] = False,
     create_sample: Annotated[
-        bool, typer.Option("--create-sample", help="Create a sample test dataset")
+        bool,
+        typer.Option(
+            "--create-sample",
+            help="Create a sample dataset if the test file does not exist",
+        ),
     ] = False,
     trust_remote_code: Annotated[
         bool,
@@ -100,14 +109,18 @@ def run_benchmarks(
             "--similarity-formula",
             help="Formula for similarity calculation (hybrid or simple_resnik_like)",
         ),
-    ] = "hybrid",
+    ] = DEFAULT_SIMILARITY_FORMULA,
     multi_vector: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--multi-vector",
-            help="Use multi-vector index with component-level aggregation",
+            "--multi-vector/--no-multi-vector",
+            help=(
+                "Benchmark the multi-vector index with component-level aggregation, "
+                "or the single-vector index. Default: the configured type if it is "
+                "installed for the model, otherwise the other one"
+            ),
         ),
-    ] = False,
+    ] = None,
     aggregation_strategy: Annotated[
         str,
         typer.Option(
@@ -115,7 +128,7 @@ def run_benchmarks(
             "-A",
             help=f"Multi-vector aggregation strategy: {_AGGREGATION_STRATEGY_CHOICES}",
         ),
-    ] = "label_synonyms_max",
+    ] = DEFAULT_AGGREGATION_STRATEGY,
     debug: Annotated[
         bool, typer.Option("--debug", help="Enable debug logging")
     ] = False,
@@ -181,7 +194,23 @@ def run_benchmarks(
         for result in completed_results:
             if result.get("run_dir"):
                 typer.echo(f"Results: {result['run_dir']}")
-        if isinstance(results, list):
+        incomplete = [
+            result
+            for result in completed_results
+            if result.get("status", "complete") != "complete"
+        ]
+        for result in incomplete:
+            _report_incomplete_benchmark(
+                result, str(result.get("model_name", "unknown model"))
+            )
+        if incomplete:
+            typer.echo(
+                f"{len(completed_results) - len(incomplete)} of "
+                f"{len(completed_results)} benchmarks completed."
+            )
+            if any(result["status"] == "failed" for result in incomplete):
+                raise typer.Exit(code=1)
+        elif isinstance(results, list):
             typer.secho(
                 f"Benchmark completed successfully for {len(results)} models!",
                 fg=typer.colors.GREEN,
@@ -194,6 +223,19 @@ def run_benchmarks(
             fg=typer.colors.RED,
         )
         raise typer.Exit(code=1)
+
+
+def _report_incomplete_benchmark(result: dict, name: str) -> None:
+    """Tell why the result of a benchmark is failed or partial."""
+    if "error" in result:
+        message = f"Benchmark of {name} failed: {result['error']}"
+    else:
+        message = (
+            f"Benchmark of {name} is {result['status']}: "
+            f"{result.get('failed_cases', 'unknown number of')} case(s) failed. "
+            "Its scores are not comparable to complete runs."
+        )
+    typer.secho(message, fg=typer.colors.YELLOW, err=True)
 
 
 @app.command("compare")
@@ -342,7 +384,7 @@ def compare_vector_modes(
     ] = None,
     similarity_threshold: Annotated[
         float, typer.Option("--similarity-threshold", help="Minimum similarity score")
-    ] = 0.1,
+    ] = DEFAULT_SIMILARITY_THRESHOLD,
     cpu: Annotated[
         bool, typer.Option("--cpu", help="Force CPU usage even if GPU is available")
     ] = False,
@@ -411,6 +453,7 @@ def compare_vector_modes(
     # Build base kwargs
     base_kwargs: dict = {
         "similarity_threshold": similarity_threshold,
+        "similarity_formula": DEFAULT_SIMILARITY_FORMULA,
         "cpu": cpu,
         "debug": debug,
     }
@@ -420,6 +463,29 @@ def compare_vector_modes(
         base_kwargs["model_name"] = model_name
 
     results_collection: list[dict] = []
+    failed_modes: list[str] = []
+    partial_modes: list[str] = []
+
+    def collect(result: dict | list | None, mode: str, strategy: str) -> None:
+        """Keep a scored result; remember the modes that failed or are partial."""
+        name = mode if mode == "single-vector" else f"{mode} ({strategy})"
+        if isinstance(result, list):
+            result = result[0] if result else None
+        status = result.get("status", "complete") if result else "failed"
+        if result and status != "complete":
+            _report_incomplete_benchmark(result, name)
+        if not result or status == "failed":
+            failed_modes.append(name)
+            console.print(f"[red]✗ {name} benchmark failed[/red]")
+            return
+        result["benchmark_mode"] = mode
+        result["aggregation_strategy"] = strategy
+        results_collection.append(result)
+        if status == "complete":
+            console.print(f"[green]✓ {name} complete[/green]")
+        else:
+            partial_modes.append(name)
+            console.print(f"[yellow]! {name} is {status}[/yellow]")
 
     # Run single-vector benchmark if requested
     if include_single:
@@ -429,15 +495,7 @@ def compare_vector_modes(
                 **base_kwargs,
                 multi_vector=False,
             )
-        if single_result:
-            if isinstance(single_result, list):
-                single_result = single_result[0]
-            single_result["benchmark_mode"] = "single-vector"
-            single_result["aggregation_strategy"] = "-"
-            results_collection.append(single_result)
-            console.print("[green]✓ Single-vector complete[/green]")
-        else:
-            console.print("[red]✗ Single-vector benchmark failed[/red]")
+        collect(single_result, "single-vector", "-")
 
     # Run multi-vector benchmarks for each strategy
     for strategy in strategy_list:
@@ -450,15 +508,7 @@ def compare_vector_modes(
                 multi_vector=True,
                 aggregation_strategy=strategy,
             )
-        if multi_result:
-            if isinstance(multi_result, list):
-                multi_result = multi_result[0]
-            multi_result["benchmark_mode"] = "multi-vector"
-            multi_result["aggregation_strategy"] = strategy
-            results_collection.append(multi_result)
-            console.print(f"[green]✓ Multi-vector ({strategy}) complete[/green]")
-        else:
-            console.print(f"[red]✗ Multi-vector ({strategy}) benchmark failed[/red]")
+        collect(multi_result, "multi-vector", strategy)
 
     console.print()
 
@@ -472,6 +522,21 @@ def compare_vector_modes(
     # Save comparison results
     _save_vector_comparison(results_collection, test_file)
 
+    if failed_modes:
+        typer.secho(
+            f"\nThe comparison is missing failed modes: {', '.join(failed_modes)}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if partial_modes:
+        typer.secho(
+            "\nThe comparison contains partial results that are not comparable: "
+            f"{', '.join(partial_modes)}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        return
     typer.secho("\nComparison completed successfully!", fg=typer.colors.GREEN)
 
 
@@ -500,7 +565,8 @@ def _display_vector_comparison(results: list[dict]) -> None:
         hr3 = result.get("avg_hit_rate_dense@3", 0)
         hr5 = result.get("avg_hit_rate_dense@5", 0)
         hr10 = result.get("avg_hit_rate_dense@10", 0)
-        ont_sim = result.get("avg_max_ont_similarity_dense@1", 0)
+        # Absent when the HPO graph data needed to compute it is missing
+        ont_sim = result.get("avg_max_ont_similarity_dense@1")
 
         # Highlight best MRR
         mrr_str = (
@@ -515,7 +581,7 @@ def _display_vector_comparison(results: list[dict]) -> None:
             f"{hr3:.4f}",
             f"{hr5:.4f}",
             f"{hr10:.4f}",
-            f"{ont_sim:.4f}",
+            "n/a" if ont_sim is None else f"{ont_sim:.4f}",
         )
 
     console.print(table)
@@ -561,6 +627,8 @@ def _save_vector_comparison(results: list[dict], test_file: str | None) -> None:
                 "mode": r.get("benchmark_mode"),
                 "strategy": r.get("aggregation_strategy"),
                 "model": r.get("model_name"),
+                "status": r.get("status", "complete"),
+                "failed_cases": r.get("failed_cases", 0),
                 "metrics": {
                     "mrr": r.get("avg_mrr_dense"),
                     "hit_rate@1": r.get("avg_hit_rate_dense@1"),

@@ -21,13 +21,12 @@ from phentrieve.config import DEFAULT_MODEL
 from phentrieve.data_processing.bundle_downloader import BundleAsset, download_bundle
 from phentrieve.data_processing.bundle_packager import extract_bundle
 from phentrieve.evaluation.metrics import (
-    average_max_similarity,
     average_precision_at_k,
     ndcg_at_k,
     precision_at_k,
 )
-from phentrieve.evaluation.statistics import paired_bootstrap_test
-from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
+from phentrieve.evaluation.statistics import paired_permutation_test
+from phentrieve.llm.phase1_dedup import deduplicate_phase1_extractions
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_mapping_prompt,
@@ -215,7 +214,7 @@ def test_phase1_dedup_preserves_negated_qualifier() -> None:
             "negated_qualifier": "without fever",
         },
     ]
-    deduped = TwoPhaseLLMPipeline._deduplicate_phase1_extractions(items)
+    deduped = deduplicate_phase1_extractions(items)
     assert len(deduped) == 1
     assert deduped[0]["negated_qualifier"] == "without fever"
 
@@ -364,14 +363,14 @@ def test_adaptive_rechunker_skips_reverted_parent_on_depth_2(monkeypatch) -> Non
     )
     monkeypatch.setattr(
         "phentrieve.retrieval.adaptive_rechunker.subdivide_parent_chunk",
-        lambda parent, lang, cfg, depth: [
+        lambda parent, lang, cfg, depth, pipeline: [
             {"text": f"{parent['text']} part1", "status": "affirmed"},
             {"text": f"{parent['text']} part2", "status": "affirmed"},
         ],
     )
     monkeypatch.setattr(
-        "phentrieve.retrieval.adaptive_rechunker._aggregate",
-        lambda *a, **kw: SimpleNamespace(aggregated_results=[], chunk_results=[]),
+        "phentrieve.retrieval.adaptive_rechunker._match_chunks",
+        lambda *a, **kw: [],
     )
 
     chunks = [
@@ -402,8 +401,6 @@ def test_adaptive_rechunker_skips_reverted_parent_on_depth_2(monkeypatch) -> Non
         num_results_per_chunk=5,
         chunk_retrieval_threshold=0.5,
         language="en",
-        min_confidence_for_aggregated=0.5,
-        include_details=False,
         config=AdaptiveRechunkingConfig(
             enabled=True, max_depth=2, score_improvement_gate=0.1
         ),
@@ -485,8 +482,8 @@ def test_pre_verification_reclaim_revokes_previous_verify_token(tmp_path: Path) 
         user_id=user.id,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    store.revoke_tokens_for_user(user.id)
-    assert store.consume_token("tok_old", purpose="verify") is None
+    assert store.reclaim_unverified_user(user.id, "hash2") is True
+    assert store.verify_user_with_token("tok_old") is False
 
 
 def test_ir_metrics_bound_on_duplicate_and_empty_inputs() -> None:
@@ -498,7 +495,6 @@ def test_ir_metrics_bound_on_duplicate_and_empty_inputs() -> None:
     assert ndcg_at_k(dup_results, ["HP:0001250"], k=5) <= 1.0
     assert average_precision_at_k(dup_results, ["HP:0001250"], k=5) <= 1.0
     assert precision_at_k(dup_results, ["HP:0001250"], k=0) == 0.0
-    assert average_max_similarity([], ["HP:0001250"]) == 0.0
 
 
 def test_dag_shortest_path_non_negative_and_resnik_top_k_matches_brute_force() -> None:
@@ -529,14 +525,15 @@ def test_dag_shortest_path_non_negative_and_resnik_top_k_matches_brute_force() -
     assert fast == brute
 
 
-def test_paired_bootstrap_does_not_return_zero_or_mutate_global_rng() -> None:
+def test_paired_test_does_not_return_zero_or_mutate_global_rng() -> None:
     np.random.seed(12345)
     before = np.random.get_state()[1].copy()
-    p, sig = paired_bootstrap_test([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], n_bootstrap=500)
+    result = paired_permutation_test([1.0] * 20, [0.0] * 20, n_permutations=500)
     after = np.random.get_state()[1]
     assert np.array_equal(before, after)
-    assert p > 0.0
-    assert sig is True
+    assert result.p_value is not None
+    assert result.p_value > 0.0
+    assert result.significant is True
 
 
 # ---------------------------------------------------------------------------
@@ -680,38 +677,47 @@ async def test_mcp_run_inference_in_thread_timeout_returns_promptly_and_sets_can
     None
 ):
     import threading
-    import time
 
     from api.services.text_processing_execution import run_inference_in_thread
 
     release = threading.Event()
+    worker_done = threading.Event()
     cancel = threading.Event()
 
     def _slow() -> None:
-        release.wait(timeout=2.0)
+        release.wait(timeout=10.0)
+        worker_done.set()
 
-    t0 = time.monotonic()
-    with pytest.raises(TimeoutError):
-        await run_inference_in_thread(_slow, timeout_seconds=0.1, cancel_event=cancel)
-    elapsed = time.monotonic() - t0
-    release.set()
-
-    assert elapsed < 0.5
-    assert cancel.is_set()
+    try:
+        with pytest.raises(TimeoutError):
+            await run_inference_in_thread(
+                _slow, timeout_seconds=0.1, cancel_event=cancel
+            )
+        # The call came back although its worker is still blocked.
+        assert not worker_done.is_set()
+        assert cancel.is_set()
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
 async def test_mcp_diagnostics_does_not_leak_cross_user_value_error_text() -> None:
-    from api.mcp.envelope import get_recent_errors, run_mcp_tool
+    from api.mcp.envelope import McpToolError, get_recent_errors, run_mcp_tool
 
-    async def _bad_input():
-        raise ValueError("Invalid language for Patient John SecretDoe")
+    text = "Invalid language for Patient John SecretDoe"
+    for exc, code in (
+        (McpToolError("invalid_input", text), "invalid_input"),
+        (ValueError(text), "internal"),  # not raised as an input error
+    ):
 
-    result = await run_mcp_tool("extract_hpo_terms", _bad_input)
-    assert result.structured_content["error_code"] == "invalid_input"
-    recent = get_recent_errors()
-    assert recent
-    assert "SecretDoe" not in recent[-1]["message"]
+        async def _fails(exc: Exception = exc) -> None:
+            raise exc
+
+        result = await run_mcp_tool("extract_hpo_terms", _fails)
+        assert result.structured_content["error_code"] == code
+        recent = get_recent_errors()
+        assert recent
+        assert "SecretDoe" not in str(recent[-1])
 
 
 def test_mcp_lca_details_never_returns_zero_for_distinct_terms() -> None:

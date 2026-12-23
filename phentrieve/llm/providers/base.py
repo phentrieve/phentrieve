@@ -6,11 +6,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from random import SystemRandom
-from threading import local
+from threading import Event, local
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from phentrieve.llm.config import (
     DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER,
@@ -21,6 +21,11 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_STRUCTURED_RETRY_TOKEN_MULTIPLIER,
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
+)
+from phentrieve.llm.pipeline_retry import (
+    LLMRequestCancelledError,
+    LLMStructuredRefusalError,
+    is_invalid_json_error,
 )
 from phentrieve.llm.types import LLMResponse
 
@@ -71,16 +76,34 @@ def is_output_truncation_finish_reason(finish_reason: str | None) -> bool:
     return normalized in _OUTPUT_TRUNCATION_FINISH_REASONS
 
 
+def _may_have_generated(exc: Exception, status_code: Any) -> bool:
+    """Whether a failed request can still have cost a generation.
+
+    A rejected request (HTTP error status) or a failed connection has not. After
+    a read timeout the provider may have finished the work, so that counts.
+    """
+    if isinstance(status_code, int):
+        return status_code < 400
+    names = [cls.__name__ for cls in type(exc).__mro__]
+    return any("Timeout" in name for name in names) and not any(
+        name in {"ConnectTimeout", "PoolTimeout"} for name in names
+    )
+
+
 class LLMProvider(ABC):
     provider_name: str = ""
     model_name: str = ""
     temperature: float = DEFAULT_PROVIDER_TEMPERATURE
+    # Set by the caller to abandon the work: no new attempt starts and a running
+    # backoff ends with ``LLMRequestCancelledError`` once the event is set.
+    cancel_event: Event | None = None
 
     def __init__(self) -> None:
         self._thread_state = local()
         self.last_usage = {}
         self.last_finish_reason = None
         self.last_request_count = 0
+        self.last_call_billable = False
         self.last_structured_payload = None
         self.structured_retries = DEFAULT_PROVIDER_STRUCTURED_RETRIES
         self.structured_retry_token_multiplier = (
@@ -117,6 +140,15 @@ class LLMProvider(ABC):
     @last_request_count.setter
     def last_request_count(self, value: int) -> None:
         self._thread_state.last_request_count = int(value or 0)
+
+    @property
+    def last_call_billable(self) -> bool:
+        """Whether the last structured call got a response (or timed out)."""
+        return bool(getattr(self._thread_state, "last_call_billable", False))
+
+    @last_call_billable.setter
+    def last_call_billable(self, value: bool) -> None:
+        self._thread_state.last_call_billable = value
 
     @property
     def last_structured_payload(self) -> dict[str, Any] | None:
@@ -167,6 +199,7 @@ class LLMProvider(ABC):
         self.last_usage = {}
         self.last_finish_reason = None
         self.last_request_count = 0
+        self.last_call_billable = False
         self.last_structured_payload = None
 
         for attempt in range(1, structured_retries + 2):
@@ -217,7 +250,7 @@ class LLMProvider(ABC):
                     attempt,
                     structured_retries + 1,
                     self.last_finish_reason,
-                    exc,
+                    type(exc).__name__,
                 )
                 current_output_tokens = next_output_tokens
 
@@ -256,7 +289,13 @@ class LLMProvider(ABC):
         finish_reason = extractor(response)
         return str(finish_reason) if finish_reason is not None else None
 
-    def _is_retryable_structured_error(self, exc: Exception) -> bool:
+    @staticmethod
+    def _is_retryable_structured_error(exc: Exception) -> bool:
+        if isinstance(exc, LLMStructuredRefusalError):
+            return False
+        if isinstance(exc, ValidationError):
+            # Its text quotes the response, so only the error types count.
+            return is_invalid_json_error(exc)
         message = str(exc).lower()
         if any(
             token in message
@@ -320,14 +359,28 @@ class LLMProvider(ABC):
             return status_code
 
         extract_status = status_code_fn or _default_extract_status
-        do_sleep = sleep_fn or time.sleep
+        cancel_event = self.cancel_event
+        # Waiting on the event ends the backoff as soon as the caller cancels.
+        do_sleep = (
+            cancel_event.wait if cancel_event is not None else sleep_fn or time.sleep
+        )
         for attempt in range(1, self.transient_retries + 2):
+            if cancel_event is not None and cancel_event.is_set():
+                self.last_request_count += request_count
+                raise LLMRequestCancelledError("LLM request cancelled by caller")
             try:
                 request_count += 1
-                return call(), request_count
+                response = call()
+                self.last_call_billable = True
+                return response, request_count
             except catch_exceptions as exc:
                 last_exception = exc
+                if _may_have_generated(exc, extract_status(exc)):
+                    self.last_call_billable = True
                 if attempt > self.transient_retries or not is_retryable(exc):
+                    # The caller gets no count from a raise; keep the sent
+                    # requests visible in the accounting.
+                    self.last_request_count += request_count
                     raise
                 delay_seconds = compute_delay(attempt)
                 context_prefix = f"{extra_context} " if extra_context else ""
@@ -341,7 +394,7 @@ class LLMProvider(ABC):
                     self.model_name,
                     extract_status(exc),
                     delay_seconds,
-                    exc,
+                    type(exc).__name__,
                 )
                 do_sleep(delay_seconds)
 

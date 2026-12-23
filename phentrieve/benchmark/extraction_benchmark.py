@@ -21,13 +21,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from phentrieve.assertion_vocab import is_excluded
+from phentrieve.benchmark.comparability import (
+    SCORING_CONTRACT,
+    documents_sha256,
+    gold_sha256,
+)
 from phentrieve.benchmark.data_loader import (
     ASSERTION_STATUS_MAP,
+    HPOIdentifierMap,
+    canonicalize_document_gold,
     load_benchmark_data,
+    load_hpo_identifier_map,
     parse_gold_terms,
 )
 from phentrieve.benchmark.result_store import (
     RunLayout,
+    reset_run_artifacts,
     sha256_path,
     write_json,
     write_jsonl,
@@ -45,6 +55,8 @@ from phentrieve.evaluation.extraction_metrics import (
     CorpusMetrics,
     ExtractionResult,
     OntologyAwareCorpusMetrics,
+    _doc_metrics,
+    normalize_for_scoring,
     serialize_ontology_metrics,
 )
 from phentrieve.retrieval.model_policy import lookup_release_model_spec
@@ -82,6 +94,40 @@ class ExtractionConfig:
     ontology_aware_metrics: bool = False
     ontology_semantic_floor: float = 0.30
     ontology_similarity_formula: str = "hybrid"
+
+    def validate(self) -> None:
+        """Reject settings that could only fail after all documents were processed."""
+        if self.averaging not in {"micro", "macro", "weighted"}:
+            raise ValueError(
+                f"Unknown averaging strategy: {self.averaging!r} "
+                "(expected micro|macro|weighted)"
+            )
+        normalize_for_scoring([], self.scoring_mode)
+        if self.bootstrap_ci and self.bootstrap_samples < 1:
+            raise ValueError(
+                f"bootstrap_samples must be at least 1, got {self.bootstrap_samples}"
+            )
+        if self.ontology_aware_metrics:
+            _build_ontology_credit_config(self)
+
+
+class ExtractionSetupError(RuntimeError):
+    """The model, index or pipeline cannot be loaded, so no document can succeed."""
+
+
+def _pipeline_assertion(term: dict[str, Any]) -> str | None:
+    """Return the scored assertion of one aggregated pipeline term.
+
+    ``None`` means that the term is not scored: a relative who does NOT have the
+    phenotype is neither a family-history finding nor a statement about the patient.
+    """
+    from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+    status = term.get("status", term.get("assertion_status", "affirmed"))
+    if term.get("experiencer") == FAMILY_EXPERIENCER:
+        return None if is_excluded(status) else "FAMILY_HISTORY"
+    # An unrecognized status is not evidence that the finding is present.
+    return ASSERTION_STATUS_MAP.get(status, "UNCERTAIN")
 
 
 def _build_ontology_credit_config(config: ExtractionConfig) -> OntologyCreditConfig:
@@ -179,9 +225,14 @@ class HPOExtractor:
             orchestrate_hpo_extraction,
         )
 
-        self._lazy_init()
+        try:
+            self._lazy_init()
+        except Exception as exc:
+            raise ExtractionSetupError(
+                f"Failed to load model '{self.config.model_name}' for extraction: {exc}"
+            ) from exc
         if self._pipeline is None or self._retriever is None:
-            raise RuntimeError(
+            raise ExtractionSetupError(
                 f"Failed to initialize extraction components for model "
                 f"'{self.config.model_name}'. Ensure the ChromaDB index exists "
                 f"and the embedding model is available."
@@ -256,15 +307,12 @@ class HPOExtractor:
             for term in family_results:
                 term["experiencer"] = FAMILY_EXPERIENCER
 
-        # Convert to (hpo_id, assertion) tuples using module-level mapping
-        results = []
-        for term in aggregated_results:
-            hpo_id = term["id"]
-            status = term.get("status", term.get("assertion_status", "affirmed"))
-            assertion = ASSERTION_STATUS_MAP.get(status, "PRESENT")
-            results.append((hpo_id, assertion))
-        for term in family_results:
-            results.append((term["id"], "FAMILY_HISTORY"))
+        # Unscored terms stay in the details, so the analysis can explain them.
+        results = [
+            (term["id"], assertion)
+            for term in [*aggregated_results, *family_results]
+            if (assertion := _pipeline_assertion(term)) is not None
+        ]
 
         # Build details for analysis
         details = {
@@ -312,6 +360,7 @@ class ExtractionBenchmark:
             for key, value in config_overrides.items():
                 if hasattr(config, key):
                     setattr(config, key, value)
+        config.validate()
 
         ontology_config = None
         if config.ontology_aware_metrics:
@@ -323,30 +372,45 @@ class ExtractionBenchmark:
 
         # Load test data
         test_data = self._load_test_data(test_file, config)
+        identifiers = load_hpo_identifier_map()
+        documents, gold_canonicalization = canonicalize_document_gold(
+            test_data["documents"], identifiers
+        )
 
         # Process each document
         results: list[ExtractionResult] = []
         detailed_results: list[dict[str, Any]] = []
         canonical_details: dict[str, dict[str, Any]] = {}
-        total_docs = len(test_data["documents"])
+        total_docs = len(documents)
+        failures: list[dict[str, str]] = []
         benchmark_start = time.perf_counter()
 
-        for idx, doc in enumerate(test_data["documents"]):
+        for idx, doc in enumerate(documents):
             logger.info(f"Processing document {idx + 1}/{total_docs}: {doc['id']}")
 
             # Extract HPO terms (with details only if detailed_output enabled)
             document_start = time.perf_counter()
-            if config.detailed_output or run_layout is not None:
-                extracted, extraction_details = self.extractor.extract_with_details(
-                    doc["text"]
-                )
-            else:
-                extracted = self.extractor.extract(doc["text"])
-                extraction_details = {}
+            extracted: list[tuple[str, str]] = []
+            extraction_details: dict[str, Any] = {}
+            error: dict[str, str] | None = None
+            try:
+                if config.detailed_output or run_layout is not None:
+                    extracted, extraction_details = self.extractor.extract_with_details(
+                        doc["text"]
+                    )
+                else:
+                    extracted = self.extractor.extract(doc["text"])
+            except ExtractionSetupError:
+                raise
+            except Exception as exc:
+                logger.exception("Extraction failed for document %s", doc["id"])
+                error = {"type": type(exc).__name__, "message": str(exc)}
+                failures.append(error)
             canonical_details[str(doc["id"])] = {
                 "document": doc,
                 "details": extraction_details,
                 "elapsed_seconds": time.perf_counter() - document_start,
+                "error": error,
             }
 
             # Parse gold standard
@@ -355,18 +419,26 @@ class ExtractionBenchmark:
             results.append(
                 ExtractionResult(
                     doc_id=doc["id"],
-                    predicted=extracted,
+                    predicted=[
+                        (identifiers.canonical(hpo_id), assertion)
+                        for hpo_id, assertion in extracted
+                    ],
                     gold=gold,
+                    complete=error is None,
                 )
             )
 
-        from phentrieve.evaluation.extraction_metrics import normalize_for_scoring
+        if failures and len(failures) == total_docs:
+            raise RuntimeError(
+                f"Extraction failed for all {total_docs} documents; first error: "
+                f"{failures[0]['type']}: {failures[0]['message']}"
+            )
 
         results = normalize_for_scoring(results, config.scoring_mode)
         if not config.include_assertions:
             results = [
-                ExtractionResult(
-                    doc_id=r.doc_id,
+                dataclass_replace(
+                    r,
                     predicted=[
                         (hid, "PRESENT")
                         for hid in dict.fromkeys(h for h, _ in r.predicted)
@@ -390,6 +462,7 @@ class ExtractionBenchmark:
                         gold_terms=doc["gold_hpo_terms"],
                         extraction_details=captured["details"],
                         gold_pairs=scored.gold,
+                        complete=scored.complete,
                     )
                 )
 
@@ -424,15 +497,32 @@ class ExtractionBenchmark:
                 ontology_metrics=ontology_metrics,
             )
 
+        if run_layout is not None and run_layout.preexisting:
+            # Drop the previous run's files only now that there is a new result.
+            reset_run_artifacts(run_layout)
+
+        dataset_metadata = test_data.get("metadata", {})
         # Save results (pass detailed_results only if enabled)
         summary = self._save_results(
             results,
             metrics,
             output_dir,
-            test_data.get("metadata", {}),
+            dataset_metadata,
             config,
             ontology_metrics,
             detailed_results if config.detailed_output else None,
+            scoring={
+                "scoring_contract": SCORING_CONTRACT,
+                "scoring_mode": config.scoring_mode,
+                "include_assertions": config.include_assertions,
+                "dataset_name": dataset_metadata.get("dataset_name", config.dataset),
+                "dataset_sha256": documents_sha256(test_data["documents"]),
+                "gold_sha256": gold_sha256(documents),
+                "gold_canonicalization": gold_canonicalization,
+                "num_documents": total_docs,
+                "failed_documents": len(failures),
+                "status": "partial" if failures else "complete",
+            },
         )
 
         if run_layout is not None:
@@ -441,10 +531,11 @@ class ExtractionBenchmark:
                 results=results,
                 summary=summary,
                 config=config,
-                dataset_metadata=test_data.get("metadata", {}),
+                dataset_metadata=dataset_metadata,
                 canonical_details=canonical_details,
                 elapsed_seconds=time.perf_counter() - benchmark_start,
                 test_file=test_file,
+                identifiers=identifiers,
             )
 
         return metrics
@@ -502,6 +593,7 @@ class ExtractionBenchmark:
         gold_terms: list[dict],
         extraction_details: dict[str, Any],
         gold_pairs: list[tuple[str, str]] | None = None,
+        complete: bool = True,
     ) -> dict[str, Any]:
         """Build detailed analysis with TP/FP/FN breakdown for a document.
 
@@ -512,6 +604,7 @@ class ExtractionBenchmark:
             gold_terms: List of gold term dicts with id, label, assertion, evidence_spans
             extraction_details: Details from extract_with_details()
             gold_pairs: Optional normalized list of gold (hpo_id, assertion) tuples
+            complete: False when extraction of the document failed
 
         Returns:
             Detailed analysis dict with TP/FP/FN and chunk info
@@ -525,11 +618,21 @@ class ExtractionBenchmark:
         )
         gold_by_id = {term["id"]: term for term in gold_terms}
 
-        # Build aggregated results lookup
-        aggregated_by_id = {
-            term["id"]: term
+        # Build aggregated results lookup. One ID can carry two assertions, e.g.
+        # present in the patient and in a relative.
+        aggregated_by_pair: dict[tuple[str, str], dict[str, Any]] = {
+            (term["id"], assertion): term
             for term in extraction_details.get("aggregated_results", [])
+            if (assertion := _pipeline_assertion(term)) is not None
         }
+        aggregated_by_id: dict[str, dict[str, Any]] = {
+            hpo_id: term for (hpo_id, _), term in aggregated_by_pair.items()
+        }
+
+        def aggregated_term(hpo_id: str, assertion: str) -> dict[str, Any]:
+            return aggregated_by_pair.get(
+                (hpo_id, assertion), aggregated_by_id.get(hpo_id, {})
+            )
 
         # Use pipeline-provided positions if available, otherwise fall back to search
         chunk_positions: dict[int, tuple[int, int]] = {}
@@ -568,12 +671,20 @@ class ExtractionBenchmark:
         tp_pairs = predicted_set & gold_set
         fp_pairs = predicted_set - gold_set
         fn_pairs = gold_set - predicted_set
+        precision, recall, _, _ = _doc_metrics(
+            ExtractionResult(
+                doc_id=doc_id,
+                predicted=extracted,
+                gold=list(gold_set),
+                complete=complete,
+            )
+        )
 
         # Build detailed breakdowns
         true_positives = []
         for hpo_id, assertion in sorted(tp_pairs):
             gold_term = gold_by_id.get(hpo_id, {})
-            agg_term = aggregated_by_id.get(hpo_id, {})
+            agg_term = aggregated_term(hpo_id, assertion)
             # Find the chunks that matched this term
             chunk_results = extraction_details.get("chunk_results", [])
             matching_chunks = []
@@ -595,7 +706,7 @@ class ExtractionBenchmark:
 
         false_positives = []
         for hpo_id, assertion in sorted(fp_pairs):
-            agg_term = aggregated_by_id.get(hpo_id, {})
+            agg_term = aggregated_term(hpo_id, assertion)
             # Find the chunks that caused this false positive
             chunk_results = extraction_details.get("chunk_results", [])
             matching_chunks = []
@@ -648,8 +759,8 @@ class ExtractionBenchmark:
                 "true_positives": len(tp_pairs),
                 "false_positives": len(fp_pairs),
                 "false_negatives": len(fn_pairs),
-                "precision": len(tp_pairs) / len(predicted_set) if predicted_set else 0,
-                "recall": len(tp_pairs) / len(gold_set) if gold_set else 0,
+                "precision": precision,
+                "recall": recall,
             },
             "analysis": {
                 "true_positives": true_positives,
@@ -773,8 +884,14 @@ class ExtractionBenchmark:
         config: ExtractionConfig,
         ontology_metrics: OntologyAwareCorpusMetrics | None = None,
         detailed_results: list[dict[str, Any]] | None = None,
+        *,
+        scoring: dict[str, Any],
     ) -> dict[str, Any]:
-        """Save benchmark results to files."""
+        """Save benchmark results to files.
+
+        ``scoring`` identifies the scoring rules, dataset and gold; see
+        ``phentrieve.benchmark.comparability``.
+        """
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # Convert results to serializable format
@@ -783,6 +900,7 @@ class ExtractionBenchmark:
                 "doc_id": r.doc_id,
                 "predicted": r.predicted,
                 "gold": r.gold,
+                **({} if r.complete else {"complete": False}),
             }
             for r in results
         ]
@@ -809,6 +927,7 @@ class ExtractionBenchmark:
                             "multi_vector": config.multi_vector,
                         },
                         "dataset": dataset_metadata,
+                        "scoring": scoring,
                     },
                     "results": serializable_results,
                     "corpus_metrics": {
@@ -834,7 +953,7 @@ class ExtractionBenchmark:
         # Save summary metrics
         summary = {
             "model": self.model_name,
-            "scoring_mode": config.scoring_mode,
+            **scoring,
             "micro_f1": metrics.micro.get("f1", 0),
             "micro_precision": metrics.micro.get("precision", 0),
             "micro_recall": metrics.micro.get("recall", 0),
@@ -866,6 +985,7 @@ class ExtractionBenchmark:
         summary_file = output_dir / "extraction_summary.json"
         with open(summary_file, "w") as f:
             json.dump(summary, f, indent=2)
+            f.write("\n")
 
         # Save detailed analysis with chunks (NEW!)
         if detailed_results:
@@ -899,20 +1019,23 @@ class ExtractionBenchmark:
         canonical_details: dict[str, dict[str, Any]],
         elapsed_seconds: float,
         test_file: Path,
+        identifiers: HPOIdentifierMap | None = None,
     ) -> None:
         """Write analysis-first extraction artifacts for one structured run."""
         terms: list[dict[str, Any]] = []
         cases: list[dict[str, Any]] = []
         chunks: list[dict[str, Any]] = []
+        identifiers = identifiers or HPOIdentifierMap()
 
         for result in results:
             captured = canonical_details[str(result.doc_id)]
             document = captured["document"]
             details = captured["details"]
-            predicted = dict(result.predicted)
-            gold = dict(result.gold)
-            predicted_ids = set(predicted)
-            gold_ids = set(gold)
+            error = captured.get("error")
+            predicted_pairs = set(result.predicted)
+            gold_pairs = set(result.gold)
+            predicted_ids = {hpo_id for hpo_id, _ in predicted_pairs}
+            gold_ids = {hpo_id for hpo_id, _ in gold_pairs}
             raw_by_id: dict[str, dict[str, Any]] = {}
 
             processed_chunks = details.get("processed_chunks", [])
@@ -957,6 +1080,8 @@ class ExtractionBenchmark:
                     if "component_scores" in metadata:
                         candidate["component_scores"] = metadata["component_scores"]
                     candidates.append(candidate)
+                    # Diagnostics keep the index ID; joins use the scored one.
+                    hpo_id = identifiers.canonical(hpo_id)
                     previous = raw_by_id.get(hpo_id)
                     passed_any = bool(candidate["passes_threshold"])
                     used_any = bool(candidate["used_in_aggregation"])
@@ -990,34 +1115,56 @@ class ExtractionBenchmark:
                 str(term.get("id") or term.get("hpo_id") or ""): term.get("label", "")
                 for term in document.get("gold_hpo_terms", [])
             }
-            aggregated = {
-                str(term.get("id") or term.get("hpo_id") or ""): term
-                for term in details.get("aggregated_results", [])
-            }
-            pipeline_predicted_ids = set(aggregated)
-            strict_assertions = (
-                config.scoring_mode == "strict" and config.include_assertions
+            aggregated_by_id: dict[str, dict[str, Any]] = {}
+            aggregated_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+            unscored_ids: set[str] = set()
+            for term in details.get("aggregated_results", []):
+                hpo_id = identifiers.canonical(
+                    str(term.get("id") or term.get("hpo_id") or "")
+                )
+                pipeline_assertion = _pipeline_assertion(term)
+                if pipeline_assertion is None:
+                    unscored_ids.add(hpo_id)
+                    continue
+                aggregated_by_id[hpo_id] = term
+                aggregated_by_pair[(hpo_id, pipeline_assertion)] = term
+            pipeline_predicted_ids = set(aggregated_by_id)
+            # One row per scored (ID, assertion) pair, like the metrics count them,
+            # plus one row per retrieved ID that is neither gold nor predicted.
+            scored_pairs: set[tuple[str, str | None]] = {*gold_pairs, *predicted_pairs}
+            filtered_ids = (
+                (pipeline_predicted_ids | unscored_ids | set(raw_by_id))
+                - gold_ids
+                - predicted_ids
             )
-            for hpo_id in sorted(
-                gold_ids | predicted_ids | pipeline_predicted_ids | set(raw_by_id)
+            rows = scored_pairs | {(hpo_id, None) for hpo_id in filtered_ids}
+            for hpo_id, assertion in sorted(
+                rows, key=lambda row: (row[0], str(row[1]))
             ):
-                assertion_matches = (not strict_assertions) or gold.get(
-                    hpo_id
-                ) == predicted.get(hpo_id)
-                if hpo_id in gold_ids and hpo_id in predicted_ids and assertion_matches:
+                is_gold = (hpo_id, assertion) in gold_pairs
+                is_predicted = (hpo_id, assertion) in predicted_pairs
+                if is_gold and is_predicted:
                     outcome = "tp"
-                elif hpo_id in predicted_ids:
+                elif is_predicted:
                     outcome = "fp"
-                elif hpo_id in gold_ids:
+                elif is_gold:
                     outcome = "fn"
                 else:
                     outcome = "filtered"
                 raw = raw_by_id.get(hpo_id, {})
-                aggregate = aggregated.get(hpo_id, {})
-                if hpo_id in predicted_ids:
+                aggregate = aggregated_by_pair.get(
+                    (hpo_id, str(assertion)), aggregated_by_id.get(hpo_id, {})
+                )
+                if is_predicted:
                     filter_stage = None
+                elif error is not None:
+                    filter_stage = "extraction_failed"
+                elif hpo_id in predicted_ids:
+                    filter_stage = "assertion_mismatch"
                 elif hpo_id in pipeline_predicted_ids:
                     filter_stage = "scoring_mode"
+                elif hpo_id in unscored_ids:
+                    filter_stage = "excluded_in_relative"
                 elif raw.get("used_in_aggregation"):
                     filter_stage = "aggregation_confidence"
                 elif raw.get("passes_threshold"):
@@ -1026,9 +1173,6 @@ class ExtractionBenchmark:
                     filter_stage = "chunk_threshold"
                 else:
                     filter_stage = "not_retrieved"
-                pipeline_status = aggregate.get(
-                    "assertion_status", aggregate.get("status")
-                )
                 terms.append(
                     {
                         "doc_id": result.doc_id,
@@ -1038,16 +1182,15 @@ class ExtractionBenchmark:
                             aggregate.get("name", raw.get("label", "")),
                         ),
                         "outcome": outcome,
-                        "is_gold": hpo_id in gold_ids,
-                        "is_predicted": hpo_id in predicted_ids,
+                        "is_gold": is_gold,
+                        "is_predicted": is_predicted,
                         "is_pipeline_prediction": hpo_id in pipeline_predicted_ids,
-                        "is_evaluated_prediction": hpo_id in predicted_ids,
+                        "is_evaluated_prediction": is_predicted,
                         "filter_stage": filter_stage,
-                        "gold_assertion": gold.get(hpo_id),
-                        "predicted_assertion": predicted.get(hpo_id),
-                        "pipeline_assertion": ASSERTION_STATUS_MAP.get(
-                            str(pipeline_status),
-                            pipeline_status,
+                        "gold_assertion": assertion if is_gold else None,
+                        "predicted_assertion": assertion if is_predicted else None,
+                        "pipeline_assertion": (
+                            _pipeline_assertion(aggregate) if aggregate else None
                         ),
                         "rank": raw.get("rank"),
                         "raw_score": raw.get("score"),
@@ -1068,8 +1211,6 @@ class ExtractionBenchmark:
                     }
                 )
 
-            predicted_pairs = set(result.predicted)
-            gold_pairs = set(result.gold)
             tp = len(predicted_pairs & gold_pairs)
             fp = len(predicted_pairs - gold_pairs)
             fn = len(gold_pairs - predicted_pairs)
@@ -1082,9 +1223,11 @@ class ExtractionBenchmark:
                     "predicted_hpo_ids": sorted(predicted_ids),
                     "metrics": {"tp": tp, "fp": fp, "fn": fn},
                     "elapsed_seconds": captured["elapsed_seconds"],
-                    "status": "complete",
+                    "status": "complete" if error is None else "failed",
+                    **({} if error is None else {"error": error}),
                 }
             )
+        failed_cases = sum(case["status"] == "failed" for case in cases)
 
         canonical_summary = {
             **summary,
@@ -1100,7 +1243,7 @@ class ExtractionBenchmark:
         write_manifest(
             run_layout,
             {
-                "status": "complete",
+                "status": "partial" if failed_cases else "complete",
                 "elapsed_seconds": elapsed_seconds,
                 "dataset": {
                     **dataset_metadata,
@@ -1119,6 +1262,7 @@ class ExtractionBenchmark:
                 },
                 "counts": {
                     "documents": len(cases),
+                    "failed": failed_cases,
                     "terms": len(terms),
                     "chunks": len(chunks),
                 },
