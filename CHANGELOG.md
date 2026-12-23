@@ -18,6 +18,122 @@ together:
 
 ## [Unreleased]
 
+### Breaking
+
+- **Benchmark scores are not comparable with earlier versions** (scoring contract v3). Obsolete gold HPO IDs are mapped to active ones, unknown statuses count as uncertain, relatives' findings are scored, and gold without assertions is scored as present-only. `compare` and `assert-no-regression` refuse incomparable runs unless `--allow-incomparable` is given. The committed baselines were regenerated.
+- `text process --output-format json_lines`: the key of a chunk record is `chunk_results` instead of `aggregated_hpo_terms`.
+- Multi-vector is the default index type of `index build`, `data download` and `data bundle create`; use `--no-multi-vector` for the other. Search commands and `benchmark run` fall back to the type that is installed.
+- Vector indexes are stored in `<data directory>/indexes`. Indexes in `~/.phentrieve/hpo_chroma_index` are still read, with a warning.
+- `phentrieve.yaml` is validated: invalid values stop commands with a message, unknown keys warn. `default_language` applies to short or ambiguous texts and no longer switches language detection off; use `--language` or a profile to force a language.
+- API: `/query` and `/diseases/rank` reject unknown fields, and `semantic_model_name` is limited to the models the server offers.
+- MCP `export_phenopacket` rejects unknown keys and contradictory assertion fields. `disease rank` rejects those contradictions and term-search output, and fails if an input has only findings of other people. A null or empty assertion counts as unknown and is neither exported nor scored.
+- Docker: a custom `BUNDLE_URL` requires `BUNDLE_SHA256`, and `sync_backups/` must not be a separate mount.
+- Opening an index with the encoder of another model raises an error. Release models load at their pinned revision by default.
+- Removed: `phentrieve.utils.load_translation_text`, `BundleManifest.verify_checksum`, `AdaptiveRechunkingResult.aggregated_results`, `local_match_threshold` of `TwoPhaseLLMPipeline`, `ToolExecutor.execute`, `LLMToolCall`, `LLMResponse.tool_calls`, the agentic judge prompts, and the unused `server:` block in `api.yaml`.
+
+### Security
+
+- Submitted text, LLM answers and account email addresses no longer appear in warning and error logs. Query strings are redacted from the API access log and the nginx logs, browsers no longer send them in the `Referer` header, and validation errors no longer return submitted values.
+- A session that is refreshing during a password reset no longer survives it.
+- The anonymous LLM quota counts IPv6 clients per /64 network.
+- transformers 5.25.0. Data bundles are verified by SHA-256 when an image is built.
+
+### Added
+
+- API: `PHENTRIEVE_MAX_CONCURRENT_QUERIES`, `PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS` and `PHENTRIEVE_SERVING_MODELS`.
+- MCP: `query_assertion_status` in search and `_meta.dropped_phenotypes` in exports.
+- REST `/query` and MCP search return `query_experiencer`, the person a query is about; REST Phenopacket export returns `dropped_phenotypes`, and REST chunk matches carry `assertion_status`.
+- `experiencer` on chunk matches when it is known, and `cancel_event` for the standard backend and LLM providers.
+- `config validate --strict`, `data download --force`, and a manifest for locally built indexes.
+- Weekly tests with real HPO data, weekly image rebuilds with current OS packages, policy tests on every pull request, `make test-policy` and `make compose-check`.
+
+### Changed
+
+- `data prepare` uses an existing `hp.json` and records the release it contains. It fetches a release only if the file is missing, `--force` is given or another `--hpo-version` is requested.
+- Installing a bundle is refused if it would delete another model's index, unless `--force` is given. Previous indexes of the same model move to `indexes.previous-<time>`.
+- LLM requests count towards the daily quota once the provider has answered, or if they time out or are cancelled during a call. Requests that the provider rejects are not counted.
+- Non-default multi-vector aggregation strategies score every vector of each candidate term. Scores are exact, but these queries take about four times as long on the ChromaDB backend.
+- Benchmark significance uses a paired permutation test and needs at least 6 documents.
+- MCP server faults return `internal` instead of `invalid_input`.
+- Frontend: conversation turns older than the last three are collapsed, which makes long conversations much faster.
+- Dependabot updates `uv.lock`.
+
+### Deprecated
+
+- `GET /api/v1/query/`; use POST, which keeps clinical text out of URLs.
+
+### Fixed
+
+#### Clinical text
+
+- Negation is no longer lost at line breaks in hard-wrapped notes; lists, headings and forms keep one finding per line.
+- Findings of patients are no longer filed as family history because a relative is mentioned (en, de, fr, es, nl).
+- Phenotypes defined by an absence ("no speech") are affirmed instead of excluded.
+- "Seizures: no", neither/nor, weder/noch, ni and "was not observed" are recognised as negations.
+- A normal finding no longer marks the abnormal finding next to it as normal.
+- Short notes are no longer read in the wrong language, which lost negations.
+- Adaptive re-chunking judges each part on its own, so a finding next to a negated one is not negated and relatives' findings stay out of the patient's terms.
+- Long paragraphs and long runs of spaces or digits no longer take quadratic time.
+
+#### Exports
+
+- Phenopacket, ontospan and MCP exports no longer treat unrecognised assertions, relatives' findings or string `excluded` flags as observed in the patient; omitted findings are listed.
+- A query about a relative is no longer exported as a finding of the patient.
+- `text process` and `text interactive` say which findings of other people they leave out, and interactive mode shows polarity and person.
+- MCP extracts trim evidence chunks before the findings of relatives and other people and always keep some of these, and export hints never pre-fill a partial term list.
+
+#### LLM backend
+
+- Findings that differ in site or context are no longer merged, and similarly spelled terms (hypo-/hyperkalemia) are not accepted without the mapping model.
+- Failed or timed-out text is retried at a size the provider can handle, and retries stop early when the provider is down.
+- Responses without the expected list are rejected instead of being read as "no findings"; results that lost information are flagged incomplete.
+- A negation no longer reaches later sentences or past "but".
+- Newer Claude models get enough output budget for thinking, and temperature is sent only to models that accept it.
+
+#### Retrieval
+
+- Closing a flat index during a query no longer crashes the process, and flat index export uses less memory and is safe across processes.
+- Queries are encoded with the retrieval model, not the chunking model.
+- Custom aggregation formulas with a bare `synonyms` use the best synonym score.
+
+#### CLI and data
+
+- `phentrieve index build` and `similarity calculate` work as documented.
+- Interrupting a bundle installation no longer destroys the installed index.
+- Phenopacket exports from `query` and `text interactive` include all segments and keep negation.
+- `disease rank` reads `text process` output and rejects unknown formats.
+
+#### API
+
+- A stale device no longer signs out other sessions after a password reset.
+- Several workers can open a new or older database at the same time.
+- Lone surrogates, undecodable bodies, non-ASCII CSRF tokens and out-of-range dates of birth return 4xx instead of 500.
+- A failed load of the default model is retried, and `/health/ready` reports `failed`.
+- Long documents no longer block `/query`, and `language=auto` is detected there.
+
+#### Benchmarks
+
+- A missing test file is an error, one failing document no longer discards a run, and models that could not be evaluated are named with exit code 1.
+- LLM benchmark checkpoints are appended instead of rewritten, and resuming no longer duplicates records.
+- HTML and LaTeX extraction reports contain results.
+
+#### Frontend
+
+- A term reported both present and negated is kept as one feature with a visible conflict note, also in exports. A finding corrected by hand keeps its status.
+- Pasted notes keep their line breaks, and typing no longer loses focus when the input switches to full text.
+- Collected phenotypes survive full storage and parallel tabs; failed saves are shown.
+- Local clinical data is wiped when another user signs in, and server errors no longer end the session.
+- Editing the history length no longer deletes turns while typing.
+- All mark colours are present in production builds, and remaining English labels are translated.
+
+#### Deployment
+
+- An interrupted or failed data update can no longer leave a Docker volume with mixed old and new data. Locally built indexes and indexes for another model are kept.
+- The API starts on volumes without file-lock support.
+- Image builds stop on failed steps and no longer reuse outdated OS packages.
+- `setup_phentrieve.sh` and `scripts/setup-docker-volumes.sh` work with the current Compose setup.
+- The `api` extra includes the authentication packages, and the documentation lists only existing commands.
+
 ## [0.38.0] — 2026-12-07 (CLI 0.38.0 / API 0.28.0 / Frontend 0.28.0)
 
 ### Added
