@@ -171,6 +171,7 @@ def test_empty_text_chunks_skips_query_call() -> None:
 
 def _legacy_add_negated_scope_candidates(
     retriever: Any,
+    text_chunks: list[str],
     all_query_results: list[dict[str, Any]],
     assertion_statuses: list[str | None] | None,
     chunk_negated_scope_texts: list[list[str]] | None,
@@ -178,7 +179,7 @@ def _legacy_add_negated_scope_candidates(
 ) -> list[dict[str, Any]]:
     """Legacy 2-call reference helper for parity testing against coalescing."""
     scopes = _collect_negated_scopes(
-        len(all_query_results),
+        text_chunks,
         assertion_statuses,
         chunk_negated_scope_texts,
     )
@@ -233,6 +234,7 @@ def test_coalesced_output_matches_legacy_two_call_path() -> None:
     )
     merged = _legacy_add_negated_scope_candidates(
         legacy_retriever,
+        text_chunks,
         primary,
         assertion_statuses,
         chunk_negated_scope_texts,
@@ -253,3 +255,19 @@ def test_coalesced_output_matches_legacy_two_call_path() -> None:
     assert coalesced.raw_query_results == legacy.raw_query_results
     assert coalesced.chunk_results == legacy.chunk_results
     assert coalesced.aggregated_results == legacy.aggregated_results
+
+
+def test_scope_search_stays_inside_the_chunk() -> None:
+    """The next chunks of a negated list are searched on their own."""
+    scopes = _collect_negated_scopes(
+        ["Severe scoliosis with no kyphosis", "lordosis", "evidence"],
+        ["negated", "negated", "negated"],
+        [["kyphosis, lordosis"], [], ["evidence of hearing loss"]],
+    )
+    assert scopes == {0: "kyphosis", 2: "evidence"}
+
+
+def test_scope_that_is_not_in_the_chunk_is_searched_as_a_whole() -> None:
+    assert _collect_negated_scopes(["Tremor"], ["negated"], [["seizures"]]) == {
+        0: "seizures"
+    }

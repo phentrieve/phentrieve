@@ -613,18 +613,6 @@ def _postposed_negations(text: str, language: str) -> list[int]:
     ]
 
 
-def is_about_relative(text: str, language: str) -> bool:
-    """True if ``text``, one sentence or query segment, is about a relative.
-
-    "Her brother has no seizures" is; "child of healthy parents with ataxia" and
-    "his mother noticed a ptosis" are about the patient.
-    """
-    language = normalize_language_code(language)
-    context = _SentenceContext(text, language, pseudo_cue_spans(text, language))
-    end = len(text.rstrip(" \t\r\n.!?;"))
-    return bool(context.family) and _is_about_relative(context, 0, end)
-
-
 def _split_where_reading_changes(chunk: str, language: str) -> list[str]:
     """Split a chunk that says one thing up to a comma and another behind it.
 

@@ -4,9 +4,9 @@ import re
 
 import pytest
 
+from phentrieve.retrieval.api_helpers import detect_query_experiencer
 from phentrieve.text_processing.config_resolver import KNOWN_CHUNK_STRATEGIES
 from phentrieve.text_processing.line_wrapping import join_wrapped_lines
-from phentrieve.text_processing.pipeline import is_about_relative
 from tests.unit.text_processing.assertion_corpus import CASES, PRESENT, Case
 from tests.unit.text_processing.assertion_corpus_eval import (
     corpus_pipeline,
@@ -185,5 +185,6 @@ def test_negation_ends_with_its_sentence(
         ("nl", "zijn broer heeft epilepsie", True),
     ],
 )
-def test_is_about_relative(language: str, text: str, expected: bool) -> None:
-    assert is_about_relative(text, language) is expected
+def test_query_is_about_relative(language: str, text: str, expected: bool) -> None:
+    owner = detect_query_experiencer(text, language)
+    assert owner == ("family_history" if expected else "proband")
