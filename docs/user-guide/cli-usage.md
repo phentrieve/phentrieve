@@ -52,9 +52,20 @@ phentrieve index build --model-name "FremyCompany/BioLORD-2023-M"
 # Build indexes for all supported models
 phentrieve index build --all-models
 
+# Build a single-vector index instead of the default multi-vector index
+phentrieve index build --no-multi-vector
+
 # Replace an existing index
 phentrieve index build --recreate
 ```
+
+Indexes are stored in `<data directory>/indexes` unless `PHENTRIEVE_INDEX_DIR` or
+`index_dir` in `phentrieve.yaml` names another directory. Earlier versions used
+`~/.phentrieve/hpo_chroma_index`; indexes there are still found, with a warning.
+
+`phentrieve data download` installs a multi-vector bundle if one is published for the
+model. It stops if that would delete other indexes in the data directory; pass `--force`
+to replace them.
 
 ### Interactive Querying
 
@@ -192,6 +203,7 @@ phentrieve benchmark run --model-name "FremyCompany/BioLORD-2023-M"
 - `--model-name`: Model to benchmark
 - `--test-file`: Path to test cases file
 - `--results-dir`: Directory to save benchmark results
+- `--no-multi-vector`: Benchmark the single-vector index
 - `--cpu`: Do not use the GPU, which is used automatically if available
 
 ## Getting Help

@@ -226,7 +226,7 @@ previous data to `sync_backups/`. See
 Use the CLI to create bundles for distribution:
 
 ```bash
-# Create bundle with BioLORD model
+# Create a multi-vector bundle (add --no-multi-vector for a single-vector bundle)
 phentrieve data bundle create --model "FremyCompany/BioLORD-2023-M" --output-dir ./bundles/
 
 # List available bundle configurations

@@ -264,7 +264,7 @@ benchmark-compare-vectors: ## Compare single-vector vs multi-vector with differe
 	phentrieve benchmark compare-vectors
 
 benchmark-single: ## Run benchmark with single-vector index
-	phentrieve benchmark run
+	phentrieve benchmark run --no-multi-vector
 
 benchmark-multi: ## Run benchmark with multi-vector index
 	phentrieve benchmark run --multi-vector
