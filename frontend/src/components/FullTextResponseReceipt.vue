@@ -212,7 +212,8 @@ const detailsByHpoId = computed(() => {
 
 const receiptMeta = computed(() => {
   const terms = phenotypes.value.length;
-  const chunks = props.item?.response?.processed_chunks?.length ?? 0;
+  const response = props.item?.response;
+  const chunks = response?.processed_chunks?.length ?? response?.processed_chunk_count ?? 0;
 
   if (chunks === 0 && typeof props.item?.query === 'string' && props.item.query.trim().length > 0) {
     return translate(

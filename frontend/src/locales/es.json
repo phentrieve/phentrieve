@@ -659,5 +659,9 @@
       "summary": "Top {shown} de {total} · HPO {hpo} · MONDO {mondo}",
       "attribution": "Fuentes: Human Phenotype Ontology · Orphanet (CC BY 4.0, modificado: combinado con anotaciones de OMIM) · MONDO (CC BY 4.0) · OMIM"
     }
+  },
+  "storageWarning": {
+    "title": "No guardado: el almacenamiento del navegador está lleno o bloqueado",
+    "text": "Los resultados recientes o los fenotipos recopilados se perderán al recargar o cerrar esta página. Exporte su colección o elimine entradas antiguas en la configuración de la conversación."
   }
 }

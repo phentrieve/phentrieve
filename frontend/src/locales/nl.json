@@ -659,5 +659,9 @@
       "summary": "Top {shown} van {total} · HPO {hpo} · MONDO {mondo}",
       "attribution": "Bronnen: Human Phenotype Ontology · Orphanet (CC BY 4.0, gewijzigd: samengevoegd met OMIM-annotaties) · MONDO (CC BY 4.0) · OMIM"
     }
+  },
+  "storageWarning": {
+    "title": "Niet opgeslagen: de browseropslag is vol of geblokkeerd",
+    "text": "Recente resultaten of verzamelde fenotypen gaan verloren als u deze pagina herlaadt of sluit. Exporteer uw verzameling of verwijder oudere beurten in de gespreksinstellingen."
   }
 }

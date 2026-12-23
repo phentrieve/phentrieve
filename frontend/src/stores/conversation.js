@@ -13,19 +13,18 @@ import { ref, computed } from 'vue';
 import { useFullTextCurationStore } from './fullTextCuration';
 import { useDiseaseRankingStore } from './diseaseRanking';
 import {
+  conversationPersistence,
+  HISTORY_KEY,
+  rawResponse,
+  REDACTED_QUERY_PLACEHOLDER,
+} from './conversationPersistence';
+import {
   disagreeingReports,
   isExcluded,
+  mergeReports,
   normalizeTemporality,
   reportsOf,
-  selectReport,
 } from '../utils/assertion';
-
-/**
- * Storage key for persistence - must match persist.key config
- * @private
- */
-const STORAGE_KEY = 'phentrieve-conversation';
-const REDACTED_QUERY_PLACEHOLDER = '[redacted]';
 
 /**
  * Check if there's persisted conversation data in localStorage
@@ -35,7 +34,7 @@ const REDACTED_QUERY_PLACEHOLDER = '[redacted]';
  */
 function hasPersistedData() {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(HISTORY_KEY);
     if (!stored) return false;
     const parsed = JSON.parse(stored);
     // Only show skeleton if there's actual conversation history to display
@@ -62,111 +61,6 @@ function normalizeRedactedQuery(redactedQuery) {
   return typeof redactedQuery === 'string' && redactedQuery.trim()
     ? redactedQuery
     : REDACTED_QUERY_PLACEHOLDER;
-}
-
-function sanitizePersistedAttributions(attributions) {
-  if (!Array.isArray(attributions)) return attributions;
-  return attributions.map((attr) => {
-    if (!attr || typeof attr !== 'object') return attr;
-    const sanitized = { ...attr, matched_text_in_chunk: '' };
-    if ('chunk_text' in sanitized) sanitized.chunk_text = '';
-    if ('evidence_text' in sanitized) delete sanitized.evidence_text;
-    return sanitized;
-  });
-}
-
-function sanitizePersistedTerms(terms) {
-  if (!Array.isArray(terms)) return terms;
-  return terms.map((term) => {
-    if (!term || typeof term !== 'object') return term;
-    const sanitized = { ...term };
-    delete sanitized.evidence_text;
-    delete sanitized.qualifier_surface_text;
-    delete sanitized.negated_qualifier;
-    delete sanitized.segments;
-    if (Array.isArray(sanitized.text_attributions)) {
-      sanitized.text_attributions = sanitizePersistedAttributions(sanitized.text_attributions);
-    }
-    if (Array.isArray(sanitized.modifiers)) {
-      sanitized.modifiers = sanitizePersistedTerms(sanitized.modifiers);
-    }
-    return sanitized;
-  });
-}
-
-function sanitizePersistedResponse(response) {
-  if (!response || typeof response !== 'object') {
-    return response;
-  }
-  const sanitized = { ...response };
-  if ('query_text_received' in sanitized) {
-    sanitized.query_text_received = REDACTED_QUERY_PLACEHOLDER;
-  }
-  delete sanitized.query_assertion_details;
-  if (Array.isArray(sanitized.processed_chunks)) {
-    sanitized.processed_chunks = sanitized.processed_chunks.map((chunk) => {
-      if (!chunk || typeof chunk !== 'object') return chunk;
-      const sanitizedChunk = { ...chunk, text: '' };
-      delete sanitizedChunk.assertion_details;
-      return sanitizedChunk;
-    });
-  }
-  if (Array.isArray(sanitized.aggregated_hpo_terms)) {
-    sanitized.aggregated_hpo_terms = sanitizePersistedTerms(sanitized.aggregated_hpo_terms);
-  }
-  if (Array.isArray(sanitized.family_history_findings)) {
-    sanitized.family_history_findings = sanitizePersistedTerms(sanitized.family_history_findings);
-  }
-  if (Array.isArray(sanitized.other_person_findings)) {
-    sanitized.other_person_findings = sanitizePersistedTerms(sanitized.other_person_findings);
-  }
-  return sanitized;
-}
-
-function stripSessionOnlyRawQueries(state) {
-  if (!state || typeof state !== 'object') {
-    return state;
-  }
-
-  return {
-    ...state,
-    collectedPhenotypes: sanitizePersistedTerms(state.collectedPhenotypes),
-    queryHistory: Array.isArray(state.queryHistory)
-      ? state.queryHistory.map(
-          ({
-            rawQuerySessionOnly: _rawQuerySessionOnly,
-            submittedQuerySessionOnly: _submittedQuerySessionOnly,
-            ...item
-          }) => ({
-            ...item,
-            redactedQuery: REDACTED_QUERY_PLACEHOLDER,
-            response: sanitizePersistedResponse(item.response),
-          })
-        )
-      : state.queryHistory,
-  };
-}
-
-function sanitizeHydratedQueryHistory(queryHistory) {
-  if (!Array.isArray(queryHistory)) {
-    return [];
-  }
-
-  return queryHistory.map(
-    ({
-      rawQuerySessionOnly: _rawQuerySessionOnly,
-      submittedQuerySessionOnly: _submittedQuerySessionOnly,
-      ...item
-    }) => ({
-      ...item,
-      // A request still in flight at reload can never finish; stop its spinner
-      ...(item.loading && !item.response
-        ? { loading: false, error: item.error || { userMessageKey: 'errors.requestInterrupted' } }
-        : {}),
-      query: REDACTED_QUERY_PLACEHOLDER,
-      redactedQuery: REDACTED_QUERY_PLACEHOLDER,
-    })
-  );
 }
 
 export const useConversationStore = defineStore(
@@ -290,6 +184,7 @@ export const useConversationStore = defineStore(
         redactedQuery: normalizeRedactedQuery(queryItem.redactedQuery),
         rawQuerySessionOnly: rawQuery,
       };
+      item.response = rawResponse(item.response);
 
       queryHistory.value.unshift(item);
 
@@ -312,7 +207,7 @@ export const useConversationStore = defineStore(
     function updateQueryResponse(id, responseData, error = null) {
       const item = findQueryById(id);
       if (item) {
-        item.response = responseData;
+        item.response = rawResponse(responseData);
         item.error = error;
         item.loading = false;
       }
@@ -397,22 +292,6 @@ export const useConversationStore = defineStore(
       }
 
       return true;
-    }
-
-    /**
-     * Merge another report of an already collected term into its entry: observed wins
-     * over excluded, and the report that loses stays visible in `also_reported`.
-     */
-    function mergeReports(entry, incoming) {
-      const reports = [...reportsOf(entry), ...reportsOf(incoming)];
-      const leadIndex = entry.assertion_set_by_user ? 0 : selectReport(reports).index;
-      const lead = reports.at(leadIndex);
-      if (leadIndex > 0) {
-        entry.assertion_status = lead.status;
-        entry.temporality = lead.temporality;
-      }
-      const alsoReported = disagreeingReports(lead.status, reports);
-      if (alsoReported.length > 0) entry.also_reported = alsoReported;
     }
 
     /**
@@ -561,21 +440,6 @@ export const useConversationStore = defineStore(
     };
   },
   {
-    // pinia-plugin-persistedstate v4 configuration
-    persist: {
-      key: STORAGE_KEY,
-      storage: localStorage,
-      serializer: {
-        serialize: (state) => JSON.stringify(stripSessionOnlyRawQueries(state)),
-        deserialize: (state) => JSON.parse(state),
-      },
-      pick: ['queryHistory', 'collectedPhenotypes', 'maxHistoryLength', 'showCollectionPanel'],
-      // Signal hydration complete after restore (pinia-plugin-persistedstate v4 hook)
-      afterHydrate: (ctx) => {
-        ctx.store.queryHistory = sanitizeHydratedQueryHistory(ctx.store.queryHistory);
-        // Pinia auto-unwraps refs, so direct assignment works
-        ctx.store.isHydrating = false;
-      },
-    },
+    persist: conversationPersistence,
   }
 );

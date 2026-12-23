@@ -117,3 +117,20 @@ export function coversReports(entry, finding) {
   const known = new Set(reportsOf(entry).map((report) => report.status));
   return reportsOf(finding).every((report) => known.has(report.status));
 }
+
+/**
+ * Merge another report of an already collected term into its entry: observed wins over
+ * excluded, and the report that loses stays visible in `also_reported`. A status that the
+ * user set by hand is kept.
+ */
+export function mergeReports(entry, incoming) {
+  const reports = [...reportsOf(entry), ...reportsOf(incoming)];
+  const leadIndex = entry.assertion_set_by_user ? 0 : selectReport(reports).index;
+  const lead = reports.at(leadIndex);
+  if (leadIndex > 0) {
+    entry.assertion_status = lead.status;
+    entry.temporality = lead.temporality;
+  }
+  const alsoReported = disagreeingReports(lead.status, reports);
+  if (alsoReported.length > 0) entry.also_reported = alsoReported;
+}

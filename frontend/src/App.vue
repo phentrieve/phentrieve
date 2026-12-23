@@ -7,6 +7,7 @@
       <AccountButton />
     </div>
     <v-main class="bg-background main-container">
+      <StorageWarning />
       <router-view v-slot="{ Component }">
         <component :is="Component" />
       </router-view>
@@ -401,6 +402,7 @@ import { useVersionCheck } from './composables/useVersionCheck';
 import DisclaimerDialog from './components/DisclaimerDialog.vue';
 import LanguageSwitcher from './components/LanguageSwitcher.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
+import StorageWarning from './components/StorageWarning.vue';
 import ConversationSettings from './components/ConversationSettings.vue';
 import AccountButton from './components/auth/AccountButton.vue';
 import { useAuthStore } from './stores/auth';
@@ -415,6 +417,7 @@ export default {
     LogViewer,
     LanguageSwitcher,
     ThemeToggle,
+    StorageWarning,
     TutorialOverlay,
     ConversationSettings,
     AccountButton,
