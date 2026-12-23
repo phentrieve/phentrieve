@@ -1,13 +1,10 @@
 import asyncio
 import logging
-import math
 from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
-from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -15,10 +12,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.errors import ServerErrorMiddleware
 
 import api.config as api_config
+import api.dependencies as dependencies
+from api.access_log import redact_access_log_query_strings
 from api.dependencies import (
-    MODEL_LOADING_STATUS,
+    LOADED_SBERT_MODELS,
     MODEL_LOADING_TASKS,
     cleanup_model_caches,
+    default_retriever_loaded,
     get_dense_retriever_dependency,
     get_sbert_model_dependency,
 )
@@ -31,7 +31,7 @@ from api.routers import (
     system,
     text_processing_router,
 )
-from api.schemas.errors import ErrorResponse
+from api.schemas.errors import ErrorResponse, public_validation_errors
 from api.version import get_api_version
 from phentrieve.config import (
     DEFAULT_DEVICE,
@@ -97,11 +97,62 @@ async def _warm_default_index(retriever: DenseRetriever) -> None:
         )
 
 
+# Upper bound of the doubling delay between default-model load attempts.
+PRELOAD_RETRY_MAX_DELAY_SECONDS = 600.0
+
+
+async def _load_default_retriever() -> None:
+    """Load the default retriever (and its model, if needed) and warm its index."""
+    # Uses DEFAULT_MULTI_VECTOR to pre-load the correct index type
+    retriever = await get_dense_retriever_dependency(
+        sbert_model_name_for_retriever=DEFAULT_MODEL,
+        multi_vector=DEFAULT_MULTI_VECTOR,
+    )
+    await _warm_default_index(retriever)
+
+
+async def _finish_default_preload(app: FastAPI, model_name: str) -> None:
+    """Complete the default-model preload that startup could not finish.
+
+    Waits for a load that is still running. After a failure it retries, first
+    after the model-load cooldown and then with a doubling delay, so an instance
+    gated by ``/health/ready`` recovers without a request. Sets the state that
+    ``/health/ready`` reports.
+    """
+    delay = dependencies.MODEL_LOAD_RETRY_COOLDOWN_SECONDS
+    while True:
+        loading_task = MODEL_LOADING_TASKS.get(model_name)
+        if loading_task is not None and not loading_task.done():
+            app.state.default_warmup_pending = True
+            await asyncio.wait({loading_task})
+        else:
+            app.state.default_warmup_pending = False
+            app.state.default_preload_failed = True
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, PRELOAD_RETRY_MAX_DELAY_SECONDS)
+            if model_name in LOADED_SBERT_MODELS and default_retriever_loaded():
+                app.state.default_preload_failed = False
+                return  # a request loaded them in the meantime
+            app.state.default_warmup_pending = True
+        try:
+            await _load_default_retriever()
+            app.state.default_preload_failed = False
+            logger.info("API startup: deferred default model pre-loading complete.")
+            return
+        except Exception as exc:
+            logger.warning(
+                "API Startup: Deferred default retriever/index warm-up failed: %s", exc
+            )
+        finally:
+            app.state.default_warmup_pending = False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Phentrieve API starting up. Attempting to pre-load default models...")
     default_policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
-    default_warmup_followup_task: asyncio.Task[None] | None = None
+    default_preload_task: asyncio.Task[None] | None = None
+    preloaded = False
     try:
         # Pre-load default SBERT model for retrieval
         await get_sbert_model_dependency(
@@ -110,16 +161,12 @@ async def lifespan(app: FastAPI):
             trust_remote_code=default_policy.trust_remote_code,
         )
         # Pre-load the retriever associated with the default SBERT model
-        # Uses DEFAULT_MULTI_VECTOR to pre-load the correct index type
-        default_retriever = await get_dense_retriever_dependency(
-            sbert_model_name_for_retriever=DEFAULT_MODEL,
-            multi_vector=DEFAULT_MULTI_VECTOR,
-        )
+        await _load_default_retriever()
+        preloaded = True
         logger.info(
             f"Default SBERT model '{DEFAULT_MODEL}' and its retriever "
-            f"(multi_vector={DEFAULT_MULTI_VECTOR}) pre-loading tasks initiated."
+            f"(multi_vector={DEFAULT_MULTI_VECTOR}) pre-loaded."
         )
-        await _warm_default_index(default_retriever)
 
     except HTTPException as http_exc:
         detail_str = str(http_exc.detail)
@@ -130,39 +177,9 @@ async def lifespan(app: FastAPI):
             logger.warning(
                 f"API Startup: A default model is still loading in the background: {http_exc.detail}"
             )
-            loading_task = MODEL_LOADING_TASKS.get(default_policy.model_name)
-            if loading_task is not None and not loading_task.done():
-
-                async def _complete_default_startup(task: asyncio.Task[Any]) -> None:
-                    try:
-                        await asyncio.shield(task)
-                        if (
-                            MODEL_LOADING_STATUS.get(default_policy.model_name)
-                            == "failed"
-                        ):
-                            return
-                        retriever = await get_dense_retriever_dependency(
-                            sbert_model_name_for_retriever=DEFAULT_MODEL,
-                            multi_vector=DEFAULT_MULTI_VECTOR,
-                        )
-                        await _warm_default_index(retriever)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        logger.warning(
-                            "API Startup: Deferred default retriever/index warm-up failed: %s",
-                            exc,
-                        )
-                    finally:
-                        app.state.default_warmup_pending = False
-
-                app.state.default_warmup_pending = True
-                default_warmup_followup_task = asyncio.create_task(
-                    _complete_default_startup(loading_task)
-                )
         elif http_exc.status_code == 503 and "failed to load" in detail_str:
             logger.error(
-                f"API Startup CRITICAL FAILURE: A default model ('{DEFAULT_MODEL}') failed to load: {http_exc.detail}. The API will start, but this model will be unavailable."
+                f"API Startup CRITICAL FAILURE: A default model ('{DEFAULT_MODEL}') failed to load: {http_exc.detail}. The API will start and retry in the background."
             )
         else:
             logger.error(
@@ -173,6 +190,12 @@ async def lifespan(app: FastAPI):
         logger.error(
             f"API Startup: Unexpected general error during model pre-loading attempt: {e}",
             exc_info=True,
+        )
+
+    if not preloaded:
+        app.state.default_warmup_pending = True
+        default_preload_task = asyncio.create_task(
+            _finish_default_preload(app, default_policy.model_name)
         )
 
     logger.info(
@@ -198,15 +221,12 @@ async def lifespan(app: FastAPI):
             async with mcp_http_app.router.lifespan_context(app):
                 yield
     finally:
-        if (
-            default_warmup_followup_task is not None
-            and not default_warmup_followup_task.done()
-        ):
-            default_warmup_followup_task.cancel()
-        if default_warmup_followup_task is not None:
+        if default_preload_task is not None:
+            default_preload_task.cancel()
             with suppress(asyncio.CancelledError):
-                await default_warmup_followup_task
+                await default_preload_task
         app.state.default_warmup_pending = False
+        app.state.default_preload_failed = False
         # Shutdown — cancel outstanding loads, then clear caches
         await cleanup_model_caches()
         logger.info("Shutting down Phentrieve API...")
@@ -214,6 +234,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     """Application factory for the Phentrieve API."""
+    redact_access_log_query_strings()
     application = FastAPI(
         title="Phentrieve API",
         version=get_api_version(),
@@ -299,16 +320,14 @@ def create_app() -> FastAPI:
 
         Without this, FastAPI returns its default {"detail": [...]} shape
         which clients would have to parse separately from our ErrorResponse
-        contract.
+        contract. The rejected values are never echoed: they may be clinical
+        text or a password, and some (NaN, lone surrogates, undecodable bytes)
+        cannot be rendered as JSON.
         """
         body = ErrorResponse(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             error="unprocessable_entity",
-            # Starlette renders with allow_nan=False; an echoed NaN/Inf input would 500.
-            detail=jsonable_encoder(
-                exc.errors(),
-                custom_encoder={float: lambda v: v if math.isfinite(v) else str(v)},
-            ),
+            detail=public_validation_errors(exc.errors()),
         )
         return JSONResponse(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
