@@ -837,7 +837,7 @@ _DECREASE_WORD_PATTERN = re.compile(
     r"^(?:"
     r"decreas|reduc|diminish|lowered|low$|less$"  # en
     r"|verminder|verringer|reduz|erniedrig|herabgesetzt|niedrig"  # de
-    r"|diminu|r[eé]dui|abaiss"  # fr
+    r"|diminu|r[e\u00e9]dui|abaiss"  # fr
     r"|disminu|baj[oa]s?$"  # es
     r"|gereduceer|verlaag|afgenomen|laag$|lage$"  # nl
     r")"
@@ -858,7 +858,7 @@ def local_match(
     as the phrase (in any order), or whose whole text stands in the phrase and that scored at
     least ``LOCAL_MATCH_MIN_SCORE``. Spelling similarity is deliberately not
     used: opposites and unrelated findings differ by one or two letters in every
-    language (hypo-/hyperkalemia, dysphagia/dysphasia, erhöht/erniedrigt).
+    language (hypo-/hyperkalemia, dysphagia/dysphasia, erhoeht/erniedrigt).
     """
     phrase_tokens = tokenize(phrase) - _FUNCTION_TOKENS
     if not phrase_tokens:
