@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic import ValidationError
+
 from phentrieve.llm.accounting import RunAccounting
 from phentrieve.llm.batching import run_indexed_batches
 from phentrieve.llm.config import (
@@ -84,6 +86,7 @@ from phentrieve.llm.pipeline_phase2 import (
 from phentrieve.llm.pipeline_retry import (
     LLMPipelinePhaseError,
     LLMRequestCancelledError,
+    is_invalid_json_error,
 )
 from phentrieve.llm.pipeline_trace import (
     annotate_mapping_trace_with_provenance,
@@ -146,6 +149,8 @@ class _ItemResolutionOutcome:
     phase2b_local_trace: dict[str, Any]
     phase2b_llm_trace: dict[str, Any] | None
     mapping_ran: bool
+    # Mapping batches whose answer had the wrong shape and was not used.
+    mapping_failed_batches: int = 0
     raw_modifiers_by_phenotype: dict[int, list[str]] = field(default_factory=dict)
 
 
@@ -183,6 +188,10 @@ def _record_secondary_outcome(
         )
         phase_counts[f"{prefix}_local_fallbacks"] = outcome.local_fallbacks
         phase_counts[f"{prefix}_llm_mapped_phrases"] = outcome.llm_mapped_phrases
+        if outcome.mapping_failed_batches:
+            phase_counts[f"{prefix}_mapping_failed_batches"] = (
+                outcome.mapping_failed_batches
+            )
         trace["phase2b_llm"] = outcome.phase2b_llm_trace
     return trace
 
@@ -399,6 +408,10 @@ class TwoPhaseLLMPipeline:
                 )
                 phase_counts["local_fallbacks"] = proband_outcome.local_fallbacks
                 phase_counts["llm_mapped_phrases"] = proband_outcome.llm_mapped_phrases
+                if proband_outcome.mapping_failed_batches:
+                    phase_counts["mapping_failed_batches"] = (
+                        proband_outcome.mapping_failed_batches
+                    )
                 trace["phase2b_llm"] = proband_outcome.phase2b_llm_trace
 
         # Family path: resolve ALL family phrases through the SAME retrieve ->
@@ -813,6 +826,7 @@ class TwoPhaseLLMPipeline:
         mapping_prompt_version: str | None = None
         phase2b_llm_trace: dict[str, Any] | None = None
         mapping_ran = False
+        failed_batches: list[list[dict[str, Any]]] = []
 
         if unresolved:
             mapping_ran = True
@@ -840,6 +854,7 @@ class TwoPhaseLLMPipeline:
                     unresolved=unresolved,
                     mapping_prompt=mapping_prompt,
                     raw_modifiers_sink=raw_modifiers_by_phenotype,
+                    failed_batches_sink=failed_batches,
                 )
             except (LLMPipelinePhaseError, LLMRequestCancelledError):
                 raise
@@ -886,6 +901,7 @@ class TwoPhaseLLMPipeline:
             phase2b_local_trace=phase2b_local_trace,
             phase2b_llm_trace=phase2b_llm_trace,
             mapping_ran=mapping_ran,
+            mapping_failed_batches=len(failed_batches),
             raw_modifiers_by_phenotype=raw_modifiers_by_phenotype,
         )
 
@@ -1213,6 +1229,7 @@ class TwoPhaseLLMPipeline:
         unresolved: list[dict[str, Any]],
         mapping_prompt,
         raw_modifiers_sink: dict[int, list[str]] | None = None,
+        failed_batches_sink: list[list[dict[str, Any]]] | None = None,
     ) -> tuple[
         list[LLMPhenotype],
         int,
@@ -1263,14 +1280,28 @@ class TwoPhaseLLMPipeline:
             except LLMRequestCancelledError:
                 raise
             except Exception as exc:
-                raise LLMPipelinePhaseError(
-                    "phase2b",
-                    "Phase 2 mapping failed",
-                    usage=dict(getattr(self.provider, "last_usage", {}) or {}),
-                    request_count=int(
-                        getattr(self.provider, "last_request_count", 0) or 0
-                    ),
-                ) from exc
+                usage = dict(getattr(self.provider, "last_usage", {}) or {})
+                request_count = int(
+                    getattr(self.provider, "last_request_count", 0) or 0
+                )
+                if not isinstance(exc, ValidationError) or is_invalid_json_error(exc):
+                    raise LLMPipelinePhaseError(
+                        "phase2b",
+                        "Phase 2 mapping failed",
+                        usage=usage,
+                        request_count=request_count,
+                    ) from exc
+                # An answer of the wrong shape answers no item of the batch; it
+                # must not cost the findings of the rest of the document.
+                logger.warning(
+                    "Phase 2B-llm: a mapping answer for %d phrase(s) had the wrong "
+                    "shape; trying local fallback",
+                    len(batch),
+                )
+                if failed_batches_sink is not None:
+                    failed_batches_sink.append(batch)
+                no_answer = LLMBatchMappingSelections(mappings=[])
+                return batch, prompt_batch, no_answer, usage, request_count
             batch_request_count = int(
                 getattr(self.provider, "last_request_count", 0) or 0
             )
