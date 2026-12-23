@@ -79,6 +79,7 @@
       </div>
 
       <v-btn
+        v-if="collectable"
         :icon="isCollected ? 'mdi-check-circle' : 'mdi-plus-circle'"
         size="small"
         :color="isCollected ? 'success' : 'primary'"
@@ -164,6 +165,8 @@ const props = defineProps({
   result: { type: Object, required: true },
   rank: { type: Number, required: true },
   isCollected: { type: Boolean, default: false },
+  // False for what is not a finding of the patient
+  collectable: { type: Boolean, default: true },
   // One-line row (#569): modifiers move into the expandable details.
   compact: { type: Boolean, default: false },
   // Colour slot of the finding's marks in the note (#562); null = default.

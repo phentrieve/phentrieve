@@ -286,6 +286,17 @@
           >
             {{ $t('queryInterface.phenotypeCollection.exportPhenopacket') }}
           </v-btn>
+          <div
+            v-if="leftOutOfPhenopacket.length > 0"
+            class="text-caption mb-2"
+            data-testid="phenopacket-left-out"
+          >
+            {{
+              $t('queryInterface.phenotypeCollection.leftOutOfPhenopacket', {
+                terms: leftOutOfPhenopacket.join(', '),
+              })
+            }}
+          </div>
           <v-btn
             block
             variant="outlined"
@@ -400,6 +411,12 @@ export default {
     // Only affirmed terms belong in a bare ID list (read as "present" by tools like Exomiser)
     presentIds() {
       return this.phenotypes.filter((p) => isAffirmed(p.assertion_status)).map((p) => p.hpo_id);
+    },
+    // As in exportAsPhenopacket: a feature is either observed or excluded
+    leftOutOfPhenopacket() {
+      return this.phenotypes
+        .filter(({ assertion_status: s }) => !isAffirmed(s) && !isExcluded(s))
+        .map(({ label, hpo_id }) => label || hpo_id);
     },
   },
   watch: {

@@ -30,7 +30,7 @@ import {
   summarizeDocumentQuery,
 } from '../composables/useUserNoteAnnotations';
 import { useFullTextCurationStore } from '../stores/fullTextCuration';
-import { normalizeAssertionStatus } from '../utils/assertion';
+import { normalizeAssertionStatus, otherPersonLabelKey } from '../utils/assertion';
 
 const SUMMARY_TERMS = 4;
 
@@ -66,10 +66,15 @@ const summary = computed(() => {
   if (props.text !== t('queryInterface.textNotStored') || named.length === 0) {
     return summarizeDocumentQuery(props.text);
   }
+  const person = otherPersonLabelKey(props.item.response?.query_experiencer);
   return named
-    .map(({ name, status }) =>
-      status === 'affirmed' ? name : `${name} (${t(`resultsDisplay.${status}`)})`
-    )
+    .map(({ name, status }) => {
+      const notes = [
+        ...(person ? [t(person)] : []),
+        ...(status === 'affirmed' ? [] : [t(`resultsDisplay.${status}`)]),
+      ];
+      return notes.length > 0 ? `${name} (${notes.join(', ')})` : name;
+    })
     .join(', ');
 });
 

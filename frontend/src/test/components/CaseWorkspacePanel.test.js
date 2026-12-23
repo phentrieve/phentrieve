@@ -32,7 +32,7 @@ async function mountLegacyBridge({ locale = 'en', ...props } = {}) {
       },
       mocks: {
         $i18n: { locale },
-        $t: (key) => `legacy-copy:${locale}:${key}`,
+        $t: (key, params) => `legacy-copy:${locale}:${key}${params?.terms ?? ''}`,
       },
     },
   });
@@ -100,6 +100,21 @@ describe('PhenotypeCollectionPanel storage warning', () => {
 });
 
 describe('PhenotypeCollectionPanel actions', () => {
+  it('names the terms that the phenopacket leaves out, and only those', async () => {
+    const entry = (label, assertion_status) => ({ hpo_id: 'HP:' + label, label, assertion_status });
+    const observed = [entry('Seizure', 'affirmed'), entry('Ataxia', 'negated')];
+    const wrapper = await mountLegacyBridge({ phenotypes: observed });
+    const note = () => wrapper.find('[data-testid="phenopacket-left-out"]');
+    expect(note().exists()).toBe(false);
+
+    await wrapper.setProps({
+      phenotypes: [...observed, entry('Hypotonia', 'uncertain'), entry('Dysphagia', 'unknown')],
+    });
+    expect(note().text()).toContain('leftOutOfPhenopacket');
+    expect(note().text()).toContain('Hypotonia, Dysphagia');
+    expect(note().text()).not.toMatch(/Seizure|Ataxia/);
+  });
+
   it('only clears the collection on a second click', async () => {
     const wrapper = await mountLegacyBridge({
       phenotypes: [{ hpo_id: 'HP:0001250', label: 'Seizure', assertion_status: 'affirmed' }],

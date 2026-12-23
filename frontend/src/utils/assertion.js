@@ -53,6 +53,24 @@ export function normalizeTemporality(temporality) {
   return value === 'current' || value === 'historical' ? value : null;
 }
 
+/**
+ * Label of the person a query is about, or null if that is the patient or the backend did
+ * not tell. A word that is not known here is not taken for the patient.
+ */
+export function otherPersonLabelKey(experiencer) {
+  switch (canonical(experiencer)) {
+    case '':
+    case 'proband':
+      return null;
+    case 'family_history':
+      return 'queryInterface.fullTextReceipt.familyFindings';
+    case 'other':
+      return 'queryInterface.fullTextReceipt.otherFindings';
+    default:
+      return 'resultsDisplay.personUnclear';
+  }
+}
+
 const REPORT_PRIORITY = new Map([
   ['affirmed', 0],
   ['negated', 1],

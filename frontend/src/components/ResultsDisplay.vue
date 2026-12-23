@@ -57,6 +57,22 @@
         </v-card-title>
       </v-card>
 
+      <v-alert
+        v-if="otherPersonLabelKey"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        :title="$t(otherPersonLabelKey)"
+        :text="
+          $t(
+            otherPersonLabelKey === 'resultsDisplay.personUnclear'
+              ? 'resultsDisplay.personUnclearHint'
+              : 'resultsDisplay.notPatientHint'
+          )
+        "
+        data-testid="query-other-person"
+      />
+
       <v-list lines="two" class="rounded-lg mt-2">
         <ResultItem
           v-for="(result, index) in responseData.results"
@@ -64,6 +80,7 @@
           :result="result"
           :rank="index + 1"
           :is-collected="isCollected(result.hpo_id)"
+          :collectable="!otherPersonLabelKey"
           @add-to-collection="
             addToCollection($event, responseData.query_assertion_status || 'affirmed')
           "
@@ -137,7 +154,7 @@
 import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
 import { useAuthStore } from '../stores/auth';
-import { coversReports, normalizeAssertionStatus } from '../utils/assertion';
+import { coversReports, normalizeAssertionStatus, otherPersonLabelKey } from '../utils/assertion';
 
 export default {
   name: 'ResultsDisplay',
@@ -188,6 +205,9 @@ export default {
         this.error?.userMessageKey === 'errors.api.llmQuotaExceeded' &&
         !useAuthStore().isAuthenticated
       );
+    },
+    otherPersonLabelKey() {
+      return otherPersonLabelKey(this.responseData?.query_experiencer);
     },
     queryAssertionDisplay() {
       const status = normalizeAssertionStatus(this.responseData?.query_assertion_status);
