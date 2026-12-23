@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -197,25 +198,33 @@ class TestManifestVersions:
             BundleManifest.from_dict({"manifest_version": "2.0.0"})
 
 
-def _entrypoint_version(data_dir: Path) -> str:
-    """Run the function with which the Docker entrypoint reads a manifest."""
+def _entrypoint_keeps_as_local_build(data_dir: Path, image_version: str) -> bool:
+    """Ask the Docker entrypoint whether it treats the data as built by the user."""
     script = Path(__file__).resolve().parents[3] / "api" / "docker-entrypoint.sh"
     source = script.read_text(encoding="utf-8")
-    start = source.index("get_manifest_version() {")
+    start = source.index("is_current_local_build() {")
     function = source[start : source.index("\n}\n", start) + 3]
+    image_dir = data_dir / "image"
+    image_dir.mkdir(exist_ok=True)
+    (image_dir / "manifest.json").write_text(
+        json.dumps({"hpo_version": image_version}), encoding="utf-8"
+    )
     result = subprocess.run(  # noqa: S603
         [  # noqa: S607
             "bash",
             "-c",
-            f'{function}\nget_manifest_version "$1"',
+            f'{function}\nis_current_local_build "$1" some-bundle-id',
             "bash",
             str(data_dir / "manifest.json"),
         ],
-        capture_output=True,
-        text=True,
-        check=True,
+        env={
+            **os.environ,
+            "EMBEDDED_DATA_DIR": str(image_dir),
+            "SYNC_MARKER": str(data_dir / "no-marker"),
+        },
+        check=False,
     )
-    return result.stdout.strip()
+    return result.returncode == 0
 
 
 class TestLocalManifest:
@@ -228,7 +237,9 @@ class TestLocalManifest:
         assert manifest.model.revision == "b" * 40
         assert manifest.model.multi_vector is False
         assert set(manifest.checksums) == {"hpo_data.db", "indexes/"}
-        assert _entrypoint_version(source) == VERSION
+        # Otherwise a container start would replace the index the user built
+        assert _entrypoint_keeps_as_local_build(source, image_version=VERSION)
+        assert not _entrypoint_keeps_as_local_build(source, image_version="v1999-01-01")
         _verify_bundle_checksums(BundleManifest.load(source / "manifest.json"), source)
 
     def test_checksums_survive_opening_the_index(self, tmp_path):
