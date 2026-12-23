@@ -46,6 +46,7 @@ __all__ = [
     "NON_PROBAND_EXPERIENCERS",
     "drop_reason",
     "export_phenopacket_bundle",
+    "findings_for_export",
     "format_as_phenopacket_v2",
     "is_proband_experiencer",
 ]
@@ -91,6 +92,29 @@ def drop_reason(assertion: object, experiencer: object) -> str | None:
     if assertion == UNKNOWN:
         return "unknown_assertion"
     return None
+
+
+def findings_for_export(
+    patient_terms: Sequence[Mapping[str, Any]],
+    family_history_findings: Sequence[Mapping[str, Any]] | None = None,
+    other_person_findings: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The three finding lists of an extraction as one exporter input.
+
+    The exporter leaves findings of relatives and other people out of the packet and
+    lists them in ``dropped_phenotypes``; it cannot do so for lists it never sees.
+    Every such finding names its person, so it can never be taken for the patient's.
+    """
+    findings = [dict(term) for term in patient_terms]
+    for terms, person in (
+        (family_history_findings, FAMILY_HISTORY),
+        (other_person_findings, OTHER_PERSON),
+    ):
+        findings.extend(
+            {**term, "experiencer": term.get("experiencer") or person}
+            for term in terms or ()
+        )
+    return findings
 
 
 def _dropped_phenotypes(

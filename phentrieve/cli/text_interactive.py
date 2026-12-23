@@ -12,6 +12,16 @@ from typing import Annotated, Any
 import click
 import typer
 
+from phentrieve.assertion_vocab import (
+    AFFIRMED,
+    FAMILY_HISTORY,
+    OTHER_PERSON,
+    PROBAND,
+    UNKNOWN,
+    canonicalize_assertion,
+    is_excluded,
+    parse_experiencer,
+)
 from phentrieve.cli._profile import apply_profile_callback
 from phentrieve.cli.utils import (
     export_phenopacket,
@@ -25,6 +35,7 @@ from phentrieve.config import (
     DEFAULT_MODEL,
     DEFAULT_TOP_K,
 )
+from phentrieve.phenopackets.utils import findings_for_export
 from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.text_processing.config_resolver import needs_semantic_model
 from phentrieve.text_processing.full_text_service import run_full_text_service
@@ -32,6 +43,26 @@ from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from phentrieve.utils import resolve_language, setup_logging_cli
 
 logger = logging.getLogger(__name__)
+
+
+def _finding_note(chunk: dict[str, Any], match: dict[str, Any]) -> str:
+    """Rich markup that says how a match differs from "present in the patient"."""
+    status = canonicalize_assertion(
+        match.get("assertion_status") or chunk.get("status")
+    )
+    details = chunk.get("assertion_details") or {}
+    person = parse_experiencer(match.get("experiencer") or details.get("experiencer"))
+    notes = []
+    if is_excluded(status):
+        notes.append("[bold red]ABSENT[/bold red]")
+    elif status != AFFIRMED:
+        notes.append(f"[bold yellow]{status.upper()}[/bold yellow]")
+    if person != PROBAND:
+        label = {FAMILY_HISTORY: "RELATIVE", OTHER_PERSON: "OTHER PERSON"}.get(
+            person or UNKNOWN, "PERSON UNCLEAR"
+        )
+        notes.append(f"[bold magenta]{label}, not the patient[/bold magenta]")
+    return " ".join(notes)
 
 
 def _display_interactive_text_results(
@@ -90,14 +121,19 @@ def _display_interactive_text_results(
 
         # Build annotation text (compact format)
         annotation_lines = []
+        has_patient_finding = False
         if matches:
             for match in matches[:5]:  # Limit to top 5 matches per chunk
                 hpo_id = match.get("id", "")
                 name = match.get("name", "")
                 score = match.get("score", 0.0)
-                # Format: "HP:0001234 Term Name (0.85)"
+                note = _finding_note(chunk_data, match)
+                has_patient_finding = has_patient_finding or not note
+                name_markup = name if note else f"[green]{name}[/green]"
+                # Format: "HP:0001234 Term Name (0.85) ABSENT"
                 annotation_lines.append(
-                    f"[cyan]{hpo_id}[/cyan] [green]{name}[/green] [dim]({score:.2f})[/dim]"
+                    f"[cyan]{hpo_id}[/cyan] {name_markup} [dim]({score:.2f})[/dim]"
+                    + (f" {note}" if note else "")
                 )
 
         # Create annotation text
@@ -109,8 +145,8 @@ def _display_interactive_text_results(
         # Create chunk text
         styled_chunk = Text(chunk_text)
 
-        # Determine panel style based on matches
-        if matches:
+        # Green only for what is present in the patient
+        if has_patient_finding:
             border_style = "green"
         else:
             border_style = "dim"
@@ -510,8 +546,9 @@ def interactive_text_mode(
 
                 # Export as phenopacket JSON
                 try:
-                    # Only the aggregated terms are the patient's findings: per-chunk
-                    # matches also hold relatives' findings and rejected candidates.
+                    # The aggregated lists, not the per-chunk matches, which also
+                    # hold rejected candidates. Other people's findings are only
+                    # named as left out.
                     phenopacket_json = export_phenopacket(
                         last_aggregated_results,
                         embedding_model=retrieval_model_name,
@@ -587,7 +624,11 @@ def interactive_text_mode(
             elapsed_time = time.time() - start_time
 
             # Store results for export
-            last_aggregated_results = aggregated_results
+            last_aggregated_results = findings_for_export(
+                aggregated_results,
+                service_result.get("family_history_findings"),
+                service_result.get("other_person_findings"),
+            )
             last_input_text = user_input
 
             # Display the results with rich formatting

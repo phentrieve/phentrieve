@@ -1196,9 +1196,14 @@ def _format_and_output_results(
     """
     if output_format == "phenopacket_v2_json":
         # One feature per term: chunk results would repeat a term once per
-        # cited chunk (#399).
+        # cited chunk (#399). Findings of other people are passed on too, so that
+        # the exporter can name what it leaves out.
+        from phentrieve.phenopackets.utils import findings_for_export
+
         bundle = export_phenopacket(
-            term_level_results,
+            findings_for_export(
+                term_level_results, family_history_findings, other_person_findings
+            ),
             embedding_model=embedding_model,
             input_text=input_text,
             include_annotation_sidecar=phenopacket_sidecar,
@@ -1319,6 +1324,24 @@ def _format_and_output_results(
             )
 
         typer.echo(output.getvalue())
+
+        # The columns have no place for the person, so the rows are the patient's.
+        omitted = [
+            f"{finding.get('hpo_id') or finding.get('id')} ({person})"
+            for findings, person in (
+                (family_history_findings, "family_history"),
+                (other_person_findings, "other_person"),
+            )
+            for finding in findings or []
+        ]
+        if omitted:
+            typer.secho(
+                f"Warning: {len(omitted)} finding(s) about other people are not in "
+                f"the CSV: {', '.join(omitted)}. Use --output-format json_lines to "
+                "get them.",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
 
     # Summary
     typer.secho(
