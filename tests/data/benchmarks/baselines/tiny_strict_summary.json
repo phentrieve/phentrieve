@@ -1,13 +1,27 @@
 {
   "model": "FremyCompany/BioLORD-2023-M",
+  "scoring_contract": "phentrieve-scoring-contract/v3",
   "scoring_mode": "strict",
-  "micro_f1": 0.41025641025641024,
-  "micro_precision": 0.26666666666666666,
-  "micro_recall": 0.8888888888888888,
-  "macro_f1": 0.4222222222222222,
-  "macro_precision": 0.27777777777777773,
-  "macro_recall": 0.8888888888888888,
-  "weighted_f1": 0.4222222222222222,
-  "weighted_precision": 0.2777777777777778,
-  "weighted_recall": 0.8888888888888888
+  "include_assertions": true,
+  "dataset_name": "tiny_extraction_test",
+  "dataset_sha256": "95bd8281d1a7338c52704a3c8995579ebbe0036f11245ecfbb85e84dcbd103f0",
+  "gold_sha256": "46865f585ae7e4ee4a01386b687c629b814b7da92d7f52c8710e2becb40bbc10",
+  "gold_canonicalization": {
+    "applied": false,
+    "hpo_version": "v2026-09-01",
+    "remapped": 0,
+    "missing": 0
+  },
+  "num_documents": 3,
+  "failed_documents": 0,
+  "status": "complete",
+  "micro_f1": 0.5,
+  "micro_precision": 0.3333333333333333,
+  "micro_recall": 1.0,
+  "macro_f1": 0.5,
+  "macro_precision": 0.3333333333333333,
+  "macro_recall": 1.0,
+  "weighted_f1": 0.5,
+  "weighted_precision": 0.3333333333333333,
+  "weighted_recall": 1.0
 }

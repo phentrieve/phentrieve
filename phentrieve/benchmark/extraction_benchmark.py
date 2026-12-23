@@ -985,6 +985,7 @@ class ExtractionBenchmark:
         summary_file = output_dir / "extraction_summary.json"
         with open(summary_file, "w") as f:
             json.dump(summary, f, indent=2)
+            f.write("\n")
 
         # Save detailed analysis with chunks (NEW!)
         if detailed_results:
