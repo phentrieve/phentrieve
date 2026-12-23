@@ -2955,6 +2955,18 @@ def test_runtime_source_hash_matches_built_wheel(tmp_path) -> None:
     uv_executable = shutil.which("uv")
     assert uv_executable is not None
     wheel_dir = tmp_path / "wheel"
+    # Build from a copy: setuptools packs modules left over in the repository's
+    # git-ignored build/ directory, even after they were deleted from the source.
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copy(repository / name, source_dir / name)
+    for package in ("phentrieve", "api"):
+        shutil.copytree(
+            repository / package,
+            source_dir / package,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
     subprocess.run(  # noqa: S603 - executable resolved by shutil.which
         [
             uv_executable,
@@ -2962,7 +2974,7 @@ def test_runtime_source_hash_matches_built_wheel(tmp_path) -> None:
             "--wheel",
             "--out-dir",
             str(wheel_dir),
-            str(repository),
+            str(source_dir),
         ],
         check=True,
         capture_output=True,
