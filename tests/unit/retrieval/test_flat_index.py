@@ -795,7 +795,7 @@ class TestDenseRetrieverFlatAndCache:
         n_texts = 100  # > CHROMA_QUERY_BATCH_SIZE (64)
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.ones(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.ones(
                 (len(texts), 3), dtype=np.float32
             ),
         )
@@ -862,7 +862,7 @@ class TestDenseRetrieverFlatAndCache:
         col.query = _spy_query  # type: ignore[method-assign]
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )
@@ -958,7 +958,7 @@ class TestDenseRetrieverFlatAndCache:
         col.query = _spy_query  # type: ignore[method-assign]
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )
@@ -1088,7 +1088,7 @@ class TestDenseRetrieverFlatAndCache:
         col.get = _forbid_get  # type: ignore[method-assign]
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )
@@ -1137,7 +1137,7 @@ class TestDenseRetrieverFlatAndCache:
         assert col is not None
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )
@@ -1172,7 +1172,7 @@ class TestDenseRetrieverFlatAndCache:
             def __init__(self) -> None:
                 self.encode_calls = 0
 
-            def encode(self, texts, device="cpu"):
+            def encode(self, texts, device="cpu", show_progress_bar=False):
                 self.encode_calls += 1
                 return np.tile(
                     np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (len(texts), 1)
@@ -1550,7 +1550,7 @@ class TestExactAliasLookupAndCharRescoring:
         assert col is not None
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )
@@ -1667,7 +1667,7 @@ class TestExactAliasLookupAndCharRescoring:
         assert col is not None
         fake_model = SimpleNamespace(
             device="cpu",
-            encode=lambda texts, device="cpu": np.tile(
+            encode=lambda texts, device="cpu", show_progress_bar=False: np.tile(
                 np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(texts), 1)
             ),
         )

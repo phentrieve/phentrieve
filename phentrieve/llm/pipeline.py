@@ -1145,8 +1145,9 @@ class TwoPhaseLLMPipeline:
             candidates = item.get("candidates", [])
             if not candidates:
                 logger.warning(
-                    "Phase 2B-local: phrase=%r has no candidates; skipping mapping",
-                    item["phrase"],
+                    "Phase 2B-local: a phrase (%d chars) has no candidates; "
+                    "skipping mapping",
+                    len(str(item["phrase"])),
                 )
                 counts["phase2b_no_candidate_skip_count"] += 1
                 continue
@@ -1396,10 +1397,10 @@ class TwoPhaseLLMPipeline:
         used_fallback = False
         if candidate is None and (selected_id or not explicit_null):
             logger.warning(
-                "Phase 2B-llm: phrase=%r selected_id=%s is no valid mapping; "
+                "Phase 2B-llm: no valid mapping for a phrase (%d chars, %s); "
                 "trying local fallback",
-                item["phrase"],
-                selected_id,
+                len(str(item["phrase"])),
+                "ID is not a candidate" if selected_id else "no ID returned",
             )
             candidate = self._try_local_match(item["phrase"], item["candidates"])
             used_fallback = candidate is not None

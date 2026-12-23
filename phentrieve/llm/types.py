@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from phentrieve.llm.config import (
     DEFAULT_LLM_LANGUAGE,
@@ -128,7 +128,16 @@ _NEGATED_QUALIFIER_DESCRIPTION = (
 )
 
 
-class LLMExtractedPhenotype(BaseModel):
+class LLMResponseModel(BaseModel):
+    """Base of the models that LLM responses are parsed into.
+
+    The response quotes the clinical text, so validation errors must not show it.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class LLMExtractedPhenotype(LLMResponseModel):
     phrase: str = Field(
         description=(
             "A concise phenotype phrase copied from the source text. "
@@ -163,13 +172,13 @@ class LLMExtractedPhenotype(BaseModel):
 
 # The top-level lists of the response models are required, so a response of the
 # wrong shape fails validation instead of reading as "no phenotypes found".
-class LLMExtractedPhenotypes(BaseModel):
+class LLMExtractedPhenotypes(LLMResponseModel):
     phenotypes: list[LLMExtractedPhenotype] = Field(
         description="Distinct phenotype phrases extracted from the clinical text.",
     )
 
 
-class LLMGroundedExtractedPhenotype(BaseModel):
+class LLMGroundedExtractedPhenotype(LLMResponseModel):
     phrase: str = Field(...)
     evidence_text: str | None = None
     experiencer: Literal["proband", "family_history", "other"] = Field(
@@ -199,7 +208,7 @@ class LLMGroundedExtractedPhenotype(BaseModel):
     )
 
 
-class LLMGroundedExtractedPhenotypes(BaseModel):
+class LLMGroundedExtractedPhenotypes(LLMResponseModel):
     phenotypes: list[LLMGroundedExtractedPhenotype]
 
 
@@ -233,7 +242,7 @@ class LLMExtractedPhenotypeWithModifiers(LLMExtractedPhenotype):
     )
 
 
-class LLMExtractedPhenotypesWithModifiers(BaseModel):
+class LLMExtractedPhenotypesWithModifiers(LLMResponseModel):
     phenotypes: list[LLMExtractedPhenotypeWithModifiers] = Field(
         description="Distinct phenotype phrases with optional clinical modifiers.",
     )
@@ -260,7 +269,7 @@ class LLMGroundedExtractedPhenotypeWithModifiers(LLMGroundedExtractedPhenotype):
     )
 
 
-class LLMGroundedExtractedPhenotypesWithModifiers(BaseModel):
+class LLMGroundedExtractedPhenotypesWithModifiers(LLMResponseModel):
     phenotypes: list[LLMGroundedExtractedPhenotypeWithModifiers]
 
 
@@ -278,17 +287,17 @@ class LLMPhenotypeEvidence(BaseModel):
     match_method: str = "unknown"
 
 
-class LLMMappingSelection(BaseModel):
+class LLMMappingSelection(LLMResponseModel):
     phrase: str
     hpo_id: str | None = None
 
 
-class LLMBatchMappingSelection(BaseModel):
+class LLMBatchMappingSelection(LLMResponseModel):
     item_id: str
     hpo_id: str | None = None
 
 
-class LLMBatchMappingSelections(BaseModel):
+class LLMBatchMappingSelections(LLMResponseModel):
     mappings: list[LLMBatchMappingSelection]
 
 

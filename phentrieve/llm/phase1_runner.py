@@ -136,6 +136,18 @@ class Phase1Outcome:
         }
 
 
+def _http_status(exc: Exception) -> int | None:
+    """HTTP status of a provider error, whatever attribute its SDK uses."""
+    for status in (
+        getattr(exc, "status_code", None),
+        getattr(exc, "code", None),
+        getattr(getattr(exc, "response", None), "status_code", None),
+    ):
+        if isinstance(status, int):
+            return status
+    return None
+
+
 @dataclass
 class Phase1Runner:
     provider: Any
@@ -1038,7 +1050,13 @@ class Phase1Runner:
         except LLMRequestCancelledError:
             raise
         except Exception as exc:
-            logger.exception("Phase 1 structured extraction failed")
+            # No traceback or message: provider errors can quote the document.
+            logger.error(
+                "Phase 1 structured extraction failed: error=%s status=%s class=%s",
+                type(exc).__name__,
+                _http_status(exc),
+                classify_phase1_failure(exc),
+            )
             phase_error = LLMPipelinePhaseError(
                 "phase1",
                 "Structured extraction failed",

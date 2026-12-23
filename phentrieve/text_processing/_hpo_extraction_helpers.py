@@ -108,8 +108,8 @@ def process_chunk_matches(
                 )
                 matches_added += 1
 
-            logger.info(
-                f"Found {len(current_hpo_matches)} matches for chunk {chunk_idx + 1}"
+            logger.debug(
+                "Found %d matches for chunk %d", len(current_hpo_matches), chunk_idx + 1
             )
 
             if top_term_per_chunk and current_hpo_matches:

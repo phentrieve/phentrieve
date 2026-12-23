@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import smtplib
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -33,6 +34,7 @@ from api.auth.schemas import (
     UserOut,
 )
 from api.auth.store import EmailExistsError, User, UserStore
+from api.error_logging import describe_exception
 
 logger = logging.getLogger(__name__)
 
@@ -137,8 +139,20 @@ async def _safe_send(*, to: str, subject: str, text: str) -> None:
     """
     try:
         await get_email_sender().send(to=to, subject=subject, text=text)
-    except Exception:  # noqa: BLE001 - delivery must never break account flows
-        logger.exception("Failed to send account email to %s", to)
+    except Exception as exc:  # noqa: BLE001 - delivery must never break account flows
+        # No address, message or traceback: SMTP errors list the recipient.
+        logger.error(
+            "Failed to send account email (smtp_code=%s): %s",
+            _smtp_code(exc),
+            describe_exception(exc),
+        )
+
+
+def _smtp_code(exc: Exception) -> int | None:
+    """SMTP reply code of a delivery error, without its text."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return next((reply[0] for reply in exc.recipients.values()), None)
+    return getattr(exc, "smtp_code", None)
 
 
 def _prepare_verify_email(store: UserStore, user: User) -> tuple[str, str, str]:

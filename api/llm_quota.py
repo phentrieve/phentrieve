@@ -541,7 +541,7 @@ def reserve_llm_quota(*, subject_key: str, daily_limit: int) -> QuotaStatus:
 
 
 def release_llm_quota(reservation: QuotaStatus) -> None:
-    """Give back a reservation whose request never started a paid LLM call."""
+    """Give back a reservation whose request caused no paid LLM call."""
     try:
         _quota_store(reservation.quota_limit).release(
             subject_key=reservation.subject_key,
