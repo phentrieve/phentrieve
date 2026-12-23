@@ -9,7 +9,7 @@
 
 import { markRaw } from 'vue';
 import { mergeReports } from '../utils/assertion';
-import { createSyncedStorage, mergeById } from './syncedStorage';
+import { createSyncedStorage, mergeById, readStored } from './syncedStorage';
 
 const HISTORY_KEY = 'phentrieve-conversation';
 const PHENOTYPES_KEY = 'phentrieve-phenotypes';
@@ -111,12 +111,50 @@ function sanitizeHydratedQueryHistory(queryHistory) {
   );
 }
 
-function hasStoredPhenotypes() {
-  try {
-    return localStorage.getItem(PHENOTYPES_KEY) !== null;
-  } catch {
-    return false;
+// Earlier versions stored the phenotypes with the history. A tab that still runs one keeps
+// doing so, and so does the app after a rollback. This is the last such copy that was merged:
+// it tells what the earlier version has added, changed or removed since.
+let legacyCopy = null;
+
+const serializePhenotypes = ({ collectedPhenotypes }) =>
+  JSON.stringify({
+    collectedPhenotypes: sanitizePersistedTerms(collectedPhenotypes),
+    ...(legacyCopy?.length && collectedPhenotypes.length ? { legacyPhenotypes: legacyCopy } : {}),
+  });
+
+function mergePhenotypes(store, { base, local, remote }) {
+  store.collectedPhenotypes = mergeById({
+    base,
+    local,
+    live: store.collectedPhenotypes,
+    remote,
+    idOf: ({ hpo_id }) => hpo_id,
+    // Both sides collected or changed the term: neither report may get lost
+    combine: (mine, theirs) => {
+      mergeReports(mine, theirs);
+      return mine;
+    },
+  });
+}
+
+/**
+ * Take over the phenotypes that an earlier version has stored with the history.
+ * @returns {boolean} true if there was such a copy, which can be dropped now
+ */
+function adoptLegacyCopy(store, stored) {
+  if (!Array.isArray(stored)) return false;
+  const remote = sanitizePersistedTerms(stored);
+  const base = legacyCopy ?? [];
+  if (remote.length > 0) {
+    const local = JSON.parse(serializePhenotypes(store.$state)).collectedPhenotypes;
+    mergePhenotypes(store, { base, local, remote });
+  } else if (base.length > 0) {
+    // Cleared there, maybe by signing out. Without a base it only never had any.
+    store.collectedPhenotypes = [];
   }
+  legacyCopy = remote;
+  phenotypeStorage.save();
+  return true;
 }
 
 const historyStorage = createSyncedStorage({
@@ -127,9 +165,9 @@ const historyStorage = createSyncedStorage({
       queryHistory: queryHistory.map(serializeQueryItem),
       maxHistoryLength,
       showCollectionPanel,
-      // Versions before the separate entry stored them here; drop them only once moved.
-      ...(collectedPhenotypes.length > 0 && !hasStoredPhenotypes()
-        ? { collectedPhenotypes: sanitizePersistedTerms(collectedPhenotypes) }
+      // The copy of an earlier version stays until its phenotypes are safe in their own entry
+      ...(legacyCopy?.length && collectedPhenotypes.length > 0 && !phenotypeStorage.isSaved()
+        ? { collectedPhenotypes: legacyCopy }
         : {}),
     }),
   merge(store, { base, local, remote }) {
@@ -150,26 +188,20 @@ const historyStorage = createSyncedStorage({
       newestFirst: true,
     });
     store.setMaxHistoryLength(store.maxHistoryLength);
+    return adoptLegacyCopy(store, remote.collectedPhenotypes);
   },
 });
 
 const phenotypeStorage = createSyncedStorage({
   key: PHENOTYPES_KEY,
-  serialize: ({ collectedPhenotypes }) =>
-    JSON.stringify({ collectedPhenotypes: sanitizePersistedTerms(collectedPhenotypes) }),
+  serialize: serializePhenotypes,
   merge(store, { base, local, remote }) {
-    store.collectedPhenotypes = mergeById({
+    mergePhenotypes(store, {
       base: base.collectedPhenotypes,
       local: local.collectedPhenotypes,
-      live: store.collectedPhenotypes,
       remote: remote.collectedPhenotypes,
-      idOf: ({ hpo_id }) => hpo_id,
-      // Both tabs collected or changed the term: neither report may get lost
-      combine: (mine, theirs) => {
-        mergeReports(mine, theirs);
-        return mine;
-      },
     });
+    legacyCopy = remote.legacyPhenotypes ?? null;
   },
 });
 
@@ -178,7 +210,7 @@ export const conversationPersistence = [
   {
     ...historyStorage.options,
     // Panel visibility is only read on load; an open tab keeps its own.
-    pick: ['queryHistory', 'collectedPhenotypes', 'maxHistoryLength', 'showCollectionPanel'],
+    pick: ['queryHistory', 'maxHistoryLength', 'showCollectionPanel'],
     beforeHydrate: ({ store }) => historyStorage.attach(store),
     afterHydrate: ({ store }) => {
       store.queryHistory = sanitizeHydratedQueryHistory(store.queryHistory);
@@ -189,9 +221,10 @@ export const conversationPersistence = [
     pick: ['collectedPhenotypes'],
     beforeHydrate: ({ store }) => phenotypeStorage.attach(store),
     afterHydrate: ({ store }) => {
-      if (store.collectedPhenotypes.length === 0 || hasStoredPhenotypes()) return;
-      // Move the phenotypes of an older version. The storage may be full: shrink the
-      // history first, and remove its copy only after the new entry has been written.
+      legacyCopy = readStored(PHENOTYPES_KEY)?.legacyPhenotypes ?? null;
+      if (!adoptLegacyCopy(store, readStored(HISTORY_KEY)?.collectedPhenotypes)) return;
+      // The storage may be full: shrink the history first, and remove its copy only after
+      // the new entry has been written.
       store.$persist();
       store.$persist();
     },

@@ -1,6 +1,6 @@
 <template>
   <v-alert
-    v-model="visible"
+    :model-value="storageWarningVisible"
     type="warning"
     variant="tonal"
     density="compact"
@@ -11,15 +11,12 @@
     :text="$t('storageWarning.text')"
     data-testid="storage-warning"
     class="storage-warning"
+    @update:model-value="dismissStorageWarning"
   />
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
-import { storageFailed } from '../stores/syncedStorage';
-
-const visible = ref(false);
-watch(storageFailed, (failed) => (visible.value = failed), { immediate: true });
+import { dismissStorageWarning, storageWarningVisible } from '../stores/syncedStorage';
 </script>
 
 <style scoped>
