@@ -72,6 +72,31 @@ phentrieve benchmark extraction run tests/data/en/raghpo_paper \
 Use `GSC_plus`, `ID_68`, and `GeneReviews` under
 `tests/data/en/phenobert/` for regression and diagnostic runs.
 
+### Comparing Extraction Runs
+
+`benchmark extraction compare` shows two runs side by side, and
+`benchmark extraction assert-no-regression` gates a candidate against a baseline
+(exit code 1: regression, 2: not comparable). Both refuse summaries that differ in
+scoring contract, scoring mode, assertion scoring, dataset or gold terms, that do
+not record these fields, or that contain failed documents. Pass
+`--allow-incomparable` to look at the numbers anyway; `assert-no-regression` still
+refuses a different scoring mode.
+
+`compare` tests significance with a paired permutation test on per-document
+metrics. It gives no verdict for fewer than six documents.
+
+### Scoring Contract
+
+Summaries record the version of the scoring rules as `scoring_contract`. Version 3
+(`phentrieve-scoring-contract/v3`) changed the following, so scores are not
+comparable with those of earlier versions:
+
+- Obsolete and alternative gold HPO IDs are mapped to active IDs.
+- A completely processed document without gold terms and without predictions
+  scores 1.0 instead of 0.0 in per-document (macro and weighted) metrics.
+- `benchmark llm` scores a plain JSON file as annotated, without the assertion
+  projection of a corpus, unless `--dataset` names one.
+
 ## Run Artifacts
 
 Retrieval, extraction, and LLM full-text runs use this hierarchy:
@@ -201,6 +226,10 @@ The RAG-HPO `GSC` and `CSC` sets under `tests/data/en/raghpo_paper/` are also
 supported (see [GSC And CSC Extraction Benchmarks](#gsc-and-csc-extraction-benchmarks)
 for background on the corpora).
 
+For a corpus directory, `--dataset` selects the subset and defaults to
+`GeneReviews`. For a single JSON file it has no default: the file is scored as
+annotated, and naming a corpus applies the assertion rules of that corpus.
+
 Like retrieval and extraction runs, each invocation writes to its own
 `results/llm/<dataset>/<model>/<run-id>/` directory (see
 [Run Artifacts](#run-artifacts)): `manifest.json`, `summary.json`,
@@ -214,7 +243,9 @@ run; choose a new `--run-id` or deliberately remove the old run directory to
 start fresh. Missing and non-object checkpoints are also rejected for an
 existing run. Resume additionally requires the same normalized runtime-package
 source digest; package version, Git commit, and dirty state are descriptive
-provenance. `--output-dir` (default `results`) sets the result root.
+provenance. While a run is unfinished, its checkpoint is an append-only
+`checkpoint.jsonl` with one line per document; the published generation contains
+`checkpoint.json`. `--output-dir` (default `results`) sets the result root.
 Only one process may publish a given explicit `--run-id` at a time; concurrent
 writers must use distinct run IDs.
 

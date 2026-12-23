@@ -237,7 +237,8 @@ dev-all: ## Display instructions to start both API and frontend
 	@echo "  • 100x faster than Docker development"
 	@echo ""
 	@echo "First time setup:"
-	@echo "  $$ ./scripts/setup-local-dev.sh"
+	@echo "  $$ make install-dev frontend-install"
+	@echo "  See docs/development/dev-environment.md for the API configuration"
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
