@@ -108,29 +108,39 @@ export function reportsOf(entry) {
 }
 
 /**
- * Whether a collected entry already carries everything a finding reports. A status
- * the user set by hand is final, so nothing is left to add then.
+ * Whether a collected entry already carries everything a finding reports. Against a status
+ * that the user set by hand, only another one set by hand has something to add.
  */
 export function coversReports(entry, finding) {
   if (!entry) return false;
-  if (entry.assertion_set_by_user) return true;
+  if (entry.assertion_set_by_user && !finding.assertion_set_by_user) return true;
   const known = new Set(reportsOf(entry).map((report) => report.status));
   return reportsOf(finding).every((report) => known.has(report.status));
 }
 
 /**
- * Merge another report of an already collected term into its entry: observed wins over
- * excluded, and the report that loses stays visible in `also_reported`. A status that the
- * user set by hand is kept.
+ * Merge another report of an already collected term into its entry. Only the two leading
+ * reports compete: what `also_reported` holds has already lost, maybe to the user. A status
+ * set by hand wins (the collected one, if both are), then observed over excluded. All
+ * reports that disagree with the result stay visible in `also_reported`.
  */
 export function mergeReports(entry, incoming) {
-  const reports = [...reportsOf(entry), ...reportsOf(incoming)];
-  const leadIndex = entry.assertion_set_by_user ? 0 : selectReport(reports).index;
-  const lead = reports.at(leadIndex);
-  if (leadIndex > 0) {
-    entry.assertion_status = lead.status;
-    entry.temporality = lead.temporality;
-  }
-  const alsoReported = disagreeingReports(lead.status, reports);
+  const [mine, ...mineToo] = reportsOf(entry);
+  const [theirs, ...theirsToo] = reportsOf(incoming);
+  const byUser = Boolean(entry.assertion_set_by_user);
+  const theirsByUser = Boolean(incoming.assertion_set_by_user);
+  const ranked = !byUser || mine.status === theirs.status;
+  const incomingLeads =
+    byUser === theirsByUser ? ranked && selectReport([mine, theirs]).index === 1 : theirsByUser;
+  const lead = incomingLeads ? theirs : mine;
+  if (incomingLeads) entry.assertion_status = lead.status;
+  if (theirsByUser) entry.assertion_set_by_user = true;
+  const isCurrent = [mine, theirs].some(
+    (report) => report.status === lead.status && report.temporality === 'current'
+  );
+  const temporality = isCurrent ? 'current' : lead.temporality;
+  if (temporality || incomingLeads) entry.temporality = temporality;
+
+  const alsoReported = disagreeingReports(lead.status, [mine, theirs, ...mineToo, ...theirsToo]);
   if (alsoReported.length > 0) entry.also_reported = alsoReported;
 }

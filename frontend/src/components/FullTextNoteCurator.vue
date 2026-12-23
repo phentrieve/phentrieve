@@ -294,6 +294,7 @@ function onAddToCollection() {
     assertion_status: finding.status,
     ...(finding.temporality ? { temporality: finding.temporality } : {}),
     ...(finding.also_reported ? { also_reported: finding.also_reported } : {}),
+    ...(finding.origin === 'manual' ? { assertion_set_by_user: true } : {}),
     ...(finding.modifiers ? { modifiers: finding.modifiers } : {}),
   });
 }
