@@ -124,6 +124,8 @@ together:
 - Collected phenotypes survive full storage and parallel tabs; failed saves are shown.
 - Local clinical data is wiped when another user signs in, and server errors no longer end the session.
 - Editing the history length no longer deletes turns while typing.
+- Results of a query about a relative or another person are marked and can no longer be collected as the patient's findings.
+- The case workspace names the uncertain and unassessed terms that a Phenopacket export leaves out.
 - All mark colours are present in production builds, and remaining English labels are translated.
 
 #### Deployment
