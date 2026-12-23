@@ -719,6 +719,7 @@ class DenseRetriever:
             if owning_client is not None and final_index_dir.is_dir():
                 from phentrieve.retrieval.flat_index import (
                     export_flat_index_from_chroma,
+                    flat_export_lock,
                     load_flat_index,
                 )
 
@@ -728,7 +729,10 @@ class DenseRetriever:
                     if isinstance(raw_name, str) and raw_name
                     else collection_name
                 )
-                with _get_flat_export_lock(final_index_dir, export_name):
+                with (
+                    _get_flat_export_lock(final_index_dir, export_name),
+                    flat_export_lock(final_index_dir, export_name),
+                ):
                     flat_collection = load_flat_index(final_index_dir, export_name)
                     if flat_collection is None:
                         flat_collection = export_flat_index_from_chroma(
@@ -873,6 +877,7 @@ class DenseRetriever:
 
     def _get_flat_subtree_rows(
         self,
+        flat_collection: Any,
         allowed_key: frozenset[str],
         where: Mapping[str, Any] | None,
     ) -> Any:
@@ -886,9 +891,7 @@ class DenseRetriever:
                     cache.move_to_end(cache_key)
                     return cache[cache_key]
 
-        rows = cast(Any, self.collection).matching_rows_for_hpo_ids(
-            allowed_key, where=where
-        )
+        rows = flat_collection.matching_rows_for_hpo_ids(allowed_key, where=where)
         if where_key is not _UNCACHEABLE and cache is not None and lock is not None:
             with lock:
                 cache[cache_key] = rows
@@ -935,7 +938,8 @@ class DenseRetriever:
             try:
                 import numpy as np
 
-                flat_col = cast(Any, self.collection)
+                # One view for rows and vectors, also if close() runs meanwhile.
+                flat_col = cast(Any, self.collection).snapshot()
                 vectors = flat_col.vectors
                 col_ids = flat_col._ids
                 col_docs = flat_col._documents
@@ -943,7 +947,9 @@ class DenseRetriever:
                 if vectors.ndim != 2 or vectors.shape[0] == 0 or len(col_ids) == 0:
                     return [_empty_result() for _ in texts]
 
-                rows = self._get_flat_subtree_rows(frozenset(allowed_term_ids), where)
+                rows = self._get_flat_subtree_rows(
+                    flat_col, frozenset(allowed_term_ids), where
+                )
                 if len(rows) == 0:
                     return [_empty_result() for _ in texts]
                 if n_results is not None and n_results <= 0:

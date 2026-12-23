@@ -23,6 +23,7 @@ from phentrieve.retrieval.dense_retriever import _resolve_model_device
 from phentrieve.retrieval.flat_index import (
     delete_flat_index,
     export_flat_index_from_chroma,
+    flat_export_lock,
     load_flat_index,
     write_flat_index,
 )
@@ -187,17 +188,18 @@ def build_chromadb_index(
                     return finish(False)
                 if existing_count == len(documents):
                     logging.info("Using an existing complete, matching collection")
-                    existing_flat = load_flat_index(
+                    with flat_export_lock(
                         index_dir, vector_store_config.collection_name
-                    )
-                    if existing_flat is not None:
-                        existing_flat.close()
-                    else:
-                        exported_flat = export_flat_index_from_chroma(
-                            existing_collection, index_dir
+                    ):
+                        flat = load_flat_index(
+                            index_dir, vector_store_config.collection_name
                         )
-                        if exported_flat is not None:
-                            exported_flat.close()
+                        if flat is None:
+                            flat = export_flat_index_from_chroma(
+                                existing_collection, index_dir
+                            )
+                    if flat is not None:
+                        flat.close()
                     return finish(True)
                 logging.error(
                     "Existing collection has %d documents; expected %d. "
@@ -254,7 +256,7 @@ def build_chromadb_index(
         f"Computing embeddings for {len(documents)} HPO terms using {device_name}..."
     )
 
-    all_embedding_batches: list[np.ndarray] = []
+    all_embeddings: np.ndarray | None = None
 
     # Add a clear progress bar for batch processing
     for i in tqdm(
@@ -276,7 +278,11 @@ def build_chromadb_index(
                 if isinstance(embeddings, np.ndarray)
                 else np.asarray(batch_emb_list, dtype=np.float32)
             )
-            all_embedding_batches.append(batch_emb_array)
+            if all_embeddings is None:
+                all_embeddings = np.empty(
+                    (len(documents), batch_emb_array.shape[1]), dtype=np.float32
+                )
+            all_embeddings[i : i + len(batch_emb_array)] = batch_emb_array
 
             # Add to ChromaDB
             # Cast to satisfy ChromaDB's strict type requirements
@@ -337,11 +343,12 @@ def build_chromadb_index(
         delete_flat_index(index_dir, vector_store_config.collection_name)
         return finish(False)
 
+    assert all_embeddings is not None  # documents is not empty
     try:
         write_flat_index(
             index_dir,
             vector_store_config.collection_name,
-            embeddings=np.vstack(all_embedding_batches),
+            embeddings=all_embeddings,
             ids=ids,
             metadatas=[dict(m) if isinstance(m, Mapping) else {} for m in metadatas],
             documents=documents,
