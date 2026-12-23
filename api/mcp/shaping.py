@@ -193,7 +193,7 @@ def enforce_budget(
     else:
         budget = budget_override
     items = payload.get(list_field)
-    if _chars(payload) <= budget or not isinstance(items, list):
+    if not isinstance(items, list) or not items or _chars(payload) <= budget:
         return payload, None
     total = len(items)
     lo, hi = 0, total

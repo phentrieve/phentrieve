@@ -9,17 +9,26 @@ from __future__ import annotations
 
 from typing import Any
 
+from phentrieve.assertion_vocab import AFFIRMED, UNKNOWN, canonicalize_assertion
+
+# Term fields the exporter writes into the packet or its sidecar.
+_EXPORT_DETAIL_KEYS = ("experiencer", "temporality", "certainty", "modifiers")
+
 
 def cmd(tool: str, **arguments: Any) -> dict[str, Any]:
     """One ready-to-call next step."""
     return {"tool": tool, "arguments": arguments}
 
 
-def after_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def after_search(
+    results: list[dict[str, Any]], query_assertion_status: str | None = AFFIRMED
+) -> list[dict[str, Any]]:
     """After search: compare the top hits, or export the single hit.
 
     Every step is executable from the data already returned -- no free-text
-    placeholder the client cannot fill (defect L2).
+    placeholder the client cannot fill (defect L2). The single hit carries the
+    query's assertion, so a search for "no seizures" is not exported as observed;
+    when that is unknown the client has to state it.
     """
     hits = [r for r in results if r.get("hpo_id")]
     if len(hits) >= 2:
@@ -33,6 +42,7 @@ def after_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not hits:
         return [cmd("get_capabilities", details=["sample_calls"])]
     top = hits[0]
+    assertion = canonicalize_assertion(query_assertion_status)
     return [
         cmd(
             "export_phenopacket",
@@ -41,7 +51,9 @@ def after_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 {
                     "hpo_id": top["hpo_id"],
                     "label": top.get("label") or top.get("name") or top["hpo_id"],
-                    "assertion": "affirmed",
+                    "assertion": "<affirmed|negated|uncertain>"
+                    if query_assertion_status is None or assertion == UNKNOWN
+                    else assertion,
                 }
             ],
         )
@@ -49,7 +61,7 @@ def after_search(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def after_extract(
-    aggregated: list[dict[str, Any]], mode: str = "standard"
+    aggregated: list[dict[str, Any]], mode: str = "standard", total: int | None = None
 ) -> list[dict[str, Any]]:
     """After extract: hand the aggregated terms to the phenopacket exporter.
 
@@ -57,30 +69,45 @@ def after_extract(
     instead of 0.0000 (defect H3), and reads the projected ``assertion`` key
     (falling back to legacy ``status``) so negated findings stay negated.
 
-    R2: ``_meta`` is exempt from response-mode shaping, so this pre-fill would
-    otherwise duplicate the full 25-term list even at ``minimal``. Under the lean
-    modes cap it to 5 terms and drop ``label`` -- the entry is still directly
-    executable (``_coerce_export_phenotype`` falls back label->hpo_id), and
-    ``score`` is kept to avoid a 0.0-confidence export.
+    R2: ``_meta`` is exempt from response-mode shaping, so the pre-fill must stay
+    small: at most 5 terms under the lean modes, 25 otherwise. Beyond that -- or
+    when the response itself holds only part of ``total`` terms -- the command
+    names the list instead of pre-filling a subset: a ready-to-call export of the
+    first five terms would silently drop the rest of the patient's findings.
     """
-    lean = mode in ("minimal", "compact")
-    cap = 5 if lean else 25
-    phenotypes: list[dict[str, Any]] = []
-    for t in aggregated[:cap]:
-        # projected terms use hpo_id/label/assertion; raw use id/name/status
-        hpo_id = t.get("hpo_id") or t.get("id")
-        if not hpo_id:
-            continue
-        entry: dict[str, Any] = {
-            "hpo_id": hpo_id,
-            "assertion": t.get("assertion") or t.get("status") or "affirmed",
-            "score": t.get("score") or t.get("confidence"),
-        }
-        if not lean:
-            entry["label"] = t.get("label") or t.get("name")
-        phenotypes.append(entry)
-    if not phenotypes:
+    if total is not None and total > len(aggregated):
+        return [
+            cmd(
+                "export_phenopacket",
+                case_id="<case-id>",
+                phenotypes=f"<all {total} aggregated_hpo_terms; this response holds "
+                f"only {len(aggregated)}, see _meta.truncated>",
+            )
+        ]
+    terms = [t for t in aggregated if t.get("hpo_id") or t.get("id")]
+    if not terms:
         return [cmd("get_capabilities", details=["sample_calls"])]
+    if len(terms) > (5 if mode in ("minimal", "compact") else 25):
+        return [
+            cmd(
+                "export_phenopacket",
+                case_id="<case-id>",
+                phenotypes="<result.aggregated_hpo_terms>",
+            )
+        ]
+    phenotypes: list[dict[str, Any]] = []
+    for t in terms:
+        # projected terms use hpo_id/label/assertion; raw use id/name/status
+        entry: dict[str, Any] = {
+            "hpo_id": t.get("hpo_id") or t.get("id"),
+            "label": t.get("label") or t.get("name"),
+            "assertion": t.get("assertion") or t.get("status") or UNKNOWN,
+            "score": t.get("score") or t.get("confidence"),
+            # Only a true flag says more than the assertion does.
+            "excluded": t.get("excluded") or None,
+            **{key: t.get(key) for key in _EXPORT_DETAIL_KEYS},
+        }
+        phenotypes.append({k: v for k, v in entry.items() if v not in (None, [])})
     return [cmd("export_phenopacket", case_id="<case-id>", phenotypes=phenotypes)]
 
 

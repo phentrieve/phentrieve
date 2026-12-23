@@ -14,8 +14,8 @@ and ``top_evidence_chunk_id`` (1-based), plus ``text_attributions`` /
 
 Canonical chunk: ``chunk_id``, ``text``, ``status``, ``start_char``/``end_char``
 when present, and ``hpo_matches`` always present (each match normalized to
-``hpo_id``/``label``/``score``/``assertion``). Empty-match chunks are dropped
-unless ``include_unmatched`` is set.
+``hpo_id``/``label``/``score``/``assertion``, plus ``experiencer`` when known).
+Empty-match chunks are dropped unless ``include_unmatched`` is set.
 
 Addresses evaluation defects M4 (redundant schema / dual indexing), T1 (empty
 chunks), L5 (omitted hpo_matches key), and L7 (id collision -- upstream keeps
@@ -27,7 +27,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from phentrieve.assertion_vocab import is_excluded
+from phentrieve.assertion_vocab import (
+    FAMILY_HISTORY,
+    OTHER_PERSON,
+    PROBAND,
+    is_excluded,
+)
 
 # R3: cap synonyms in the *response* (never the list used for attribution
 # matching, which lives in the retrieval/extraction layer) so include_details
@@ -131,10 +136,36 @@ def _project_match(match: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _chunk_experiencer(chunk: dict[str, Any]) -> Any:
+    details = chunk.get("assertion_details")
+    return chunk.get("experiencer") or (
+        details.get("experiencer") if isinstance(details, dict) else None
+    )
+
+
+def _patient_evidence(aggregated: Any) -> frozenset[tuple[Any, Any]]:
+    """``(chunk_id, hpo_id)`` pairs that support one of the patient's own terms."""
+    return frozenset(
+        (chunk_id, term.get("hpo_id") or term.get("id"))
+        for term in aggregated or []
+        for chunk_id in term.get("source_chunk_ids") or []
+    )
+
+
 def project_processed_chunks_for_mcp(
-    chunks: list[dict[str, Any]], *, include_unmatched: bool = False
+    chunks: list[dict[str, Any]],
+    *,
+    include_unmatched: bool = False,
+    patient_evidence: frozenset[tuple[Any, Any]] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Drop empty-match chunks (unless opted in) and guarantee hpo_matches."""
+    """Drop empty-match chunks (unless opted in) and guarantee hpo_matches.
+
+    The experiencer of a relative's sentence is put on the chunk and on each match:
+    ``assertion_details`` is dropped at minimal/compact, and a bare ``affirmed``
+    match would otherwise read as the patient's finding. A match that supports a
+    patient term (``patient_evidence``) stays the patient's: the LLM backend decides
+    per finding, not per sentence ("she and her mother have seizures").
+    """
     out: list[dict[str, Any]] = []
     for chunk in chunks:
         matches = chunk.get("hpo_matches") or []
@@ -142,6 +173,15 @@ def project_processed_chunks_for_mcp(
             continue
         nc = dict(chunk)
         nc["hpo_matches"] = [_project_match(m) for m in matches]
+        experiencer = _chunk_experiencer(chunk)
+        if experiencer:
+            nc["experiencer"] = experiencer
+            for match in nc["hpo_matches"]:
+                if not match.get("experiencer"):
+                    is_patient = (chunk.get("chunk_id"), match["hpo_id"]) in (
+                        patient_evidence
+                    )
+                    match["experiencer"] = PROBAND if is_patient else experiencer
         out.append(nc)
     return out
 
@@ -157,16 +197,21 @@ def project_extract_payload(
         )
     # Family-history findings share the aggregated-term shape; project them the
     # same way so experiencer / excluded survive and the identity keys normalize.
-    if isinstance(payload.get("family_history_findings"), list):
-        out["family_history_findings"] = project_aggregated_terms_for_mcp(
-            payload["family_history_findings"]
-        )
-    if isinstance(payload.get("other_person_findings"), list):
-        out["other_person_findings"] = project_aggregated_terms_for_mcp(
-            payload["other_person_findings"]
-        )
+    # Each term names its experiencer, so it cannot be mistaken for the patient's
+    # once it is copied out of its list.
+    for field, experiencer in (
+        ("family_history_findings", FAMILY_HISTORY),
+        ("other_person_findings", OTHER_PERSON),
+    ):
+        if isinstance(payload.get(field), list):
+            out[field] = [
+                {**term, "experiencer": term.get("experiencer") or experiencer}
+                for term in project_aggregated_terms_for_mcp(payload[field])
+            ]
     if isinstance(payload.get("processed_chunks"), list):
         out["processed_chunks"] = project_processed_chunks_for_mcp(
-            payload["processed_chunks"], include_unmatched=include_unmatched_chunks
+            payload["processed_chunks"],
+            include_unmatched=include_unmatched_chunks,
+            patient_evidence=_patient_evidence(payload.get("aggregated_hpo_terms")),
         )
     return out
