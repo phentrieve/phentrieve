@@ -1,7 +1,14 @@
 import math
 from typing import Annotated
 
-from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
@@ -28,6 +35,8 @@ AggregationStrategyField = Annotated[
 
 
 class QueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(
         ...,
         min_length=1,
@@ -116,8 +125,7 @@ class QueryRequest(BaseModel):
         if unknown_keys:
             allowed = ", ".join(sorted(_VALID_COMPONENT_WEIGHT_KEYS))
             raise ValueError(
-                f"Unknown component_weights keys: {sorted(unknown_keys)}. "
-                f"Allowed keys: {allowed}."
+                f"Unknown component_weights keys. Allowed keys: {allowed}."
             )
         total = 0.0
         for key, weight in value.items():
@@ -133,14 +141,21 @@ class QueryRequest(BaseModel):
         """Validate that num_results doesn't exceed limit when include_details is enabled."""
         if self.include_details and self.num_results > 20:
             raise ValueError(
-                f"Maximum 20 results allowed when include_details=true. "
-                f"Requested: {self.num_results}. "
-                f"Reduce num_results or disable include_details."
+                "Maximum 20 results allowed when include_details=true. "
+                "Reduce num_results or disable include_details."
             )
         if self.custom_formula is not None:
             from phentrieve.retrieval.aggregation import validate_custom_formula
 
-            validate_custom_formula(self.custom_formula)
+            try:
+                validate_custom_formula(self.custom_formula)
+            except ValueError:
+                # The original message quotes the submitted formula.
+                raise ValueError(
+                    "custom_formula is not valid. Use the variables label, synonyms and "
+                    "definition, the functions min, max and avg, numbers and the "
+                    "operators + - * /; the result must be finite for every score."
+                ) from None
         return self
 
 
