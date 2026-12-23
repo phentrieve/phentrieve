@@ -30,11 +30,15 @@ from api.schemas.text_processing_schemas import (
 )
 from api.services import text_processing_execution
 from phentrieve.llm.security_policy import public_llm_configured
-from phentrieve.text_processing.full_text_service import LLMCancelToken
+from phentrieve.text_processing.full_text_service import (
+    LLMCancelToken,
+    LLMRequestCancelledError,
+)
 from phentrieve.utils import sanitize_log_value as _sanitize
 
 logger = logging.getLogger(__name__)
 _monotonic = time.monotonic
+_CLIENT_CLOSED_REQUEST = 499  # nginx convention; not in http.HTTPStatus
 router = APIRouter(prefix="/api/v1/text", tags=["Text Processing and HPO Extraction"])
 
 
@@ -108,13 +112,28 @@ def reserve_llm_quota_or_raise(http_request: Request) -> QuotaStatus:
         ) from exc
 
 
+async def _refund_if_no_llm_call_started(
+    quota_status: QuotaStatus | None, cancel_event: LLMCancelToken
+) -> None:
+    """Apply the quota rule to an LLM request that ends without an LLM result.
+
+    One rule for errors, timeouts, cancellations and fallbacks (the MCP tool uses
+    the same): the request is charged once a paid LLM call has started. Refunding
+    later failures would allow unlimited paid calls.
+    """
+    if quota_status is not None and cancel_event.llm_calls_started == 0:
+        await run_in_threadpool(release_llm_quota, quota_status)
+
+
 @router.get("/quota", summary="Get current LLM daily quota status")
 def get_llm_quota_status(http_request: Request) -> dict[str, Any]:
     """Return the caller's current LLM quota for today without consuming it.
 
-    Reflects the authenticated tier (10/day for verified users) or the
-    anonymous IP tier. ``enforced`` indicates whether the quota is currently
-    applied at all (see ``PHENTRIEVE_LLM_QUOTA_ENFORCE``).
+    Reflects the authenticated tier (``PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT``,
+    for verified users) or the anonymous IP tier (``PHENTRIEVE_LLM_DAILY_LIMIT``).
+    ``enforced`` indicates whether the quota is currently applied at all (see
+    ``PHENTRIEVE_LLM_QUOTA_ENFORCE``). A request counts once it has started a
+    paid LLM call, whether or not it then succeeds.
     """
     subject_key, daily_limit, authenticated, verified = _resolve_quota_subject(
         http_request
@@ -243,13 +262,11 @@ async def process_text_extract_hpo(
                     detail=exc.to_detail(),
                 ) from exc
 
-    # Set when the client disconnects (user cancelled) or we time out; the LLM
-    # worker then skips its remaining paid provider calls.
+    # Set when the client disconnects (user cancelled) or we time out; the worker
+    # then skips its remaining paid provider calls or chunk batches.
     cancel_event = LLMCancelToken()
-    disconnect_watcher = (
-        asyncio.create_task(_cancel_on_disconnect(http_request, cancel_event))
-        if request.extraction_backend == "llm"
-        else None
+    disconnect_watcher = asyncio.create_task(
+        _cancel_on_disconnect(http_request, cancel_event)
     )
     try:
         # Wrap processing with timeout protection
@@ -277,10 +294,7 @@ async def process_text_extract_hpo(
                 "API: LLM backend failed (%s); falling back to standard backend.",
                 type(exc).__name__,
             )
-            # Refund only if no paid LLM call started; after spend the
-            # reservation is kept, as for a timeout or a cancel.
-            if quota_status is not None and cancel_event.llm_calls_started == 0:
-                await run_in_threadpool(release_llm_quota, quota_status)
+            await _refund_if_no_llm_call_started(quota_status, cancel_event)
             quota_status = None
             request = request.model_copy(
                 update={
@@ -296,13 +310,15 @@ async def process_text_extract_hpo(
                 raise TimeoutError
             fallback_timeout = min(remaining, _timeout_seconds(text_length, "standard"))
             response = await asyncio.wait_for(
-                text_processing_execution.process_text_via_shared_service(request),
+                text_processing_execution.process_text_via_shared_service(
+                    request, cancel_event
+                ),
                 timeout=fallback_timeout,
             )
     except asyncio.exceptions.TimeoutError:
-        # Keep the reservation: the in-flight paid LLM call still completes,
-        # but no further calls start.
+        # An in-flight paid LLM call still completes, but no further calls start.
         cancel_event.set()
+        await _refund_if_no_llm_call_started(quota_status, cancel_event)
         logger.error(
             "API: Request timed out after %ss (text length: %s chars)",
             timeout_seconds,
@@ -321,19 +337,17 @@ async def process_text_extract_hpo(
                 f"Suggestions: {suggestions}"
             ),
         )
-    except Exception:
-        # Failed before producing a result: the caller got nothing, refund it.
-        # A cancel after paid LLM calls started is charged, like a timeout, so
-        # start-and-cancel loops cannot spend LLM budget for free.
-        cancelled_after_llm_spend = (
-            cancel_event.is_set() and cancel_event.llm_calls_started > 0
-        )
-        if quota_status is not None and not cancelled_after_llm_spend:
-            await run_in_threadpool(release_llm_quota, quota_status)
+    except Exception as exc:
+        await _refund_if_no_llm_call_started(quota_status, cancel_event)
+        if isinstance(exc, LLMRequestCancelledError) and cancel_event.is_set():
+            # Expected after a disconnect; nobody receives this response.
+            raise HTTPException(
+                status_code=_CLIENT_CLOSED_REQUEST,
+                detail="Request cancelled by the client.",
+            ) from exc
         raise
     finally:
-        if disconnect_watcher is not None:
-            disconnect_watcher.cancel()
+        disconnect_watcher.cancel()
 
     if quota_status is not None:
         response.meta["quota_limit"] = quota_status.quota_limit
@@ -371,7 +385,7 @@ async def _cancel_on_disconnect(
     """Flag the run as cancelled once the client goes away (e.g. it hit Cancel)."""
     while not cancel_event.is_set():
         if await http_request.is_disconnected():
-            logger.info("API: Client disconnected; cancelling remaining LLM calls")
+            logger.info("API: Client disconnected; cancelling the remaining work")
             cancel_event.set()
             return
         await asyncio.sleep(0.5)
