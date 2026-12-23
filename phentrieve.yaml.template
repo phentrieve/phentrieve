@@ -47,8 +47,8 @@ results_dir: "~/phentrieve_data/results"
 # TEXT PROCESSING
 # =============================================================================
 
-# Language to assume when auto-detection fails (e.g. text too short).
-# It does not switch detection off; use --language or a profile for that.
+# Language of short or ambiguous texts. Texts that are clearly in another
+# supported language are still detected; use --language or a profile to force one.
 # default_language: "en"
 
 # =============================================================================

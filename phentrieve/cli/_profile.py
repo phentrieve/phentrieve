@@ -64,8 +64,8 @@ def _is_default_source(ctx: click.Context, param: click.Parameter) -> bool:
 #
 # ``language`` is deliberately absent: a value placed in ``default_map`` looks
 # like an explicit ``--language`` and turns off auto-detection. The YAML key
-# ``default_language`` reaches the commands as ``DEFAULT_LANGUAGE``, the
-# fallback for texts whose language cannot be detected.
+# ``default_language`` reaches the commands as ``DEFAULT_LANGUAGE``, which
+# ``detect_language`` keeps for short and ambiguous texts.
 _OPTION_RESOLUTION_MAP: dict[str, tuple[str | tuple[str, ...], str | None]] = {
     "model_name": ("default_model", "DEFAULT_MODEL"),
     "retrieval_model": ("default_model", "DEFAULT_MODEL"),

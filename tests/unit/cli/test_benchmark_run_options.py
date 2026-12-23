@@ -36,10 +36,10 @@ def test_configured_scoring_is_the_default(run, command):
     assert kwargs["similarity_formula"] == config.DEFAULT_SIMILARITY_FORMULA
 
 
-def test_configured_index_is_the_default(run):
+def test_index_type_is_left_to_the_installed_indexes(run):
     _, orchestrate = run({"model_name": "m"}, "run")
     kwargs = orchestrate.call_args.kwargs
-    assert kwargs["multi_vector"] is config.DEFAULT_MULTI_VECTOR
+    assert kwargs["multi_vector"] is None
     assert kwargs["aggregation_strategy"] == config.DEFAULT_AGGREGATION_STRATEGY
 
     _, orchestrate = run({"model_name": "m"}, "run", "--no-multi-vector")

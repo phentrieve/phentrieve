@@ -106,6 +106,39 @@ class TestCheckConfig:
         assert "similarity_formula" not in check.data
         assert check.data["multi_vector"] == {}
 
+    @pytest.mark.parametrize(
+        ("text", "path", "expected"),
+        [
+            ("device: 0", ("device",), "cuda:0"),
+            ('device: "1"', ("device",), "cuda:1"),
+            ("device: mps", ("device",), "mps"),
+            ("hpo_data: {version: 2025-03-03}", ("hpo_data", "version"), "2025-03-03"),
+            (
+                "output: {format_process: JSON_LINES}",
+                ("output", "format_process"),
+                "json_lines",
+            ),
+        ],
+    )
+    def test_other_spellings_are_accepted(self, text, path, expected):
+        check = check_config(yaml.safe_load(text))
+        assert (check.errors, check.warnings) == ([], [])
+        value = check.data
+        for key in path:
+            value = value[key]
+        assert value == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "device: true",
+            "hpo_data: {version: 2025}",
+            "output: {format_process: xml}",
+        ],
+    )
+    def test_other_types_are_still_errors(self, text):
+        assert len(check_config(yaml.safe_load(text)).errors) == 1
+
     def test_input_is_not_modified(self):
         raw = {"use_fp16": True, "benchmark": {"k_values": ["x"], "save_summaries": 1}}
         before = yaml.safe_dump(raw)
@@ -186,9 +219,30 @@ class TestBrokenConfigFile:
     def test_unknown_key_only_warns(self, tmp_path):
         (tmp_path / "phentrieve.yaml").write_text("defualt_model: x\n")
 
-        assert _run_cli("config", "validate", cwd=tmp_path).returncode == 0
+        validated = _run_cli("config", "validate", cwd=tmp_path)
+        assert validated.returncode == 0
+        assert validated.stderr.count("defualt_model") == 1
+        status = _run_cli("data", "status", cwd=tmp_path)
+        assert status.returncode == 0
+        assert status.stderr.count("defualt_model") == 1
         assert _run_cli("config", "validate", "--strict", cwd=tmp_path).returncode == 1
         assert _run_cli("config", "path", cwd=tmp_path).returncode == 0
+
+
+def test_problems_are_logged_outside_the_cli(tmp_path):
+    """Scripts and the API do not pass the check of the command line."""
+    (tmp_path / "phentrieve.yaml").write_text("defualt_model: x\ndefault_top_k: x\n")
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "import phentrieve.config"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0
+    assert "defualt_model" in result.stderr
+    assert "default_top_k" in result.stderr
 
 
 def test_empty_extraction_section_does_not_crash_text_process(monkeypatch, tmp_path):

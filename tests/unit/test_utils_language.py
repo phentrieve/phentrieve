@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from phentrieve.cli import app
 from phentrieve.utils import (
+    _LANGUAGE_WORDS,
     detect_language,
     normalize_language_code,
     resolve_language,
@@ -80,7 +81,7 @@ class TestDetectLanguageDeterminism:
         assert results[0] == "de"
 
     def test_short_text_returns_default_language(self) -> None:
-        assert detect_language("Kein Fieber", default_lang="en") == "en"
+        assert detect_language("Fieber, Husten", default_lang="en") == "en"
         assert detect_language("", default_lang="fr") == "fr"
 
     def test_unsupported_detected_language_falls_back_to_default(self) -> None:
@@ -93,6 +94,67 @@ class TestDetectLanguageDeterminism:
             resolve_language("auto", "Ataxia, nystagmus, dysarthria", default_lang="en")
             == "en"
         )
+
+
+LANGUAGES = ("en", "de", "fr", "es", "nl")
+
+
+class TestConfiguredLanguageIsKeptWhenInDoubt:
+    @pytest.mark.parametrize(
+        ("language", "text"),
+        [
+            # langdetect alone is certain of another language for most of these
+            ("de", "Patient ohne Epilepsie"),
+            ("de", "Patient mit Epilepsie, Ataxie"),
+            ("de", "Café-au-lait-Flecken, kein Neurofibrom"),
+            ("de", "Agenesie des Corpus callosum"),
+            ("en", "Seizures: No\nAtaxia: Yes\nFever: denied\nVomiting: none"),
+            ("en", "Suspected von Willebrand disease, easy bruising"),
+            ("en", "PAS-positive inclusions, MET variant, HER2 negative"),
+            ("en", "Cafe au lait macules, no neurofibroma"),
+            ("fr", "Suspicion de syndrome de Marfan"),
+            ("es", "Temblor bilateral, marcha inestable"),
+            ("es", "Quistes renales bilaterales, sin proteinuria"),
+            ("nl", "Patiënt met epilepsie, ataxie"),
+        ],
+    )
+    def test_correctly_configured_language(self, language: str, text: str) -> None:
+        assert detect_language(text, default_lang=language) == language
+
+    @pytest.mark.parametrize("configured", LANGUAGES)
+    @pytest.mark.parametrize(
+        ("language", "text"),
+        [
+            ("en", "The patient has no seizures."),
+            ("en", "Patient without epilepsy"),
+            ("de", "Der Patient hat keine Krampfanfälle."),
+            ("de", "KEINE KRAMPFANFÄLLE"),
+            ("de", "Kein Fieber"),
+            ("fr", "Le patient n'a pas de convulsions."),
+            ("es", "El paciente no tiene convulsiones."),
+            ("nl", "De patiënt heeft geen aanvallen."),
+            # No typical word, but long enough for langdetect
+            ("en", "Growth retardation, progressive muscular weakness, hearing loss"),
+            ("de", "Entwicklungsverzögerung, Krampfanfälle, Hörminderung beidseits"),
+        ],
+    )
+    def test_clear_text_overrides_a_wrong_configuration(
+        self, configured: str, language: str, text: str
+    ) -> None:
+        assert detect_language(text, default_lang=configured) == language
+
+    @pytest.mark.parametrize("configured", LANGUAGES)
+    def test_equal_evidence_for_two_languages(self, configured: str) -> None:
+        text = "Patient ohne Epilepsie / patient without epilepsy"
+        assert detect_language(text, default_lang=configured) == configured
+
+    def test_typical_words_are_not_shared_between_languages(self) -> None:
+        words = [word for typical in _LANGUAGE_WORDS.values() for word in typical]
+        assert sorted(words) == sorted(set(words))
+
+    @pytest.mark.parametrize("configured", ["en", "fr"])
+    def test_explicit_language_is_never_overridden(self, configured: str) -> None:
+        assert resolve_language("de", ENGLISH_TEXT, default_lang=configured) == "de"
 
 
 class TestCliAutoLanguageResolution:

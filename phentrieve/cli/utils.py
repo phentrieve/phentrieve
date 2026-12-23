@@ -49,21 +49,11 @@ def emit_research_use_notice() -> None:
     typer.secho(RESEARCH_USE_NOTICE, fg=typer.colors.YELLOW, err=True)
 
 
-def active_index_dir(collection_name: str) -> Path:
-    """Directory in which commands look for a collection by default."""
-    from phentrieve.utils import get_default_index_dir, resolve_data_path
-
-    return resolve_data_path(
-        None,
-        "index_dir",
-        lambda: get_default_index_dir(collection_name),
-        ensure_exists=False,
-    )
-
-
 def warn_if_index_unused(index_dir: Path, collection_name: str) -> None:
     """Tell the user when a new index is not where commands will look for it."""
-    active = active_index_dir(collection_name)
+    from phentrieve.utils import get_active_index_dir
+
+    active = get_active_index_dir(collection_name)
     if active != index_dir.resolve():
         typer.secho(
             f"Warning: this index is in {index_dir}, but commands read indexes from "
@@ -81,30 +71,21 @@ def resolve_multi_vector(model_name: str, requested: bool | None = None) -> bool
     unless only the other index type is installed for this model: then that one
     is used, with a warning on stderr.
     """
-    import sqlite3
-
     from phentrieve.config import DEFAULT_MULTI_VECTOR
-    from phentrieve.utils import generate_collection_name, list_index_collections
+    from phentrieve.utils import select_installed_index_type
 
     if requested is not None:
         return requested
-    single = generate_collection_name(model_name)
-    names = {False: single, True: f"{single}_multi"}
-    preferred = names[DEFAULT_MULTI_VECTOR]
-    try:
-        installed = list_index_collections(active_index_dir(preferred))
-    except sqlite3.OperationalError:  # locked: let the retriever report it
-        return DEFAULT_MULTI_VECTOR
-    if preferred in installed or names[not DEFAULT_MULTI_VECTOR] not in installed:
-        return DEFAULT_MULTI_VECTOR
-    kinds = {False: "single-vector", True: "multi-vector"}
-    typer.secho(
-        f"Warning: no {kinds[DEFAULT_MULTI_VECTOR]} index for {model_name}; using "
-        f"its {kinds[not DEFAULT_MULTI_VECTOR]} index.",
-        fg=typer.colors.YELLOW,
-        err=True,
-    )
-    return not DEFAULT_MULTI_VECTOR
+    multi_vector = select_installed_index_type(model_name, DEFAULT_MULTI_VECTOR)
+    if multi_vector != DEFAULT_MULTI_VECTOR:
+        kinds = {False: "single-vector", True: "multi-vector"}
+        typer.secho(
+            f"Warning: no {kinds[DEFAULT_MULTI_VECTOR]} index for {model_name}; using "
+            f"its {kinds[multi_vector]} index.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    return multi_vector
 
 
 def export_phenopacket(

@@ -8,6 +8,7 @@ back to built-in defaults and the CLI can report every problem at once.
 
 from __future__ import annotations
 
+import datetime
 import difflib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -26,6 +27,18 @@ def _reject_bool(value: Any) -> Any:
 
 def _lowercase(value: Any) -> Any:
     return value.strip().lower() if isinstance(value, str) else value
+
+
+def _device_name(value: Any) -> Any:
+    """``device: 0`` means the first GPU, as it does for torch."""
+    if isinstance(value, bool):
+        return value
+    return f"cuda:{value}" if str(value).strip().isdecimal() else value
+
+
+def _version_text(value: Any) -> Any:
+    """YAML reads an unquoted ``2025-03-03`` as a date."""
+    return value.isoformat() if type(value) is datetime.date else value
 
 
 _Fraction = Annotated[float, BeforeValidator(_reject_bool), Field(ge=0, le=1)]
@@ -52,7 +65,7 @@ class _BenchmarkSection(_Section):
 
 
 class _HpoDataSection(_Section):
-    version: _Text | None = None
+    version: Annotated[_Text | None, BeforeValidator(_version_text)] = None
     base_url: _Text | None = None
     download_timeout: _PositiveInt | None = None
     chunk_size: _PositiveInt | None = None
@@ -99,7 +112,9 @@ class _OutputSection(_Section):
     format_query: Annotated[QueryOutputFormat | None, BeforeValidator(_lowercase)] = (
         None
     )
-    format_process: ProcessOutputFormat | None = None
+    format_process: Annotated[
+        ProcessOutputFormat | None, BeforeValidator(_lowercase)
+    ] = None
 
 
 class _OntologySection(_Section):
@@ -114,7 +129,7 @@ class PhentrieveConfig(_Section):
     data_dir: _Text | None = None
     index_dir: _Text | None = None
     results_dir: _Text | None = None
-    device: _Text | None = None
+    device: Annotated[_Text | None, BeforeValidator(_device_name)] = None
     default_model: _Text | None = None
     min_similarity_threshold: _Fraction | None = None
     default_top_k: _PositiveInt | None = None

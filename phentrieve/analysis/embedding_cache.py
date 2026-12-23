@@ -178,10 +178,12 @@ def load_cached_embeddings(
     Raises FileNotFoundError if the ChromaDB collection for `model_name`
     does not exist.
     """
-    index_dir = (
-        Path(index_dir_override) if index_dir_override else get_default_index_dir()
-    )
     collection_name = generate_collection_name(model_name)
+    index_dir = (
+        Path(index_dir_override)
+        if index_dir_override
+        else get_default_index_dir(collection_name)
+    )
     cache_dir = _cache_dir_for(index_dir, collection_name)
     remove_legacy_cache(index_dir)
     collection = _open_collection(index_dir, collection_name)
