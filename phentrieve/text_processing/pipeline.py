@@ -32,6 +32,7 @@ from phentrieve.text_processing.cleaners import (
     normalize_line_endings,
     rejoin_line_break_hyphens,
 )
+from phentrieve.text_processing.line_wrapping import join_wrapped_lines
 from phentrieve.text_processing.spans import find_span_in_text
 from phentrieve.utils import normalize_language_code
 from phentrieve.utils import sanitize_log_value as _sanitize
@@ -527,7 +528,9 @@ class TextProcessingPipeline:
             if self.rejoin_line_break_hyphens
             else RejoinedText(raw_text)
         )
-        document_text = rejoined.text
+        # Hard-wrapped lines are joined in place, so a sentence that runs over a
+        # line break is still one sentence below; offsets do not change.
+        document_text = join_wrapped_lines(rejoined.text, self.language)
 
         normalized_text = normalize_line_endings(document_text)
         current_segments_for_stage: list[str] = [normalized_text]

@@ -1,0 +1,7 @@
+{
+    "en": ["and", "or", "nor", "of", "but", "which", "who", "than"],
+    "de": ["und", "oder", "sowie", "bzw", "bzw.", "noch", "aber", "sondern", "des", "von"],
+    "fr": ["et", "ou", "ni", "qui", "que", "mais"],
+    "es": ["y", "e", "o", "u", "ni", "que", "pero"],
+    "nl": ["en", "of", "noch", "maar", "die"]
+}
