@@ -1,0 +1,62 @@
+"""Wiring between the API layer, the MCP tools and the text service."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from api.schemas.text_processing_schemas import TextProcessingRequest
+from api.services import text_processing_execution as tpe
+
+pytestmark = pytest.mark.unit
+
+
+def test_chunk_match_keeps_experiencer_in_rest_response() -> None:
+    match = {"id": "HP:0003002", "name": "Breast carcinoma", "score": 0.9}
+    response = tpe.adapt_shared_service_response_to_api(
+        {
+            "meta": {},
+            "processed_chunks": [
+                {
+                    "chunk_id": 1,
+                    "text": "Mother had breast carcinoma",
+                    "status": "affirmed",
+                    "hpo_matches": [match | {"experiencer": "family_history"}, match],
+                }
+            ],
+            "aggregated_hpo_terms": [],
+        },
+        request=TextProcessingRequest(text="Mother had breast carcinoma"),
+    )
+    matches = response.processed_chunks[0].hpo_matches
+    assert [m.experiencer for m in matches] == ["family_history", None]
+
+
+@pytest.mark.asyncio
+async def test_mcp_search_uses_the_reserved_query_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import api.dependencies as deps
+    from api.mcp import service_adapters
+
+    seen: dict[str, Any] = {}
+
+    async def fake_retriever(**_kwargs: Any) -> object:
+        return object()
+
+    async def fake_run(_fn: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"results": []}
+
+    monkeypatch.setattr(deps, "get_dense_retriever_dependency", fake_retriever)
+    monkeypatch.setattr(tpe, "run_inference_in_thread", fake_run)
+
+    await service_adapters.search_hpo_terms_service(
+        text="seizures",
+        language="en",
+        num_results=3,
+        similarity_threshold=0.1,
+        include_details=False,
+    )
+    assert seen["slots"] is tpe.query_slots

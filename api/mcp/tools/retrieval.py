@@ -315,7 +315,7 @@ def register_retrieval_tools(mcp: FastMCP) -> None:
                 ),
                 timeout_seconds=timeout_seconds,
                 cancel_event=cancel_event,
-                use_slot=False,
+                slots=text_processing_execution.llm_slots,
             )
             raw = project_extract_payload(
                 raw, include_unmatched_chunks=include_unmatched_chunks

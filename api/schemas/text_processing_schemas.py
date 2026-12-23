@@ -199,6 +199,13 @@ class HPOMatchInChunkAPI(BaseModel):
     hpo_id: str
     name: str
     score: float
+    experiencer: str | None = Field(
+        default=None,
+        description=(
+            "Who the finding is about, when known (e.g. 'proband', "
+            "'family_history', 'other'). Null when nothing was detected."
+        ),
+    )
 
 
 class TextAttributionSpanAPI(BaseModel):

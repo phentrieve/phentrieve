@@ -118,7 +118,10 @@ async def search_hpo_terms_service(
     include_details: bool,
 ) -> McpResult:
     from api.dependencies import get_dense_retriever_dependency
-    from api.services.text_processing_execution import run_inference_in_thread
+    from api.services.text_processing_execution import (
+        query_slots,
+        run_inference_in_thread,
+    )
 
     retriever = await get_dense_retriever_dependency(
         sbert_model_name_for_retriever=DEFAULT_MODEL,
@@ -141,6 +144,8 @@ async def search_hpo_terms_service(
             multi_vector=DEFAULT_MULTI_VECTOR,
         ),
         timeout_seconds=30.0 if len(text) < 500 else 60.0,
+        # Same reserved pool as REST /query, so long extractions cannot block search.
+        slots=query_slots,
     )
     results = result.get("results", [])
     # R3: cap each result's synonym list in the response (the attribution layer
@@ -246,7 +251,7 @@ def _standard_fallback_result(
         raise TimeoutError("MCP fallback cancelled before inference")
 
     # Acquire an inference slot when running inside an AnyIO worker thread (the
-    # LLM caller ran with use_slot=False so network I/O does not starve CPU).
+    # LLM caller holds only an LLM slot, so network I/O does not starve CPU).
     acquired_slot = False
     try:
         anyio.from_thread.run(text_processing_execution.inference_slots.acquire)
