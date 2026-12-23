@@ -121,6 +121,10 @@ Docker and E2E:
 - `make test-ci` and `make ci-python-compat*` also exclude `slow` and `e2e`
   tests to match GitHub Actions PR checks.
 - Available pytest markers: `unit`, `integration`, `e2e`, `slow`.
+- `make test-policy` runs the tests that read docs, frontend and deployment files.
+  Add new tests of that kind to `POLICY_TESTS` in the `Makefile`.
+- Tests that need real HPO data, a published index, or the `slow` marker run weekly
+  in `.github/workflows/data-tests.yml`, except E2E tests, which run locally only.
 - Tests run in parallel via `pytest-xdist`.
 - For single-threaded debugging, use `uv run pytest tests/ -n 0 ...`.
 - Treat failing checks as real issues unless you have clear evidence otherwise.

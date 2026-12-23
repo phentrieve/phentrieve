@@ -94,3 +94,13 @@ def test_docker_compose_and_template_align_proxy_cidrs_and_runtime_env_vars() ->
     ):
         assert f"{var}=" in compose, f"{var} missing from docker-compose.yml"
         assert f"{var}=" in template, f"{var} missing from .env.docker.template"
+
+
+def test_weekly_data_tests_use_the_deployed_bundle() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "data-tests.yml").read_text(
+        encoding="utf-8"
+    )
+    base_url, _, archive = DEFAULT_BUNDLE_URL.rpartition("/")
+    assert f"BUNDLE_URL: {base_url}\n" in workflow
+    assert f'"$BUNDLE_URL/{archive}" multivec.tar.gz' in workflow
+    assert f"{DEFAULT_BUNDLE_SHA256}  multivec.tar.gz\n" in workflow
