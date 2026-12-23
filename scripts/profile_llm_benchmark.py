@@ -17,15 +17,26 @@ PHASES = (
 )
 
 
-def _resolve_input_file(target: Path) -> Path:
+def _resolve_input_files(target: Path) -> tuple[str, list[Path]]:
+    """Return a name for the report and the files that hold the records."""
     if target.is_file():
-        return target
+        return target.name, [target]
     if target.is_dir():
-        for rel in ("predictions.json", "legacy/predictions.json", "cases.jsonl"):
+        for rel in ("predictions.json", "legacy/predictions.json"):
             candidate = target / rel
             if candidate.is_file():
-                return candidate
-    raise FileNotFoundError(f"No predictions.json or cases.jsonl found at {target}")
+                return candidate.name, [candidate]
+        # Current runs write one file per document: predictions/<mode>/<doc>.json.
+        # cases.jsonl exists there too, but has no phase timings.
+        documents = sorted(target.glob("predictions/*/*.json"))
+        if documents:
+            return "predictions", documents
+        candidate = target / "cases.jsonl"
+        if candidate.is_file():
+            return candidate.name, [candidate]
+    raise FileNotFoundError(
+        f"No predictions.json, predictions/<mode>/*.json or cases.jsonl at {target}"
+    )
 
 
 def _load_records(path: Path) -> list[dict[str, Any]]:
@@ -40,6 +51,8 @@ def _load_records(path: Path) -> list[dict[str, Any]]:
             value = data.get(key)
             if isinstance(value, list):
                 return [item for item in value if isinstance(item, dict)]
+        if "doc_id" in data:
+            return [data]
     raise ValueError(f"Unsupported benchmark artifact shape in {path}")
 
 
@@ -77,12 +90,12 @@ def _extract_doc_metrics(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_markdown_report(target: Path) -> str:
-    source = _resolve_input_file(target)
-    docs = [_extract_doc_metrics(rec) for rec in _load_records(source)]
+    source_name, files = _resolve_input_files(target)
+    docs = [_extract_doc_metrics(rec) for file in files for rec in _load_records(file)]
     n = len(docs)
     if n == 0:
         return (
-            f"# LLM Benchmark Profile ({source.name})\n\nNo document records found.\n"
+            f"# LLM Benchmark Profile ({source_name})\n\nNo document records found.\n"
         )
 
     total_time = sum(d["total_seconds"] for d in docs)
@@ -94,7 +107,7 @@ def build_markdown_report(target: Path) -> str:
     cache_pct = (100.0 * total_cached / total_in) if total_in else 0.0
 
     lines = [
-        f"# LLM Benchmark Profile (`{source.name}`)",
+        f"# LLM Benchmark Profile (`{source_name}`)",
         "",
         "| Metric | Value |",
         "| --- | ---: |",

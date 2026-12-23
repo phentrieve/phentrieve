@@ -105,7 +105,10 @@ def validate_paths(args: argparse.Namespace) -> bool:
 
     hpo_terms_file = args.hpo_data / "hpo_terms.tsv"
     if not hpo_terms_file.exists():
-        errors.append(f"HPO terms file not found: {hpo_terms_file}")
+        errors.append(
+            f"HPO terms file not found: {hpo_terms_file} "
+            "(export it from hpo_data.db, see 'HPO terms file' in scripts/README.md)"
+        )
 
     if errors:
         for error in errors:
