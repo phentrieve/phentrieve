@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from phentrieve.llm import batching
 from phentrieve.llm import pipeline as pipeline_module
 from phentrieve.llm.config import (
     DEFAULT_PHASE1_GROUP_MAX_WORKERS,
@@ -310,7 +311,7 @@ def test_modifier_mapping_single_batch_and_single_worker_avoid_thread_pool(
     def _forbid_pool(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("ThreadPoolExecutor should not be created")
 
-    monkeypatch.setattr(pipeline_module, "ThreadPoolExecutor", _forbid_pool)
+    monkeypatch.setattr(batching, "ThreadPoolExecutor", _forbid_pool)
 
     def _ok_handler(call: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int], int]:
         items = _extract_payload_items(call["user_prompt"])

@@ -5,11 +5,11 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, TypeAlias, TypeVar
+from typing import Any, TypeAlias
 
+from phentrieve.llm.batching import run_indexed_batches
 from phentrieve.llm.config import (
     DEFAULT_GROUNDED_PHASE1_BASE_OUTPUT_TOKENS,
     DEFAULT_GROUNDED_PHASE1_MAX_OUTPUT_TOKENS,
@@ -211,106 +211,6 @@ def _grounded_phase1_output_token_budget(chunk_count: int) -> int:
         DEFAULT_GROUNDED_PHASE1_MAX_OUTPUT_TOKENS,
         max(DEFAULT_GROUNDED_PHASE1_MIN_OUTPUT_TOKENS, proportional),
     )
-
-
-_TItem = TypeVar("_TItem")
-_TResult = TypeVar("_TResult")
-
-
-class _SiblingAborted(LLMRequestCancelledError):
-    """Internal sentinel raised when a queued batch is skipped after sibling abort."""
-
-
-def _run_indexed_batches(
-    items: Sequence[_TItem],
-    worker: Callable[[_TItem], _TResult],
-    *,
-    max_workers: int,
-    extract_usage: Callable[[_TResult], tuple[dict[str, int], int]] | None = None,
-) -> list[_TResult]:
-    """Run work items sequentially or in a bounded thread pool in input order.
-
-    On any unhandled exception, signals sibling workers to abort, cancels
-    queued futures, and waits for in-flight workers to finish cleanly before
-    re-raising. When ``extract_usage`` is given and an ``LLMPipelinePhaseError``
-    is raised, usage and request counts from completed siblings are merged into
-    the exception.
-    """
-    if not items:
-        return []
-    if len(items) == 1 or max_workers <= 1:
-        results: list[_TResult] = []
-        for item in items:
-            try:
-                results.append(worker(item))
-            except LLMPipelinePhaseError as exc:
-                if extract_usage is not None:
-                    usage: dict[str, int] = {}
-                    requests = 0
-                    for done in results:
-                        done_usage, done_reqs = extract_usage(done)
-                        usage = _sum_usage_dicts(usage, done_usage)
-                        requests += done_reqs
-                    exc.usage = _sum_usage_dicts(usage, exc.usage)
-                    exc.request_count = requests + exc.request_count
-                raise
-        return results
-
-    abort = threading.Event()
-
-    def _run_one(item: _TItem) -> _TResult:
-        if abort.is_set():
-            raise _SiblingAborted("Batch cancelled after sibling abort")
-        try:
-            return worker(item)
-        except BaseException:
-            abort.set()
-            raise
-
-    indexed_results: list[tuple[int, _TResult]] = []
-    executor = ThreadPoolExecutor(max_workers=max_workers)
-    futures: dict[Future[_TResult], int] = {}
-    failed_future: Future[_TResult] | None = None
-    try:
-        futures = {
-            executor.submit(_run_one, item): index for index, item in enumerate(items)
-        }
-        for future in as_completed(futures):
-            failed_future = future
-            try:
-                indexed_results.append((futures[future], future.result()))
-            except _SiblingAborted:
-                continue
-    except BaseException as exc:
-        abort.set()
-        for pending in futures:
-            pending.cancel()
-        executor.shutdown(wait=True, cancel_futures=True)
-        if extract_usage is not None and isinstance(exc, LLMPipelinePhaseError):
-            usage = {}
-            requests = 0
-            for other in futures:
-                if other is failed_future or not other.done() or other.cancelled():
-                    continue
-                try:
-                    other_res = other.result()
-                except LLMPipelinePhaseError as other_exc:
-                    usage = _sum_usage_dicts(usage, other_exc.usage)
-                    requests += other_exc.request_count
-                    continue
-                except BaseException:
-                    continue
-                other_usage, other_reqs = extract_usage(other_res)
-                usage = _sum_usage_dicts(usage, other_usage)
-                requests += other_reqs
-            exc.usage = _sum_usage_dicts(usage, exc.usage)
-            exc.request_count = requests + exc.request_count
-        raise
-    else:
-        executor.shutdown(wait=True)
-
-    indexed_results.sort(key=lambda pair: pair[0])
-    return [result for _index, result in indexed_results]
 
 
 class _TimeoutBreaker:
@@ -1826,7 +1726,7 @@ class TwoPhaseLLMPipeline:
                 truncation_retried,
             )
 
-        group_results = _run_indexed_batches(
+        group_results = run_indexed_batches(
             indexed_groups,
             _run_group,
             max_workers=max_workers,
@@ -2840,7 +2740,7 @@ class TwoPhaseLLMPipeline:
         max_workers = min(
             len(batches), resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS)
         )
-        batch_results = _run_indexed_batches(
+        batch_results = run_indexed_batches(
             batches,
             _execute_batch,
             max_workers=max_workers,
@@ -3518,7 +3418,7 @@ class TwoPhaseLLMPipeline:
                 len(modifier_batches),
                 resolve_llm_max_workers(DEFAULT_PHASE1_GROUP_MAX_WORKERS),
             )
-            modifier_batch_results = _run_indexed_batches(
+            modifier_batch_results = run_indexed_batches(
                 modifier_batches,
                 _execute_modifier_batch,
                 max_workers=max_workers,
