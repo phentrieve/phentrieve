@@ -33,6 +33,7 @@ from phentrieve.config import (
     MULTI_VECTOR_RESULT_MULTIPLIER,
     VectorStoreConfig,
 )
+from phentrieve.embeddings import get_model_identity
 from phentrieve.retrieval.aggregation import (
     AggregationStrategy,
     aggregate_multi_vector_results,
@@ -43,6 +44,7 @@ from phentrieve.utils import (
     calculate_similarity,
     generate_collection_name,
     get_default_index_dir,
+    get_model_slug,
     parse_index_roots_metadata,
     resolve_data_path,
 )
@@ -79,6 +81,22 @@ _EXACT_ALIAS_STRATEGIES = frozenset(
         AggregationStrategy.ALL_MAX,
     }
 )
+# These combine several components of a term, so every vector of a candidate must
+# be scored: one that missed the truncated top-K is weak, not absent. The other
+# strategies only need the best vector, which a candidate always has.
+_ALL_COMPONENT_STRATEGIES = frozenset(
+    {
+        AggregationStrategy.LABEL_SYNONYMS_MIN,
+        AggregationStrategy.LABEL_SYNONYMS_CONSENSUS,
+        AggregationStrategy.ALL_WEIGHTED,
+        AggregationStrategy.ALL_MIN,
+        AggregationStrategy.CUSTOM,
+    }
+)
+# Candidates are found by their best vector, while these strategies rank them by
+# another score. On the flat index a wider pool is nearly free and keeps the
+# ranking from depending on a small n_results.
+_MIN_FLAT_RESCORE_RESULTS = 20
 _EXACT_ALIAS_FLOOR = 0.99
 _EXACT_ALIAS_BOOST = 0.9899
 _UNCACHEABLE = object()
@@ -230,6 +248,10 @@ class RetrievalError(RuntimeError):
 
 class IndexRootsMismatchError(RetrievalError):
     """Raised when a collection's stored index_roots is incompatible with requirements."""
+
+
+class ModelIndexMismatchError(RetrievalError):
+    """Raised when an index would be queried with another model's embeddings."""
 
 
 def _get_collection_name(collection: Any) -> str:
@@ -506,6 +528,58 @@ class DenseRetriever:
             self._client = None
             _close_chroma_client(client)
 
+    def check_model_identity(self) -> None:
+        """Verify that the query encoder is the model that built the index.
+
+        Vectors of different models are not comparable, but often have the same
+        dimension, so a mix-up gives plausible but meaningless scores.
+
+        Names are compared by slug, as collection names are, so a local copy or
+        a short name of the same model is accepted. Unknown identities and
+        differing revisions only log a warning: older indexes and ONNX exports do
+        not record them.
+
+        Raises:
+            ModelIndexMismatchError: If both models are known and differ.
+        """
+        metadata = getattr(self.collection, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        index_model = metadata.get("model")
+        if not isinstance(index_model, str) or not index_model:
+            logging.warning(
+                "The index for '%s' does not record its embedding model; "
+                "cannot verify that queries use the same one.",
+                _sanitize(self.model_name),
+            )
+            # The collection was found under this name.
+            index_model = self.model_name
+
+        identity = get_model_identity(self.model)
+        if identity is None or not index_model:
+            logging.debug("Query encoder identity unknown; index check skipped")
+            return
+        encoder_name, encoder_revision = identity
+        if get_model_slug(encoder_name) != get_model_slug(index_model):
+            raise ModelIndexMismatchError(
+                f"The index was built with embedding model '{index_model}', but "
+                f"queries would be encoded with '{encoder_name}'. Load "
+                f"'{index_model}' as the query encoder."
+            )
+        index_revision = metadata.get("model_revision")
+        if (
+            encoder_revision
+            and isinstance(index_revision, str)
+            and index_revision not in ("", "unpinned", encoder_revision)
+        ):
+            logging.warning(
+                "The index for '%s' was built with model revision %s, but queries "
+                "use %s; rebuild the index if scores look off.",
+                _sanitize(index_model),
+                _sanitize(index_revision),
+                _sanitize(encoder_revision),
+            )
+
     def get_index_roots(self) -> tuple[str, ...]:
         """Return the canonical index_roots stored on the ChromaDB collection.
 
@@ -719,6 +793,7 @@ class DenseRetriever:
             if owning_client is not None and final_index_dir.is_dir():
                 from phentrieve.retrieval.flat_index import (
                     export_flat_index_from_chroma,
+                    flat_export_lock,
                     load_flat_index,
                 )
 
@@ -728,7 +803,10 @@ class DenseRetriever:
                     if isinstance(raw_name, str) and raw_name
                     else collection_name
                 )
-                with _get_flat_export_lock(final_index_dir, export_name):
+                with (
+                    _get_flat_export_lock(final_index_dir, export_name),
+                    flat_export_lock(final_index_dir, export_name),
+                ):
                     flat_collection = load_flat_index(final_index_dir, export_name)
                     if flat_collection is None:
                         flat_collection = export_flat_index_from_chroma(
@@ -761,6 +839,10 @@ class DenseRetriever:
 
         Returns:
             DenseRetriever instance or None if connection failed
+
+        Raises:
+            ModelIndexMismatchError: If ``model`` is known to be a different model
+                than the one that built the index.
         """
         connected = cls.connect_collection(
             model_name=model_name,
@@ -778,6 +860,11 @@ class DenseRetriever:
         )
         instance.model_name = model_name  # Store for reference
         instance.index_base_path = final_index_dir  # Store resolved path
+        try:
+            instance.check_model_identity()
+        except ModelIndexMismatchError:
+            instance.close()
+            raise
         return instance
 
     def _cache_subtree_entry(
@@ -789,6 +876,54 @@ class DenseRetriever:
             while len(self._subtree_cache) > MAX_SUBTREE_CACHE_ENTRIES:
                 self._subtree_cache.popitem(last=False)
             return entry
+
+    def _fetch_term_vectors(self, term_ids: list[str]) -> dict[str, Any]:
+        """Fetch all ChromaDB vectors of ``term_ids`` and L2-normalize them."""
+        import numpy as np
+
+        ids_acc: list[str] = []
+        docs_acc: list[str] = []
+        metas_acc: list[dict[str, Any]] = []
+        emb_chunks: list[Any] = []
+
+        for start in range(0, len(term_ids), CHROMA_SUBTREE_GET_BATCH_SIZE):
+            batch_ids = term_ids[start : start + CHROMA_SUBTREE_GET_BATCH_SIZE]
+            part = self.collection.get(
+                where=cast(Any, {"hpo_id": {"$in": batch_ids}}),
+                include=cast(Any, ["embeddings", "metadatas", "documents"]),
+            )
+            part_ids = list(part.get("ids") or [])
+            if not part_ids:
+                continue
+            part_embs = part.get("embeddings")
+            if part_embs is None or len(part_embs) == 0:
+                continue
+            raw_docs = list(part.get("documents") or [""] * len(part_ids))
+            raw_metas = list(part.get("metadatas") or [{}] * len(part_ids))
+            part_docs = [doc if isinstance(doc, str) else "" for doc in raw_docs]
+            part_metas = [meta if isinstance(meta, dict) else {} for meta in raw_metas]
+
+            ids_acc.extend(part_ids)
+            docs_acc.extend(part_docs)
+            metas_acc.extend(part_metas)
+            emb_chunks.append(np.asarray(part_embs, dtype=np.float32))
+
+        if not ids_acc:
+            return {
+                "ids": [],
+                "documents": [],
+                "metadatas": [],
+                "unit_embeddings": None,
+            }
+        stored_matrix = np.vstack(emb_chunks)
+        norms = np.linalg.norm(stored_matrix, axis=1, keepdims=True)
+        safe_norms = np.where(norms > 0.0, norms, 1.0)
+        return {
+            "ids": ids_acc,
+            "documents": docs_acc,
+            "metadatas": metas_acc,
+            "unit_embeddings": stored_matrix / safe_norms,
+        }
 
     def _load_allowed_term_cache(self, cache_key: frozenset[str]) -> dict[str, Any]:
         """Fetch and L2-normalize all collection vectors for ``cache_key``."""
@@ -810,62 +945,9 @@ class DenseRetriever:
                 continue
 
             try:
-                import numpy as np
-
-                ids_acc: list[str] = []
-                docs_acc: list[str] = []
-                metas_acc: list[dict[str, Any]] = []
-                emb_chunks: list[Any] = []
-
-                sorted_ids = sorted(cache_key)
-                for start in range(0, len(sorted_ids), CHROMA_SUBTREE_GET_BATCH_SIZE):
-                    batch_ids = sorted_ids[
-                        start : start + CHROMA_SUBTREE_GET_BATCH_SIZE
-                    ]
-                    part = self.collection.get(
-                        where=cast(Any, {"hpo_id": {"$in": batch_ids}}),
-                        include=cast(Any, ["embeddings", "metadatas", "documents"]),
-                    )
-                    part_ids = list(part.get("ids") or [])
-                    if not part_ids:
-                        continue
-                    part_embs = part.get("embeddings")
-                    if part_embs is None or len(part_embs) == 0:
-                        continue
-                    raw_docs = list(part.get("documents") or [""] * len(part_ids))
-                    raw_metas = list(part.get("metadatas") or [{}] * len(part_ids))
-                    part_docs = [
-                        doc if isinstance(doc, str) else "" for doc in raw_docs
-                    ]
-                    part_metas = [
-                        meta if isinstance(meta, dict) else {} for meta in raw_metas
-                    ]
-
-                    ids_acc.extend(part_ids)
-                    docs_acc.extend(part_docs)
-                    metas_acc.extend(part_metas)
-                    emb_chunks.append(np.asarray(part_embs, dtype=np.float32))
-
-                if not ids_acc:
-                    entry: dict[str, Any] = {
-                        "ids": [],
-                        "documents": [],
-                        "metadatas": [],
-                        "unit_embeddings": None,
-                    }
-                else:
-                    stored_matrix = np.vstack(emb_chunks)
-                    norms = np.linalg.norm(stored_matrix, axis=1, keepdims=True)
-                    safe_norms = np.where(norms > 0.0, norms, 1.0)
-                    unit_embeddings = stored_matrix / safe_norms
-                    entry = {
-                        "ids": ids_acc,
-                        "documents": docs_acc,
-                        "metadatas": metas_acc,
-                        "unit_embeddings": unit_embeddings,
-                    }
-
-                return self._cache_subtree_entry(cache_key, entry)
+                return self._cache_subtree_entry(
+                    cache_key, self._fetch_term_vectors(sorted(cache_key))
+                )
             finally:
                 with self._subtree_cache_lock:
                     self._subtree_inflight.pop(cache_key, None)
@@ -873,6 +955,7 @@ class DenseRetriever:
 
     def _get_flat_subtree_rows(
         self,
+        flat_collection: Any,
         allowed_key: frozenset[str],
         where: Mapping[str, Any] | None,
     ) -> Any:
@@ -886,9 +969,7 @@ class DenseRetriever:
                     cache.move_to_end(cache_key)
                     return cache[cache_key]
 
-        rows = cast(Any, self.collection).matching_rows_for_hpo_ids(
-            allowed_key, where=where
-        )
+        rows = flat_collection.matching_rows_for_hpo_ids(allowed_key, where=where)
         if where_key is not _UNCACHEABLE and cache is not None and lock is not None:
             with lock:
                 cache[cache_key] = rows
@@ -935,7 +1016,8 @@ class DenseRetriever:
             try:
                 import numpy as np
 
-                flat_col = cast(Any, self.collection)
+                # One view for rows and vectors, also if close() runs meanwhile.
+                flat_col = cast(Any, self.collection).snapshot()
                 vectors = flat_col.vectors
                 col_ids = flat_col._ids
                 col_docs = flat_col._documents
@@ -943,7 +1025,9 @@ class DenseRetriever:
                 if vectors.ndim != 2 or vectors.shape[0] == 0 or len(col_ids) == 0:
                     return [_empty_result() for _ in texts]
 
-                rows = self._get_flat_subtree_rows(frozenset(allowed_term_ids), where)
+                rows = self._get_flat_subtree_rows(
+                    flat_col, frozenset(allowed_term_ids), where
+                )
                 if len(rows) == 0:
                     return [_empty_result() for _ in texts]
                 if n_results is not None and n_results <= 0:
@@ -1178,6 +1262,7 @@ class DenseRetriever:
         allowed_term_ids: set[str] | frozenset[str] | None = None,
         where: dict[str, Any] | None = None,
         _include_documents: bool = True,
+        _query_embeddings: Any | None = None,
     ) -> list[dict[str, Any]]:
         """
         Generate embeddings for multiple texts and query the HPO index in batch.
@@ -1229,11 +1314,12 @@ class DenseRetriever:
         logging.info("Processing batch query with %s texts", _sanitize(len(texts)))
 
         try:
-            # Generate embeddings for all query texts at once (more efficient)
-            device_name = _resolve_model_device(self.model)
-
             # Encode all texts in one batch - this is much faster than encoding one at a time
-            query_embeddings = self.model.encode(texts, device=device_name)
+            query_embeddings = (
+                self.model.encode(texts, device=_resolve_model_device(self.model))
+                if _query_embeddings is None
+                else _query_embeddings
+            )
 
             is_flat_exact = getattr(self.collection, "_is_flat_exact", False) is True
             # Keep 3x candidate margin even for flat exact: the full matmul already ran
@@ -1361,6 +1447,7 @@ class DenseRetriever:
         where: dict[str, Any] | None = None,
         _include_documents: bool = True,
         _use_cache: bool = True,
+        _query_embeddings: Any | None = None,
     ) -> dict[str, Any]:
         """
         Generate embedding for input text and query the HPO index.
@@ -1407,6 +1494,8 @@ class DenseRetriever:
             extra_kwargs["where"] = where
         if not _include_documents:
             extra_kwargs["_include_documents"] = _include_documents
+        if _query_embeddings is not None:
+            extra_kwargs["_query_embeddings"] = _query_embeddings
         batch_results = self.query_batch(
             [text], n_results, include_similarities, **extra_kwargs
         )
@@ -1490,6 +1579,98 @@ class DenseRetriever:
             "distances": [filtered_distances],
             "similarities": [filtered_similarities],
         }
+
+    def _encode_for_rescoring(self, texts: list[str]) -> Any:
+        """Encode query texts once for both retrieval and candidate rescoring."""
+        import numpy as np
+
+        try:
+            embeddings = self.model.encode(
+                texts, device=_resolve_model_device(self.model)
+            )
+            matrix = np.asarray(embeddings, dtype=np.float32)
+            return matrix.reshape(len(texts), -1)
+        except Exception as e:
+            logging.error("Error encoding HPO query texts: %s", _sanitize(e))
+            raise RetrievalError(f"Encoding HPO query texts failed: {e}") from e
+
+    def _rescore_candidate_terms(
+        self,
+        query_embeddings: Any,
+        raw_results: list[dict[str, Any]],
+        *,
+        where: Mapping[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """Score every vector of the terms found in ``raw_results``, per text.
+
+        shortcut: candidates still come from the best-vector search, so a term
+        with no vector in that pool is not considered; its score would be exact
+        but it may be missing from the ranking. The ChromaDB backend uses the
+        smaller pool of ``n_results`` and needs one extra ``get`` per 200 terms.
+        """
+        import numpy as np
+
+        try:
+            candidates = [
+                frozenset(
+                    meta["hpo_id"]
+                    for meta in (result.get("metadatas") or [[]])[0]
+                    if meta.get("hpo_id")
+                )
+                for result in raw_results
+            ]
+            rows_per_text: list[Any]
+            if getattr(self.collection, "_is_flat_exact", False) is True:
+                view = cast(Any, self.collection).snapshot()
+                vectors, ids, metadatas = view.vectors, view._ids, view._metadatas
+                rows_per_text = [
+                    view.matching_rows_for_hpo_ids(terms, where=where)
+                    for terms in candidates
+                ]
+            else:
+                fetched = self._fetch_term_vectors(
+                    sorted(frozenset[str]().union(*candidates))
+                )
+                vectors = fetched["unit_embeddings"]
+                ids, metadatas = fetched["ids"], fetched["metadatas"]
+                rows_by_term: dict[str, list[int]] = {}
+                for row, meta in enumerate(metadatas):
+                    rows_by_term.setdefault(meta.get("hpo_id", ""), []).append(row)
+                rows_per_text = [
+                    [row for term in terms for row in rows_by_term.get(term, ())]
+                    for terms in candidates
+                ]
+
+            norms = np.linalg.norm(query_embeddings, axis=1, keepdims=True)
+            unit_queries = query_embeddings / np.where(norms > 0.0, norms, 1.0)
+            # Copying rows out of the mmap is only cheaper for a small share of it.
+            total_rows = sum(len(rows) for rows in rows_per_text)
+            all_scores = (
+                unit_queries @ vectors.T if total_rows * 8 > len(ids) > 0 else None
+            )
+            rescored: list[dict[str, Any]] = []
+            for idx, rows in enumerate(rows_per_text):
+                similarities: list[float] = []
+                if len(rows) > 0:
+                    scores = (
+                        vectors[rows] @ unit_queries[idx]
+                        if all_scores is None
+                        else all_scores[idx, rows]
+                    )
+                    similarities = [
+                        calculate_similarity(1.0 - float(score)) for score in scores
+                    ]
+                rescored.append(
+                    {
+                        "ids": [[ids[int(row)] for row in rows]],
+                        "metadatas": [[metadatas[int(row)] for row in rows]],
+                        "similarities": [similarities],
+                    }
+                )
+            return rescored
+        except Exception as e:
+            logging.error("Error rescoring HPO candidate terms: %s", _sanitize(e))
+            raise RetrievalError(f"Rescoring HPO candidate terms failed: {e}") from e
 
     def _postprocess_multi_vector_candidates(
         self,
@@ -1681,7 +1862,12 @@ class DenseRetriever:
                 and resolved_strategy == AggregationStrategy.LABEL_ONLY
                 and effective_alpha == 0.0
             )
-            else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+            else (
+                max(n_results, _MIN_FLAT_RESCORE_RESULTS)
+                if is_flat_exact and resolved_strategy in _ALL_COMPONENT_STRATEGIES
+                else n_results
+            )
+            * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
         # Query the index via query(..., _use_cache=False) so callers/tests mocking
@@ -1696,7 +1882,15 @@ class DenseRetriever:
             }
             if component_where is not None:
                 query_kwargs["where"] = component_where
-            raw_results = self.query(**query_kwargs)
+            if resolved_strategy in _ALL_COMPONENT_STRATEGIES:
+                embeddings = self._encode_for_rescoring([text])
+                raw_results = self._rescore_candidate_terms(
+                    embeddings,
+                    [self.query(**query_kwargs, _query_embeddings=embeddings)],
+                    where=component_where,
+                )[0]
+            else:
+                raw_results = self.query(**query_kwargs)
         else:
             # Score every cached vector of the allowed subset without truncation
             # so all component vectors participate in multi-vector aggregation.
@@ -1783,7 +1977,12 @@ class DenseRetriever:
                 and resolved_strategy == AggregationStrategy.LABEL_ONLY
                 and effective_alpha == 0.0
             )
-            else n_results * MULTI_VECTOR_RESULT_MULTIPLIER
+            else (
+                max(n_results, _MIN_FLAT_RESCORE_RESULTS)
+                if is_flat_exact and resolved_strategy in _ALL_COMPONENT_STRATEGIES
+                else n_results
+            )
+            * MULTI_VECTOR_RESULT_MULTIPLIER
         )
 
         if allowed_term_ids is None:
@@ -1795,7 +1994,15 @@ class DenseRetriever:
             }
             if component_where is not None:
                 qb_kwargs["where"] = component_where
-            raw_batch_results = self.query_batch(**qb_kwargs)
+            if resolved_strategy in _ALL_COMPONENT_STRATEGIES:
+                embeddings = self._encode_for_rescoring(texts)
+                raw_batch_results = self._rescore_candidate_terms(
+                    embeddings,
+                    self.query_batch(**qb_kwargs, _query_embeddings=embeddings),
+                    where=component_where,
+                )
+            else:
+                raw_batch_results = self.query_batch(**qb_kwargs)
         else:
             allowed_kwargs: dict[str, Any] = {
                 "allowed_term_ids": allowed_term_ids,

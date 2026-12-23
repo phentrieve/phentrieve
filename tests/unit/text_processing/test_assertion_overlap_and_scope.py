@@ -90,15 +90,13 @@ class TestNegatedScopeCallerParity:
             },
             {"text": "Patient has ataxia.", "status": "affirmed"},
         ]
-        adaptive_rechunker._aggregate(
+        adaptive_rechunker._match_chunks(
             chunks=chunks,
             raw=[{}, {}],
             retriever=MagicMock(),
             num_results_per_chunk=5,
             chunk_retrieval_threshold=0.3,
             language="en",
-            min_confidence_for_aggregated=0.3,
-            include_details=False,
             assertion_statuses=["negated", "affirmed"],
         )
 

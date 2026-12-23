@@ -187,3 +187,29 @@ def test_build_rejects_an_unpinned_hpo_version(
     )
 
     assert not success
+
+
+@pytest.mark.parametrize(
+    ("recorded_revision", "accepted"),
+    [("unpinned", True), (None, True), ("b" * 40, True), ("c" * 40, False)],
+)
+def test_pinned_build_reuses_collection_without_recorded_revision(
+    monkeypatch, tmp_path, documents, metadatas, ids, recorded_revision, accepted
+):
+    client = _install_client(monkeypatch)
+    build = {
+        "documents": documents,
+        "metadatas": metadatas,
+        "ids": ids,
+        "model": _Model(),
+        "model_name": "unit/model",
+        "index_dir": tmp_path,
+        "hpo_version": "v2026-06-23",
+        "hpo_source_sha256": "a" * 64,
+        "model_revision": "b" * 40,
+    }
+    assert chromadb_indexer.build_chromadb_index(recreate=True, **build)
+    assert client.collection is not None
+    client.collection.metadata["model_revision"] = recorded_revision
+
+    assert chromadb_indexer.build_chromadb_index(recreate=False, **build) is accepted

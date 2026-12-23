@@ -176,6 +176,39 @@ def assess_chunk_quality(
     )
 
 
+def _sentence_windows(
+    sentences: list[str], config: AdaptiveRechunkingConfig
+) -> list[tuple[int, int]]:
+    """Group sentences into ``(first, end)`` windows that cover every sentence.
+
+    A window shorter than ``min_chunk_chars`` joins the one before it, or the
+    next one at the start. It is never dropped: the children replace the parent,
+    so a dropped sentence would take its findings with it.
+    """
+    # Sliding window: window=max_sentences_per_subchunk, step=window-overlap.
+    # Clamp window strictly below len(sentences) so 2-3 sentence parents subdivide
+    # instead of dropping the first window (identical to parent) and losing sentences.
+    window = min(max(1, config.max_sentences_per_subchunk), len(sentences) - 1)
+    overlap = max(0, min(config.overlap_sentences, window - 1))
+    step = window - overlap
+
+    windows: list[tuple[int, int]] = []
+    pending_first: int | None = None
+    for first in range(0, len(sentences), step):
+        end = min(first + window, len(sentences))
+        if pending_first is not None:
+            first, pending_first = pending_first, None
+        if len(" ".join(sentences[first:end])) >= config.min_chunk_chars:
+            windows.append((first, end))
+        elif windows:
+            windows[-1] = (windows[-1][0], end)
+        else:
+            pending_first = first
+        if end >= len(sentences):
+            break
+    return windows
+
+
 def subdivide_parent_chunk(
     parent_chunk: dict[str, Any],
     language: str,
@@ -188,8 +221,9 @@ def subdivide_parent_chunk(
     ``TextProcessingPipeline`` output. Sub-chunks inherit the parent's
     ``status`` / ``assertion_details`` (no re-detection in v1 - subdividing
     a NEGATED parent must not flip non-negated tail clauses to AFFIRMED).
+    The sub-chunks together cover all sentences of the parent.
     Returns ``[]`` if no useful subdivision is possible (single-sentence
-    parent, empty text, or every candidate would be dropped).
+    parent, empty text, or sentences too short to stand alone).
 
     Each sub-chunk's ``source_indices.processing_stages`` gets the parent's
     stages plus ``"adaptive_rechunker_depth_<N>"`` for traceability, and its
@@ -209,14 +243,9 @@ def subdivide_parent_chunk(
     if len(sentences) <= 1:
         return []  # Single sentence - no useful subdivision.
 
-    # Sliding window: window=max_sentences_per_subchunk, step=window-overlap.
-    # Clamp window strictly below len(sentences) so 2-3 sentence parents subdivide
-    # instead of dropping the first window (identical to parent) and losing sentences.
-    window = min(max(1, config.max_sentences_per_subchunk), len(sentences) - 1)
-    overlap = max(0, min(config.overlap_sentences, window - 1))
-    step = window - overlap
-    if step <= 0:
-        step = 1
+    windows = _sentence_windows(sentences, config)
+    if len(windows) <= 1:
+        return []  # The only window is the whole parent.
 
     parent_start = parent_chunk.get("start_char")
     parent_end = parent_chunk.get("end_char")
@@ -225,7 +254,6 @@ def subdivide_parent_chunk(
     parent_stages = list(
         parent_chunk.get("source_indices", {}).get("processing_stages", [])
     )
-    parent_text_stripped = parent_text.strip()
 
     # Precompute monotonic per-sentence spans so repeated sentences map forward.
     sent_spans: list[tuple[int, int]] = []
@@ -247,42 +275,31 @@ def subdivide_parent_chunk(
 
     children: list[dict[str, Any]] = []
     seen_texts: set[str] = set()
-    for i in range(0, len(sentences), step):
-        group = sentences[i : i + window]
-        if group:
-            sub_text = " ".join(group).strip()
-            if (
-                sub_text
-                and sub_text != parent_text_stripped
-                and sub_text not in seen_texts
-            ):
-                seen_texts.add(sub_text)
-                if len(sub_text) >= config.min_chunk_chars:
-                    if parent_start is None or parent_start < 0:
-                        start_char = parent_start
-                        end_char = parent_end
-                    else:
-                        start_char = parent_start + sent_spans[i][0]
-                        end_char = (
-                            parent_start
-                            + sent_spans[min(i + window, len(sentences)) - 1][1]
-                        )
+    for first, end in windows:
+        sub_text = " ".join(sentences[first:end])
+        if sub_text in seen_texts:
+            continue
+        seen_texts.add(sub_text)
+        if parent_start is None or parent_start < 0:
+            start_char = parent_start
+            end_char = parent_end
+        else:
+            start_char = parent_start + sent_spans[first][0]
+            end_char = parent_start + sent_spans[end - 1][1]
 
-                    children.append(
-                        {
-                            "text": sub_text,
-                            "status": parent_status,
-                            "assertion_details": parent_details,
-                            "source_indices": {
-                                "processing_stages": parent_stages
-                                + [f"adaptive_rechunker_depth_{depth}"],
-                            },
-                            "start_char": start_char,
-                            "end_char": end_char,
-                        }
-                    )
-        if i + window >= len(sentences):
-            break
+        children.append(
+            {
+                "text": sub_text,
+                "status": parent_status,
+                "assertion_details": parent_details,
+                "source_indices": {
+                    "processing_stages": parent_stages
+                    + [f"adaptive_rechunker_depth_{depth}"],
+                },
+                "start_char": start_char,
+                "end_char": end_char,
+            }
+        )
 
     return children
 
@@ -337,14 +354,13 @@ def apply_score_improvement_gate(
 class AdaptiveRechunkingResult:
     """Return value of ``run_adaptive_rechunking``.
 
-    Mirrors the legacy 2-tuple ``(aggregated_results, chunk_results)`` that
-    callers expect from ``orchestrate_hpo_extraction`` while also exposing
-    the (possibly expanded / curated) ``processed_chunks`` and a ``meta``
-    dict with bookkeeping for telemetry / logging.
+    Holds the (possibly expanded / curated) ``processed_chunks`` with their
+    matches in ``chunk_results`` and a ``meta`` dict with bookkeeping for
+    telemetry / logging. Chunks are not aggregated here: only the caller knows
+    how to keep the findings of relatives apart from the patient's.
     """
 
     processed_chunks: list[dict[str, Any]]
-    aggregated_results: list[dict[str, Any]]
     chunk_results: list[dict[str, Any]]
     meta: dict[str, Any]
 
@@ -367,35 +383,26 @@ def _no_op_result(
     chunk_results: list[dict[str, Any]],
     meta: dict[str, Any],
 ) -> AdaptiveRechunkingResult:
-    """Return a result that mirrors the inputs without doing anything.
-
-    ``aggregated_results`` is left empty - the caller already holds the
-    aggregated output from the initial extraction pass and does not need
-    the rechunker to recompute it when adaptive re-chunking is disabled
-    or no chunks were flagged.
-    """
+    """Return a result that mirrors the inputs without doing anything."""
     return AdaptiveRechunkingResult(
         processed_chunks=list(processed_chunks),
-        aggregated_results=[],
         chunk_results=list(chunk_results),
         meta=meta,
     )
 
 
-def _aggregate(
+def _match_chunks(
     chunks: list[dict[str, Any]],
     raw: list[dict[str, Any]],
     retriever: Any,
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
     language: str,
-    min_confidence_for_aggregated: float,
-    include_details: bool,
     assertion_statuses: list[str | None] | None,
     top_term_per_chunk: bool = False,
-) -> Any:
-    """Re-aggregate via ``orchestrate_hpo_extraction`` with precomputed raw
-    results so retrieval is skipped (cost-model invariant).
+) -> list[dict[str, Any]]:
+    """Rebuild per-chunk matches via ``orchestrate_hpo_extraction`` with
+    precomputed raw results so retrieval is skipped (cost-model invariant).
     """
     # Lazy import to avoid an import cycle: the orchestrator depends on
     # the retriever module, and this module is imported from CLI / API
@@ -416,12 +423,11 @@ def _aggregate(
         chunk_retrieval_threshold=chunk_retrieval_threshold,
         language=language,
         top_term_per_chunk=top_term_per_chunk,
-        min_confidence_for_aggregated=min_confidence_for_aggregated,
         assertion_statuses=assertion_statuses,
-        include_details=include_details,
         precomputed_query_results=raw,  # KEY: skips query_batch.
         chunk_negated_scope_texts=chunk_negated_scope_texts,
-    )
+        skip_aggregation=True,
+    ).chunk_results
 
 
 def run_adaptive_rechunking(
@@ -433,16 +439,14 @@ def run_adaptive_rechunking(
     config: AdaptiveRechunkingConfig,
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
-    min_confidence_for_aggregated: float,
-    include_details: bool,
     assertion_statuses: list[str | None] | None = None,
     top_term_per_chunk: bool = False,
 ) -> AdaptiveRechunkingResult:
     """Top-level adaptive re-chunking orchestration.
 
     Cost contract: at most ``config.max_depth`` additional retrieval calls
-    (one per recursion level where chunks flag as poor). Re-aggregation uses
-    ``orchestrate_hpo_extraction(precomputed_query_results=...)`` so
+    (one per recursion level where chunks flag as poor). The final matches come
+    from ``orchestrate_hpo_extraction(precomputed_query_results=...)`` so
     existing chunk results are not re-queried.
 
     The function:
@@ -455,8 +459,8 @@ def run_adaptive_rechunking(
       6. Rebuilds the flat chunk list (originals for non-flagged or
          reverted parents, accepted children for kept parents).
       7. Recurses on the new list up to ``config.max_depth``.
-      8. Re-aggregates once at the end via
-         ``orchestrate_hpo_extraction(precomputed_query_results=...)``.
+      8. Rebuilds the per-chunk matches once at the end. The caller
+         aggregates them, split by who the finding belongs to.
     """
     meta: dict[str, Any] = {
         "enabled": config.enabled,
@@ -481,9 +485,7 @@ def run_adaptive_rechunking(
     meta["trigger_count"] = len(initial_poor)
 
     if not initial_poor:
-        # Nothing to subdivide - keep inputs as-is and skip aggregation
-        # (the caller already has aggregated_results from the initial
-        # extraction pass).
+        # Nothing to subdivide - keep inputs as-is.
         return _no_op_result(processed_chunks, chunk_results, meta)
 
     from phentrieve.text_processing.hpo_extraction_orchestrator import (
@@ -656,27 +658,19 @@ def run_adaptive_rechunking(
 
     if not any_kept:
         # Nothing accepted - the flat list is unchanged from the input.
-        # Skip re-aggregation; caller already has the original aggregate.
         return _no_op_result(processed_chunks, chunk_results, meta)
-
-    # Final re-aggregation using ``precomputed_query_results`` - no
-    # retrieval call.
-    final = _aggregate(
-        current_chunks,
-        current_raw,
-        retriever,
-        num_results_per_chunk,
-        chunk_retrieval_threshold,
-        language,
-        min_confidence_for_aggregated,
-        include_details,
-        current_assertions,
-        top_term_per_chunk=top_term_per_chunk,
-    )
 
     return AdaptiveRechunkingResult(
         processed_chunks=current_chunks,
-        aggregated_results=final.aggregated_results,
-        chunk_results=final.chunk_results,
+        chunk_results=_match_chunks(
+            current_chunks,
+            current_raw,
+            retriever,
+            num_results_per_chunk,
+            chunk_retrieval_threshold,
+            language,
+            current_assertions,
+            top_term_per_chunk=top_term_per_chunk,
+        ),
         meta=meta,
     )
