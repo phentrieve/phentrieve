@@ -10,6 +10,9 @@
 
 import apiClient, { readCookie, refreshAccessToken } from './apiClient';
 
+// The user is signed out locally in any case; do not keep them waiting for the server.
+const LOGOUT_TIMEOUT_MS = 5000;
+
 function csrfHeaders() {
   const csrf = readCookie('csrf_token');
   return csrf ? { 'X-CSRF-Token': csrf } : {};
@@ -43,6 +46,7 @@ class AuthService {
   async logout() {
     const { data } = await apiClient.post('/auth/logout', null, {
       headers: csrfHeaders(),
+      timeout: LOGOUT_TIMEOUT_MS,
     });
     return data;
   }
