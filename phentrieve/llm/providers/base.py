@@ -76,6 +76,20 @@ def is_output_truncation_finish_reason(finish_reason: str | None) -> bool:
     return normalized in _OUTPUT_TRUNCATION_FINISH_REASONS
 
 
+def _may_have_generated(exc: Exception, status_code: Any) -> bool:
+    """Whether a failed request can still have cost a generation.
+
+    A rejected request (HTTP error status) or a failed connection has not. After
+    a read timeout the provider may have finished the work, so that counts.
+    """
+    if isinstance(status_code, int):
+        return status_code < 400
+    names = [cls.__name__ for cls in type(exc).__mro__]
+    return any("Timeout" in name for name in names) and not any(
+        name in {"ConnectTimeout", "PoolTimeout"} for name in names
+    )
+
+
 class LLMProvider(ABC):
     provider_name: str = ""
     model_name: str = ""
@@ -89,6 +103,7 @@ class LLMProvider(ABC):
         self.last_usage = {}
         self.last_finish_reason = None
         self.last_request_count = 0
+        self.last_call_billable = False
         self.last_structured_payload = None
         self.structured_retries = DEFAULT_PROVIDER_STRUCTURED_RETRIES
         self.structured_retry_token_multiplier = (
@@ -125,6 +140,15 @@ class LLMProvider(ABC):
     @last_request_count.setter
     def last_request_count(self, value: int) -> None:
         self._thread_state.last_request_count = int(value or 0)
+
+    @property
+    def last_call_billable(self) -> bool:
+        """Whether the last structured call got a response (or timed out)."""
+        return bool(getattr(self._thread_state, "last_call_billable", False))
+
+    @last_call_billable.setter
+    def last_call_billable(self, value: bool) -> None:
+        self._thread_state.last_call_billable = value
 
     @property
     def last_structured_payload(self) -> dict[str, Any] | None:
@@ -175,6 +199,7 @@ class LLMProvider(ABC):
         self.last_usage = {}
         self.last_finish_reason = None
         self.last_request_count = 0
+        self.last_call_billable = False
         self.last_structured_payload = None
 
         for attempt in range(1, structured_retries + 2):
@@ -345,9 +370,13 @@ class LLMProvider(ABC):
                 raise LLMRequestCancelledError("LLM request cancelled by caller")
             try:
                 request_count += 1
-                return call(), request_count
+                response = call()
+                self.last_call_billable = True
+                return response, request_count
             except catch_exceptions as exc:
                 last_exception = exc
+                if _may_have_generated(exc, extract_status(exc)):
+                    self.last_call_billable = True
                 if attempt > self.transient_retries or not is_retryable(exc):
                     # The caller gets no count from a raise; keep the sent
                     # requests visible in the accounting.

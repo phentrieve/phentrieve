@@ -1086,7 +1086,7 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
             with suppress(AttributeError):
                 cancellable.cancel_event = cancel_event
             provider.run_structured_prompt = _stop_when_cancelled(  # type: ignore[method-assign]
-                provider.run_structured_prompt, cancel_event
+                provider.run_structured_prompt, cancel_event, provider
             )
         extract_modifiers = bool(kwargs.get("extract_modifiers", False))
         ontology_profile = kwargs.get("ontology_profile")
@@ -1422,24 +1422,44 @@ _DEFAULT_FULL_TEXT_SERVICE = FullTextService(
 
 
 class LLMCancelToken(threading.Event):
-    """Set when the caller goes away; counts the paid LLM calls already started."""
+    """Set when the caller goes away; counts the paid LLM calls.
+
+    ``llm_calls_started`` counts calls that are running or got a response. A call
+    the provider rejected, or that never reached it, is taken back.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.llm_calls_started = 0
+        self._count_lock = threading.Lock()
+
+    def count_llm_call(self, change: int) -> None:
+        # Phase-1 groups run in parallel, and a lost update would break the
+        # quota rule, which refunds only at zero.
+        with self._count_lock:
+            self.llm_calls_started += change
 
 
 def _stop_when_cancelled(
-    call: Callable[..., Any], cancel_event: LLMCancelToken
+    call: Callable[..., Any], cancel_event: LLMCancelToken, provider: Any = None
 ) -> Callable[..., Any]:
-    """Wrap a provider call so no new LLM request starts after cancellation."""
+    """Wrap a provider call so no new LLM request starts after cancellation.
+
+    Counts the call as paid unless ``provider`` reports that it got no response.
+    """
 
     def guarded(*args: Any, **kwargs: Any) -> Any:
         if cancel_event.is_set():
             raise LLMRequestCancelledError("LLM request cancelled by caller")
-        # shortcut: unlocked += from parallel phase-1 threads may undercount; only > 0 matters, add threading.Lock if exact LLM call count is ever logged or billed concurrently
-        cancel_event.llm_calls_started += 1
-        return call(*args, **kwargs)
+        # Counted before the call, so a request that ends while the call is still
+        # running (timeout, failed sibling) is charged.
+        cancel_event.count_llm_call(1)
+        try:
+            return call(*args, **kwargs)
+        except Exception:
+            if not getattr(provider, "last_call_billable", True):
+                cancel_event.count_llm_call(-1)
+            raise
 
     return guarded
 

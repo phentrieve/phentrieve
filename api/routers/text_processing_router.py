@@ -118,8 +118,10 @@ async def _refund_if_no_llm_call_started(
     """Apply the quota rule to an LLM request that ends without an LLM result.
 
     One rule for errors, timeouts, cancellations and fallbacks (the MCP tool uses
-    the same): the request is charged once a paid LLM call has started. Refunding
-    later failures would allow unlimited paid calls.
+    the same): the request is charged once the LLM provider has returned a
+    response, usable or not, or a call to it is still running or timed out.
+    Refunding those would allow unlimited paid calls. A call the provider rejected
+    or that failed to connect is not charged.
     """
     if quota_status is not None and cancel_event.llm_calls_started == 0:
         await run_in_threadpool(release_llm_quota, quota_status)
@@ -132,8 +134,8 @@ def get_llm_quota_status(http_request: Request) -> dict[str, Any]:
     Reflects the authenticated tier (``PHENTRIEVE_LLM_AUTHENTICATED_DAILY_LIMIT``,
     for verified users) or the anonymous IP tier (``PHENTRIEVE_LLM_DAILY_LIMIT``).
     ``enforced`` indicates whether the quota is currently applied at all (see
-    ``PHENTRIEVE_LLM_QUOTA_ENFORCE``). A request counts once it has started a
-    paid LLM call, whether or not it then succeeds.
+    ``PHENTRIEVE_LLM_QUOTA_ENFORCE``). A request counts once the LLM provider has
+    returned a response, whether or not it can be used.
     """
     subject_key, daily_limit, authenticated, verified = _resolve_quota_subject(
         http_request
