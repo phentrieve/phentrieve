@@ -130,7 +130,7 @@ def run(tmp_path, monkeypatch):
         lambda **kwargs: [{"chunk_id": 1, "text": kwargs["text"]}],
     )
 
-    def start(stop_at: int | None):
+    def start(stop_at: int | None, phase_counts: dict[str, dict] | None = None):
         processed: list[str] = []
 
         class Pipeline:
@@ -143,7 +143,11 @@ def run(tmp_path, monkeypatch):
                 processed.append(text)
                 return LLMExtractionResult(
                     terms=[LLMPhenotype(term_id="HP:1", label="x", evidence=text)],
-                    meta=LLMMeta(llm_model="m", llm_mode="two_phase"),
+                    meta=LLMMeta(
+                        llm_model="m",
+                        llm_mode="two_phase",
+                        phase_counts=(phase_counts or {}).get(text, {}),
+                    ),
                 )
 
         monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", Pipeline)
@@ -181,6 +185,30 @@ def test_killed_run_resumes_after_its_last_document(run):
     third, result = run(stop_at=None)
     assert third == []
     assert result["cases"] == 12
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [
+        "phase1_unrecovered_groups",
+        "negated_qualifier_failures",
+        "modifier_retrieval_failed",
+        "modifier_failed_batches",
+    ],
+)
+@pytest.mark.parametrize("stop_at", [5, None])
+def test_incomplete_document_is_replaced_on_resume(run, lost, stop_at):
+    run(stop_at=stop_at, phase_counts={"text 2": {lost: 1}})
+
+    retried, result = run(stop_at=None)
+
+    expected = {2} | set(range(12 if stop_at is None else stop_at, 12))
+    assert sorted(retried) == sorted(f"text {i}" for i in expected)
+    assert (result["cases"], result["incomplete_cases"]) == (12, 0)
+    final = json.loads((run.run_dir() / "checkpoint.json").read_text())
+    for records in ("results", "prediction_records"):
+        doc_ids = [record["doc_id"] for record in final[records]]
+        assert sorted(doc_ids) == sorted(f"doc-{i}" for i in range(12))
 
 
 def test_run_without_a_live_journal_resumes_from_the_committed_checkpoint(run):

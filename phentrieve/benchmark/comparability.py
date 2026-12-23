@@ -20,8 +20,11 @@ from phentrieve.benchmark.data_loader import parse_gold_terms
 #
 # v3: obsolete/alternative gold HPO IDs are mapped to active IDs; a fully processed
 #     document without gold terms and predictions scores 1.0 instead of 0.0 in
-#     per-document metrics; plain JSON files are scored without a dataset-specific
-#     assertion projection unless ``--dataset`` asks for one.
+#     per-document metrics. Predictions with an unrecognized assertion count as
+#     UNCERTAIN instead of PRESENT, ``other`` is never scored, relatives' findings
+#     count as FAMILY_HISTORY unless they are ruled out. LLM benchmark: plain JSON
+#     files are scored as annotated unless ``--dataset`` names a corpus; gold that
+#     carries no assertions (also GSC_plus and ID_68) is scored present-only.
 # v2: gold IDs scored as written; empty documents score 0.0; the GeneReviews
 #     projection applied to every LLM benchmark file by default. Extraction runs of
 #     this version did not record a contract.

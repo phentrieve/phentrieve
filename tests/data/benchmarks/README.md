@@ -27,15 +27,18 @@ tests/data/benchmarks/
 
 ## Extraction Baselines
 
-`baselines/tiny_strict_summary.json` and `baselines/tiny_present_only_summary.json`
-predate scoring contract v3 and do not record how they were scored.
-`benchmark extraction assert-no-regression` therefore refuses them with exit code 2
-until they are regenerated. That needs the BioLORD index and embedding model:
+`baselines/tiny_strict_summary.json` and `baselines/tiny_present_only_summary.json` are
+the baselines for `benchmark extraction assert-no-regression`. They were scored under
+contract v3 with BioLORD and the multi-vector index of the v2026-09-01 data bundle.
+Regenerate them after every intended change of the results, of the scoring contract, or
+of the tiny dataset; the gate refuses baselines of another contract or dataset. This
+needs the BioLORD index and embedding model:
 
 ```bash
 for mode in strict present-only; do
   phentrieve benchmark extraction run tests/data/extraction/tiny_extraction_test.json \
-    --scoring-mode "$mode" --no-bootstrap-ci --output-dir results --run-id "baseline-$mode"
+    --scoring-mode "$mode" --no-bootstrap-ci --output-dir results --run-id "baseline-$mode" \
+    --overwrite
   cp results/extraction/tiny_extraction_test/*/"baseline-$mode"/legacy/extraction_summary.json \
     "tests/data/benchmarks/baselines/tiny_${mode//-/_}_summary.json"
 done

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -18,6 +19,8 @@ from phentrieve.benchmark.extraction_cli import app
 from phentrieve.benchmark.result_store import create_run_layout
 from phentrieve.config import DEFAULT_HPO_DB_FILENAME
 from phentrieve.data_processing.hpo_database import HPODatabase
+from phentrieve.text_processing.assertion_detection import AssertionStatus
+from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
 
 pytestmark = pytest.mark.unit
 
@@ -294,6 +297,58 @@ def test_terms_file_has_one_row_per_scored_assertion(tmp_path, monkeypatch):
     # tp=1, fp=2, fn=1
     assert metrics.micro["precision"] == pytest.approx(1 / 3)
     assert metrics.micro["recall"] == pytest.approx(1 / 2)
+
+
+@pytest.mark.parametrize(
+    ("status", "scored"),
+    [
+        ("negated", []),
+        ("normal", []),
+        ("affirmed", [(SEIZURE, "FAMILY_HISTORY")]),
+        ("uncertain", [(SEIZURE, "FAMILY_HISTORY")]),
+    ],
+)
+def test_findings_ruled_out_in_a_relative_are_not_scored(
+    tmp_path, monkeypatch, status, scored
+):
+    """'Family history is negative for epilepsy.' is no family-history finding."""
+    chunk = {
+        "text": "family history",
+        "status": AssertionStatus(status),
+        "assertion_details": {"experiencer": FAMILY_EXPERIENCER},
+    }
+
+    def orchestrate(**kwargs):
+        queries = kwargs.get("precomputed_query_results", [{"hit": 1}])
+        found = [{"id": SEIZURE, "score": 0.9, "status": status}] if queries[0] else []
+        return SimpleNamespace(
+            aggregated_results=found, chunk_results=[], raw_query_results=queries
+        )
+
+    monkeypatch.setattr(
+        "phentrieve.text_processing.hpo_extraction_orchestrator.orchestrate_hpo_extraction",
+        orchestrate,
+    )
+    benchmark = ExtractionBenchmark(
+        "model", config=ExtractionConfig(bootstrap_ci=False, detailed_output=True)
+    )
+    benchmark.extractor._pipeline = SimpleNamespace(process=lambda text: [chunk])
+    benchmark.extractor._retriever = object()
+
+    assert benchmark.extractor.extract("text") == scored
+
+    layout = create_run_layout(
+        tmp_path / "results", "extraction", "set", "model", run_id="run"
+    )
+    benchmark.run_benchmark(
+        _documents(tmp_path / "set.json", {"a": [(FEVER, "PRESENT")]}),
+        layout.legacy_dir,
+        run_layout=layout,
+    )
+    (row,) = [r for r in _jsonl(layout.terms_path) if r["hpo_id"] == SEIZURE]
+    assert row["is_pipeline_prediction"] is bool(scored)
+    assert row["outcome"] == ("fp" if scored else "filtered")
+    assert row["filter_stage"] == (None if scored else "excluded_in_relative")
 
 
 def test_correct_silence_scores_as_a_perfect_document(tmp_path, monkeypatch):

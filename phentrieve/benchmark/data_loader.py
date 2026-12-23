@@ -234,6 +234,25 @@ def _json_list_document_ids(cases: list[Any]) -> list[str]:
     return document_ids
 
 
+def gold_carries_assertions(payload: Any) -> bool:
+    """Tell whether the gold of a benchmark file states any assertion.
+
+    Lists of cases with ``expected_hpo_ids``, and documents whose gold terms are
+    bare IDs, can only say that a phenotype is present.
+    """
+    documents = payload.get("documents") if isinstance(payload, dict) else None
+    if not isinstance(documents, list):
+        return False
+    return any(
+        bool(str(term.get("assertion") or "").strip())
+        if isinstance(term, dict)
+        else isinstance(term, (list, tuple)) and len(term) >= 2
+        for document in documents
+        if isinstance(document, dict)
+        for term in document.get("gold_hpo_terms") or []
+    )
+
+
 def _validate_document_benchmark_payload(
     payload: dict[str, Any],
     *,
@@ -327,7 +346,7 @@ def load_hpo_identifier_map(data_dir: Path | None = None) -> HPOIdentifierMap:
         return HPOIdentifierMap()
     try:
         with HPODatabase(db_path) as hpo_db:
-            return HPOIdentifierMap(
+            identifiers = HPOIdentifierMap(
                 aliases=hpo_db.load_alias_map(),
                 active_ids=frozenset(hpo_db.get_label_map()) or None,
                 hpo_version=hpo_db.get_metadata("hpo_version"),
@@ -340,6 +359,18 @@ def load_hpo_identifier_map(data_dir: Path | None = None) -> HPOIdentifierMap:
             exc,
         )
         return HPOIdentifierMap()
+    if not identifiers.aliases:
+        logger.warning(
+            "The HPO database at %s has no obsolete/alternative HPO IDs, so such gold "
+            "IDs are scored as written and cannot be matched. Rebuild it with "
+            "'phentrieve data prepare --force%s' or install a data bundle that "
+            "contains them.",
+            db_path,
+            f" --hpo-version {identifiers.hpo_version}"
+            if identifiers.hpo_version
+            else "",
+        )
+    return identifiers
 
 
 def canonicalize_document_gold(
@@ -380,7 +411,8 @@ def canonicalize_document_gold(
             missing,
         )
     return converted, {
-        "applied": identifiers.active_ids is not None,
+        # Without aliases nothing can be mapped, even if there is a database.
+        "applied": bool(identifiers.aliases),
         "hpo_version": identifiers.hpo_version,
         "remapped": remapped,
         "missing": missing,

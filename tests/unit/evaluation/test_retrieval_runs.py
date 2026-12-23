@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from phentrieve.data_processing.hpo_database import HPODatabase
 from phentrieve.data_processing.test_data_loader import create_sample_test_data
 from phentrieve.evaluation import benchmark_orchestrator, metrics, runner
 from phentrieve.evaluation.comparison_orchestrator import (
@@ -50,10 +51,10 @@ def data_dir(tmp_path, monkeypatch) -> Path:
     metrics._load_hpo_graph_data_impl.cache_clear()
 
 
-def _evaluate(tmp_path: Path, texts: list[str], **kwargs):
+def _evaluate(tmp_path: Path, texts: list[str], gold: str = "HP:0001250", **kwargs):
     test_file = tmp_path / "set.json"
     test_file.write_text(
-        json.dumps([{"text": t, "expected_hpo_ids": ["HP:0001250"]} for t in texts])
+        json.dumps([{"text": t, "expected_hpo_ids": [gold]} for t in texts])
     )
     return runner.run_evaluation(
         model_name="Org/Model",
@@ -89,6 +90,24 @@ def test_ontology_metrics_are_reported_with_the_hpo_graph(tmp_path, data_dir):
     assert result["ontology_metrics_available"] is True
     assert 0.0 < result["avg_max_ont_similarity_dense@1"] < 1.0
     assert _summary(tmp_path)["max_ont_similarity_dense@1"] > 0.0
+
+
+@pytest.mark.parametrize("aliases", [False, True])
+def test_gold_id_mapping_is_recorded(tmp_path, data_dir, aliases):
+    db_path = write_tiny_hpo_db(data_dir)
+    if aliases:
+        with HPODatabase(db_path) as db:
+            db.bulk_insert_aliases([("HP:0009999", "HP:0002133", "replaced_by")])
+
+    result = _evaluate(tmp_path, ["seizures"], gold="HP:0009999")
+
+    assert result["hit_rate_dense@1"] == [1.0 if aliases else 0.0]
+    for record in (result, _summary(tmp_path)):
+        mapping = record["gold_canonicalization"]
+        assert mapping["applied"] is aliases
+        assert (mapping["remapped"], mapping["missing"]) == (
+            (1, 0) if aliases else (0, 1)
+        )
 
 
 @pytest.mark.parametrize(

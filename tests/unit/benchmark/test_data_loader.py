@@ -11,11 +11,14 @@ from phentrieve.benchmark.data_loader import (
     _validate_document_benchmark_payload,
     canonicalize_document_gold,
     load_benchmark_data,
+    load_hpo_identifier_map,
     load_json_benchmark_data,
     load_phenobert_data,
     normalize_benchmark_assertion,
     parse_gold_terms,
 )
+from phentrieve.data_processing.hpo_database import HPODatabase
+from tests.unit.tiny_hpo_db import write_tiny_hpo_db
 
 
 def test_load_json_benchmark_data_uses_generic_list_error(tmp_path) -> None:
@@ -213,3 +216,34 @@ def test_canonicalized_gold_keeps_the_original_id() -> None:
     assert second["id"] == "HP:GONE"
     assert (stats["applied"], stats["remapped"], stats["missing"]) == (True, 1, 1)
     assert documents[0]["gold_hpo_terms"][0]["id"] == "HP:OLD"
+
+
+def _write_db(data_dir, *, alias_table: bool) -> None:
+    db_path = write_tiny_hpo_db(data_dir)
+    with HPODatabase(db_path) as db:
+        if alias_table:
+            db.bulk_insert_aliases([("HP:0009999", "HP:0001250", "replaced_by")])
+            return
+        # Like the published bundles that predate the alias table.
+        with db._connection_scope() as conn:
+            conn.execute("DROP TABLE hpo_term_aliases")
+
+
+@pytest.mark.parametrize("alias_table", [False, True])
+def test_gold_mapping_is_only_reported_as_applied_with_aliases(
+    tmp_path, caplog, alias_table
+) -> None:
+    _write_db(tmp_path, alias_table=alias_table)
+    documents = [{"id": "a", "gold_hpo_terms": ["HP:0009999", "HP:0001250"]}]
+
+    with caplog.at_level(logging.WARNING):
+        identifiers = load_hpo_identifier_map(tmp_path)
+    converted, stats = canonicalize_document_gold(documents, identifiers)
+
+    assert stats["applied"] is alias_table
+    assert (stats["remapped"], stats["missing"]) == ((1, 0) if alias_table else (0, 1))
+    assert converted[0]["gold_hpo_terms"][0]["id"] == (
+        "HP:0001250" if alias_table else "HP:0009999"
+    )
+    # An unmappable database is a problem of the user, who is told the remedy.
+    assert ("phentrieve data prepare" in caplog.text) is not alias_table

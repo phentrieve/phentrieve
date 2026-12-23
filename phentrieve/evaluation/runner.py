@@ -464,6 +464,14 @@ def run_evaluation(
                 total_missing,
             )
 
+        gold_canonicalization = {
+            # Without aliases nothing can be mapped, even if there is a database.
+            "applied": bool(identifiers.aliases),
+            "hpo_version": identifiers.hpo_version,
+            "remapped": total_remapped,
+            "missing": total_missing,
+        }
+
         # Calculate average dense retrieval metrics.
         avg_mrr_dense = (
             sum(mrr_dense_values) / len(mrr_dense_values) if mrr_dense_values else 0
@@ -526,6 +534,7 @@ def run_evaluation(
             "status": run_status,
             "failed_cases": failed_cases,
             "ontology_metrics_available": ontology_metrics_available,
+            "gold_canonicalization": gold_canonicalization,
             "similarity_threshold": similarity_threshold,
             "timestamp": datetime.now().isoformat(),
             "elapsed_time": elapsed_time,
@@ -594,6 +603,7 @@ def run_evaluation(
                 "status": run_status,
                 "failed_cases": failed_cases,
                 "ontology_metrics_available": ontology_metrics_available,
+                "gold_canonicalization": gold_canonicalization,
                 # Multi-vector configuration (Issue #136)
                 "multi_vector": multi_vector,
                 "aggregation_strategy": aggregation_strategy if multi_vector else None,

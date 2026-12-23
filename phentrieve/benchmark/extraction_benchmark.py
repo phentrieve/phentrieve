@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from phentrieve.assertion_vocab import is_excluded
 from phentrieve.benchmark.comparability import (
     SCORING_CONTRACT,
     documents_sha256,
@@ -114,13 +115,17 @@ class ExtractionSetupError(RuntimeError):
     """The model, index or pipeline cannot be loaded, so no document can succeed."""
 
 
-def _pipeline_assertion(term: dict[str, Any]) -> str:
-    """Return the scored assertion of one aggregated pipeline term."""
+def _pipeline_assertion(term: dict[str, Any]) -> str | None:
+    """Return the scored assertion of one aggregated pipeline term.
+
+    ``None`` means that the term is not scored: a relative who does NOT have the
+    phenotype is neither a family-history finding nor a statement about the patient.
+    """
     from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
 
-    if term.get("experiencer") == FAMILY_EXPERIENCER:
-        return "FAMILY_HISTORY"
     status = term.get("status", term.get("assertion_status", "affirmed"))
+    if term.get("experiencer") == FAMILY_EXPERIENCER:
+        return None if is_excluded(status) else "FAMILY_HISTORY"
     # An unrecognized status is not evidence that the finding is present.
     return ASSERTION_STATUS_MAP.get(status, "UNCERTAIN")
 
@@ -302,9 +307,11 @@ class HPOExtractor:
             for term in family_results:
                 term["experiencer"] = FAMILY_EXPERIENCER
 
+        # Unscored terms stay in the details, so the analysis can explain them.
         results = [
-            (term["id"], _pipeline_assertion(term))
+            (term["id"], assertion)
             for term in [*aggregated_results, *family_results]
+            if (assertion := _pipeline_assertion(term)) is not None
         ]
 
         # Build details for analysis
@@ -614,12 +621,12 @@ class ExtractionBenchmark:
         # Build aggregated results lookup. One ID can carry two assertions, e.g.
         # present in the patient and in a relative.
         aggregated_by_pair: dict[tuple[str, str], dict[str, Any]] = {
-            (term["id"], _pipeline_assertion(term)): term
+            (term["id"], assertion): term
             for term in extraction_details.get("aggregated_results", [])
+            if (assertion := _pipeline_assertion(term)) is not None
         }
         aggregated_by_id: dict[str, dict[str, Any]] = {
-            term["id"]: term
-            for term in extraction_details.get("aggregated_results", [])
+            hpo_id: term for (hpo_id, _), term in aggregated_by_pair.items()
         }
 
         def aggregated_term(hpo_id: str, assertion: str) -> dict[str, Any]:
@@ -978,6 +985,7 @@ class ExtractionBenchmark:
         summary_file = output_dir / "extraction_summary.json"
         with open(summary_file, "w") as f:
             json.dump(summary, f, indent=2)
+            f.write("\n")
 
         # Save detailed analysis with chunks (NEW!)
         if detailed_results:
@@ -1109,18 +1117,25 @@ class ExtractionBenchmark:
             }
             aggregated_by_id: dict[str, dict[str, Any]] = {}
             aggregated_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+            unscored_ids: set[str] = set()
             for term in details.get("aggregated_results", []):
                 hpo_id = identifiers.canonical(
                     str(term.get("id") or term.get("hpo_id") or "")
                 )
+                pipeline_assertion = _pipeline_assertion(term)
+                if pipeline_assertion is None:
+                    unscored_ids.add(hpo_id)
+                    continue
                 aggregated_by_id[hpo_id] = term
-                aggregated_by_pair[(hpo_id, _pipeline_assertion(term))] = term
+                aggregated_by_pair[(hpo_id, pipeline_assertion)] = term
             pipeline_predicted_ids = set(aggregated_by_id)
             # One row per scored (ID, assertion) pair, like the metrics count them,
             # plus one row per retrieved ID that is neither gold nor predicted.
             scored_pairs: set[tuple[str, str | None]] = {*gold_pairs, *predicted_pairs}
             filtered_ids = (
-                (pipeline_predicted_ids | set(raw_by_id)) - gold_ids - predicted_ids
+                (pipeline_predicted_ids | unscored_ids | set(raw_by_id))
+                - gold_ids
+                - predicted_ids
             )
             rows = scored_pairs | {(hpo_id, None) for hpo_id in filtered_ids}
             for hpo_id, assertion in sorted(
@@ -1148,6 +1163,8 @@ class ExtractionBenchmark:
                     filter_stage = "assertion_mismatch"
                 elif hpo_id in pipeline_predicted_ids:
                     filter_stage = "scoring_mode"
+                elif hpo_id in unscored_ids:
+                    filter_stage = "excluded_in_relative"
                 elif raw.get("used_in_aggregation"):
                     filter_stage = "aggregation_confidence"
                 elif raw.get("passes_threshold"):

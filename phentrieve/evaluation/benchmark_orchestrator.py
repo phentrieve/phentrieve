@@ -87,7 +87,9 @@ def orchestrate_benchmark(
         aggregation_strategy: Strategy for aggregating component scores in multi-vector mode
 
     Returns:
-        Dictionary or list of dictionaries containing benchmark results, or None if evaluation failed
+        The benchmark result, or a list with one result per model if several models
+        were requested. A model that could not be evaluated is represented by
+        ``{"model_name", "status": "failed", "error"}``. None if there is no test file.
     """
     # Set up logging
     log_level = logging.DEBUG if debug else logging.INFO
@@ -186,21 +188,30 @@ def orchestrate_benchmark(
                 run_id=run_id,
             )
 
-            if results:
-                results_list.append(results)
-                logger.info(f"Successfully completed benchmark for model: {model_name}")
         except Exception as e:
             logger.error(f"Error running benchmark for model {model_name}: {e}")
-            logger.error("Continuing with next model...")
-            continue
+            results = None
+            error = str(e) or type(e).__name__
+        else:
+            error = "no results, see the log"
+
+        if results:
+            results_list.append(results)
+            logger.info(f"Finished benchmark for model: {model_name}")
+        else:
+            # Reported to the caller: a missing model must not look like a success.
+            results_list.append(
+                {"model_name": model_name, "status": "failed", "error": error}
+            )
 
     # Generate comparison if we have multiple results
-    if len(results_list) > 1:
-        comparison_df = compare_models(results_list)
+    scored_results = [result for result in results_list if "error" not in result]
+    if len(scored_results) > 1:
+        comparison_df = compare_models(scored_results)
 
         # Display and save comparison results
         logger.info("\n===== Benchmark Comparison =====")
-        logger.info(f"Models evaluated: {len(results_list)}")
+        logger.info(f"Models evaluated: {len(scored_results)}")
         logger.info(f"Test file: {test_file}")
         logger.info(f"Similarity threshold: {similarity_threshold}")
         logger.info("\nModel Comparison:")
@@ -219,10 +230,4 @@ def orchestrate_benchmark(
         comparison_df.to_csv(output_path)
         logger.info(f"\nComparison table saved to {output_path}")
 
-        return results_list
-    elif len(results_list) == 1:
-        # Return single model results
-        return results_list[0]
-    else:
-        logger.warning("No benchmark results collected.")
-        return None
+    return results_list if len(results_list) > 1 else results_list[0]
