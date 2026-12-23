@@ -104,6 +104,15 @@ def phase1_chunk_text(chunk: dict[str, Any]) -> str:
     return str(chunk.get("prompt_text") or chunk.get("text", ""))
 
 
+def render_chunk_index(grounded_chunks: list[dict[str, Any]]) -> str:
+    if not grounded_chunks:
+        return "[]"
+    return "\n".join(
+        f"- chunk_id={chunk['chunk_id']}: {phase1_chunk_text(chunk)}"
+        for chunk in grounded_chunks
+    )
+
+
 def render_phase1_user_prompt(
     *,
     extraction_prompt: PromptTemplate,
@@ -115,13 +124,7 @@ def render_phase1_user_prompt(
         chunk_index = chunk_index_text or "[]"
         return extraction_prompt.render_grounded_user_prompt(chunk_index=chunk_index)
     if grounded_chunks:
-        chunk_index = (
-            "\n".join(
-                f"- chunk_id={chunk['chunk_id']}: {phase1_chunk_text(chunk)}"
-                for chunk in grounded_chunks
-            )
-            or "[]"
-        )
+        chunk_index = render_chunk_index(grounded_chunks)
         return extraction_prompt.render_grounded_user_prompt(chunk_index=chunk_index)
     return extraction_prompt.render_user_prompt(text, chunk_index="[]")
 

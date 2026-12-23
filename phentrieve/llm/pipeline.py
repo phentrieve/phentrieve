@@ -39,7 +39,6 @@ from phentrieve.llm.finding_guard import (
     is_accepted_finding_candidate,
 )
 from phentrieve.llm.modifier_spans import (
-    build_evidence_locator,
     reconcile_post_dedup_spans,
 )
 from phentrieve.llm.modifiers import ModifierResolutionOutcome, ModifierResolver
@@ -47,8 +46,13 @@ from phentrieve.llm.ontology_guard import (
     load_guard_map,
     validate_finding_modifiers,
 )
+from phentrieve.llm.phase1_dedup import (
+    attach_document_offsets,
+    deduplicate_phase1_extractions,
+)
 from phentrieve.llm.pipeline_phase1 import (
     ACTIONABLE_CATEGORIES,
+    render_chunk_index,
 )
 from phentrieve.llm.pipeline_phase1 import (
     expand_combined_phase1_extractions as _expand_combined_phase1_extractions,
@@ -60,28 +64,10 @@ from phentrieve.llm.pipeline_phase1 import (
     normalize_modifiers as _normalize_modifiers,
 )
 from phentrieve.llm.pipeline_phase1 import (
-    normalized_evidence_text as _normalized_evidence_text,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    phase1_chunk_text as _phase1_chunk_text,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    phase1_extraction_dedup_key as _phase1_extraction_dedup_key,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    prefer_richer_text as _prefer_richer_text,
-)
-from phentrieve.llm.pipeline_phase1 import (
     render_group_chunk_index_text as _render_group_chunk_index_text,
 )
 from phentrieve.llm.pipeline_phase1 import (
     render_phase1_user_prompt as _render_phase1_user_prompt,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    sorted_chunk_ids as _sorted_chunk_ids,
-)
-from phentrieve.llm.pipeline_phase1 import (
-    temporality_axis as _temporality_axis,
 )
 from phentrieve.llm.pipeline_phase2 import (
     CATEGORY_TO_ASSERTION,
@@ -420,7 +406,7 @@ class TwoPhaseLLMPipeline:
                     current_phase1_mode = "grouped_small"
                     current_extraction_groups = retry_groups
                     continue
-                extracted = self._deduplicate_phase1_extractions(
+                extracted = deduplicate_phase1_extractions(
                     phase1_carried_extracted + extracted
                 )
                 phase1_groups_trace = (
@@ -490,9 +476,7 @@ class TwoPhaseLLMPipeline:
                     # The groups that answered before the fallback are kept; the
                     # lost ones count as unrecovered below.
                     phase1_final_mode = current_phase1_mode
-                    extracted = self._deduplicate_phase1_extractions(
-                        phase1_carried_extracted
-                    )
+                    extracted = deduplicate_phase1_extractions(phase1_carried_extracted)
                     break
                 self._attach_phase1_failure_context(
                     exc=exc,
@@ -522,14 +506,12 @@ class TwoPhaseLLMPipeline:
             len(extracted),
             sum(1 for item in extracted if item.get("chunk_ids")),
         )
-        extracted = self._deduplicate_phase1_extractions(
+        extracted = deduplicate_phase1_extractions(
             _expand_combined_phase1_extractions(extracted)
         )
         # After deduplication, so the set of findings is unchanged; only their
         # spans become document offsets.
-        self._attach_document_offsets(
-            extracted, text=text, grounded_chunks=grounded_chunks
-        )
+        attach_document_offsets(extracted, text=text, grounded_chunks=grounded_chunks)
         # B2 partition: split family-experiencer phrases out of the proband set
         # BEFORE the actionable filter. A single-pass split by predicate avoids
         # the value-equality pitfall of ``item not in family_items`` when two
@@ -1203,15 +1185,6 @@ class TwoPhaseLLMPipeline:
         if hasattr(self.tool_executor, "warmup"):
             self.tool_executor.warmup(language=language)
 
-    @staticmethod
-    def _render_chunk_index(grounded_chunks: list[dict[str, Any]]) -> str:
-        if not grounded_chunks:
-            return "[]"
-        return "\n".join(
-            f"- chunk_id={chunk['chunk_id']}: {_phase1_chunk_text(chunk)}"
-            for chunk in grounded_chunks
-        )
-
     def _extract_phase1_phenotypes(
         self,
         *,
@@ -1438,7 +1411,7 @@ class TwoPhaseLLMPipeline:
             ) from first_error
 
         return (
-            self._deduplicate_phase1_extractions(extracted),
+            deduplicate_phase1_extractions(extracted),
             usage,
             request_count,
             round(time.perf_counter() - phase1_started, 6),
@@ -1482,7 +1455,7 @@ class TwoPhaseLLMPipeline:
                         {
                             "group_id": group_id_by_chunk_ids[key],
                             "chunk_ids": half,
-                            "text": self._render_chunk_index(
+                            "text": render_chunk_index(
                                 [
                                     chunk_lookup[chunk_id]
                                     for chunk_id in half
@@ -2042,7 +2015,7 @@ class TwoPhaseLLMPipeline:
             {
                 "group_id": 1,
                 "chunk_ids": [int(chunk["chunk_id"]) for chunk in grounded_chunks],
-                "text": self._render_chunk_index(grounded_chunks),
+                "text": render_chunk_index(grounded_chunks),
                 "estimated_prompt_tokens": 0,
             }
         ]
@@ -2336,145 +2309,6 @@ class TwoPhaseLLMPipeline:
             min_unique_candidates=self.min_unique_candidates,
             similarity_threshold=self.similarity_threshold,
         )
-
-    @staticmethod
-    def _deduplicate_phase1_extractions(
-        extracted: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        deduplicated: list[dict[str, Any]] = []
-        seen_items: dict[tuple[Any, ...], dict[str, Any]] = {}
-        for item in extracted:
-            key = _phase1_extraction_dedup_key(item)
-            if key in seen_items:
-                if "modifiers" in item:
-                    TwoPhaseLLMPipeline._merge_phase1_modifiers(seen_items[key], item)
-                if item.get("negated_qualifier") or seen_items[key].get(
-                    "negated_qualifier"
-                ):
-                    seen_items[key]["negated_qualifier"] = _prefer_richer_text(
-                        seen_items[key].get("negated_qualifier"),
-                        item.get("negated_qualifier"),
-                    )
-                continue
-            merged = False
-            for existing in deduplicated:
-                if not TwoPhaseLLMPipeline._should_merge_phase1_extractions(
-                    existing, item
-                ):
-                    continue
-                TwoPhaseLLMPipeline._merge_phase1_extraction(existing, item)
-                seen_items[key] = existing
-                merged = True
-                break
-            if merged:
-                continue
-            copied = dict(item)
-            if "modifiers" in item:
-                copied["modifiers"] = _normalize_modifiers(item.get("modifiers"))
-            deduplicated.append(copied)
-            seen_items[key] = copied
-        return deduplicated
-
-    @staticmethod
-    def _should_merge_phase1_extractions(
-        existing: dict[str, Any],
-        incoming: dict[str, Any],
-    ) -> bool:
-        # ``experiencer`` and ``assertion`` are orthogonal axes (B1). The fuzzy
-        # merge exists only to consolidate fragments/duplicates of the SAME
-        # finding; a differing experiencer (proband vs family_history) or
-        # assertion (present vs absent) marks a genuinely DIFFERENT finding, so
-        # refuse the merge before any span/evidence heuristics run. This runs
-        # BEFORE the B2 family partition, so collapsing here would silently drop
-        # a co-located family or opposite-polarity mention.
-        for axis in ("experiencer", "assertion"):
-            if (
-                str(existing.get(axis) or "").strip().lower()
-                != str(incoming.get(axis) or "").strip().lower()
-            ):
-                return False
-        if _temporality_axis(existing) != _temporality_axis(incoming):
-            return False
-        if (
-            str(existing.get("phrase", "")).strip().lower()
-            != str(incoming.get("phrase", "")).strip().lower()
-        ):
-            return False
-        if _normalize_category(
-            str(existing.get("category", ""))
-        ) != _normalize_category(str(incoming.get("category", ""))):
-            return False
-
-        existing_chunk_ids = set(_sorted_chunk_ids(existing.get("chunk_ids", [])))
-        incoming_chunk_ids = set(_sorted_chunk_ids(incoming.get("chunk_ids", [])))
-        if not existing_chunk_ids or not incoming_chunk_ids:
-            return False
-        if not (existing_chunk_ids & incoming_chunk_ids):
-            return False
-
-        existing_evidence = _normalized_evidence_text(existing)
-        incoming_evidence = _normalized_evidence_text(incoming)
-        if not existing_evidence or not incoming_evidence:
-            return False
-        return (
-            existing_evidence == incoming_evidence
-            or existing_evidence in incoming_evidence
-            or incoming_evidence in existing_evidence
-        )
-
-    @staticmethod
-    def _attach_document_offsets(
-        extracted: list[dict[str, Any]],
-        *,
-        text: str,
-        grounded_chunks: list[dict[str, Any]],
-    ) -> None:
-        """Replace model-reported offsets with document offsets of the evidence.
-
-        A chunk whose phase-1 rendering (``prompt_text``) carries the text that
-        cleanup dropped around it is searched over exactly the source text that
-        rendering shows, because the model may quote that text.
-        """
-        locator = build_evidence_locator(text, grounded_chunks)
-        for item in extracted:
-            located = locator.locate(
-                item.get("evidence_text"), item.get("chunk_ids") or []
-            )
-            item["start_char"] = located.start
-            item["end_char"] = located.end
-            item["offset_basis"] = located.basis
-
-    @staticmethod
-    def _merge_phase1_modifiers(
-        existing: dict[str, Any],
-        incoming: dict[str, Any],
-    ) -> None:
-        if "modifiers" in existing or "modifiers" in incoming:
-            existing["modifiers"] = _normalize_modifiers(
-                [
-                    *(existing.get("modifiers") or []),
-                    *(incoming.get("modifiers") or []),
-                ]
-            )
-
-    @staticmethod
-    def _merge_phase1_extraction(
-        existing: dict[str, Any],
-        incoming: dict[str, Any],
-    ) -> None:
-        existing["chunk_ids"] = _sorted_chunk_ids(
-            [*existing.get("chunk_ids", []), *incoming.get("chunk_ids", [])]
-        )
-        existing["evidence_text"] = _prefer_richer_text(
-            existing.get("evidence_text"),
-            incoming.get("evidence_text"),
-        )
-        if existing.get("negated_qualifier") or incoming.get("negated_qualifier"):
-            existing["negated_qualifier"] = _prefer_richer_text(
-                existing.get("negated_qualifier"),
-                incoming.get("negated_qualifier"),
-            )
-        TwoPhaseLLMPipeline._merge_phase1_modifiers(existing, incoming)
 
     def _route_phase2_candidates(
         self,
