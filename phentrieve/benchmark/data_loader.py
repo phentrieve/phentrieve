@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -76,10 +78,34 @@ def load_benchmark_data(
     test_path: Path,
     dataset: str = DEFAULT_PHENOBERT_DATASET,
 ) -> dict[str, Any]:
-    """Load benchmark data from a PhenoBERT directory or simple JSON list file."""
+    """Load benchmark data from a PhenoBERT directory or simple JSON list file.
+
+    Every document has an ``id`` that is unique within the payload; results are
+    joined on it.
+    """
     if test_path.is_dir():
-        return load_phenobert_data(test_path, dataset=dataset)
-    return load_json_benchmark_data(test_path)
+        payload = load_phenobert_data(test_path, dataset=dataset)
+    else:
+        payload = load_json_benchmark_data(test_path)
+    _require_unique_document_ids(payload["documents"], source=str(test_path))
+    return payload
+
+
+def _require_unique_document_ids(
+    documents: list[dict[str, Any]], *, source: str
+) -> None:
+    ids = [document.get("id") for document in documents]
+    if any(document_id is None for document_id in ids):
+        raise ValueError(f"Benchmark document without an 'id' in {source}.")
+    repeated = sorted(
+        document_id
+        for document_id, count in Counter(map(str, ids)).items()
+        if count > 1
+    )
+    if repeated:
+        raise ValueError(
+            f"Duplicate loaded document IDs: {', '.join(repeated)} (in {source})"
+        )
 
 
 def load_phenobert_data(
@@ -154,6 +180,7 @@ def load_json_benchmark_data(test_file: Path) -> dict[str, Any]:
 
     documents: list[dict[str, Any]] = []
     total_annotations = 0
+    document_ids = _json_list_document_ids(data)
 
     for index, raw_case in enumerate(data, start=1):
         if not isinstance(raw_case, dict):
@@ -162,7 +189,7 @@ def load_json_benchmark_data(test_file: Path) -> dict[str, Any]:
         gold_hpo_terms = _convert_simple_case_annotations(raw_case)
         documents.append(
             {
-                "id": str(raw_case.get("description") or f"case_{index}"),
+                "id": document_ids[index - 1],
                 "text": text,
                 "gold_hpo_terms": gold_hpo_terms,
                 "source_dataset": "json_list",
@@ -179,6 +206,31 @@ def load_json_benchmark_data(test_file: Path) -> dict[str, Any]:
         },
         "documents": documents,
     }
+
+
+def _json_list_document_ids(cases: list[Any]) -> list[str]:
+    """Return one unique, reproducible document ID per JSON-list case.
+
+    The free-text ``description`` stays the ID when it is unique. Every case that
+    shares its description with another one gets its 1-based position appended, so
+    no shared ID silently refers to just one of them.
+    """
+    names = [
+        str((case.get("description") if isinstance(case, dict) else None) or "")
+        or f"case_{index}"
+        for index, case in enumerate(cases, start=1)
+    ]
+    counts = Counter(names)
+    taken = {name for name, count in counts.items() if count == 1}
+    document_ids: list[str] = []
+    for index, name in enumerate(names, start=1):
+        if counts[name] > 1:
+            name = f"{name} [{index}]"
+            while name in taken:
+                name = f"{name} [{index}]"
+            taken.add(name)
+        document_ids.append(name)
+    return document_ids
 
 
 def _validate_document_benchmark_payload(
@@ -241,6 +293,97 @@ def canonicalize_gold_ids(
         seen.add(term_id)
         canonical.append(term_id)
     return canonical, stats
+
+
+@dataclass(frozen=True)
+class HPOIdentifierMap:
+    """Obsolete/alternative HPO IDs and active terms of the prepared HPO database.
+
+    Empty when no database is available; gold IDs are then scored as written.
+    """
+
+    aliases: Mapping[str, str] = field(default_factory=dict)
+    active_ids: frozenset[str] | None = None
+    hpo_version: str | None = None
+
+    def canonical(self, hpo_id: str) -> str:
+        """Return the active ID for ``hpo_id``, or ``hpo_id`` itself if unmapped."""
+        return self.aliases.get(hpo_id, hpo_id)
+
+
+def load_hpo_identifier_map(data_dir: Path | None = None) -> HPOIdentifierMap:
+    """Read the identifier map from ``data_dir``, by default the configured one."""
+    from phentrieve.config import DEFAULT_HPO_DB_FILENAME
+    from phentrieve.data_processing.hpo_database import HPODatabase
+    from phentrieve.utils import get_default_data_dir
+
+    db_path = (data_dir or get_default_data_dir()) / DEFAULT_HPO_DB_FILENAME
+    if not db_path.is_file():
+        logger.warning(
+            "No HPO database at %s; obsolete gold HPO IDs are scored as written.",
+            db_path,
+        )
+        return HPOIdentifierMap()
+    try:
+        with HPODatabase(db_path) as hpo_db:
+            return HPOIdentifierMap(
+                aliases=hpo_db.load_alias_map(),
+                active_ids=frozenset(hpo_db.get_label_map()) or None,
+                hpo_version=hpo_db.get_metadata("hpo_version"),
+            )
+    except Exception as exc:
+        logger.warning(
+            "Cannot read HPO IDs from %s; obsolete gold HPO IDs are scored as "
+            "written: %s",
+            db_path,
+            exc,
+        )
+        return HPOIdentifierMap()
+
+
+def canonicalize_document_gold(
+    documents: list[dict[str, Any]],
+    identifiers: HPOIdentifierMap,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Map obsolete/alternative gold IDs of full-text documents to active IDs.
+
+    Returns new documents, whose remapped terms keep the ID from the dataset under
+    ``original_id``, and a summary of what was changed.
+    """
+    remapped = 0
+    missing = 0
+    converted: list[dict[str, Any]] = []
+    for document in documents:
+        terms: list[dict[str, Any]] = []
+        raw_terms = document.get("gold_hpo_terms", [])
+        for raw_term, (hpo_id, assertion) in zip(
+            raw_terms, parse_gold_terms(raw_terms), strict=True
+        ):
+            term = dict(raw_term) if isinstance(raw_term, dict) else {}
+            term["id"] = identifiers.canonical(hpo_id)
+            term["assertion"] = assertion
+            if term["id"] != hpo_id:
+                term["original_id"] = hpo_id
+                remapped += 1
+            if (
+                identifiers.active_ids is not None
+                and term["id"] not in identifiers.active_ids
+            ):
+                missing += 1
+            terms.append(term)
+        converted.append({**document, "gold_hpo_terms": terms})
+    if remapped or missing:
+        logger.info(
+            "Gold HPO ID canonicalization: remapped=%d, missing_from_active_db=%d",
+            remapped,
+            missing,
+        )
+    return converted, {
+        "applied": identifiers.active_ids is not None,
+        "hpo_version": identifiers.hpo_version,
+        "remapped": remapped,
+        "missing": missing,
+    }
 
 
 def parse_gold_terms(gold_hpo_terms: list[Any]) -> list[tuple[str, str]]:

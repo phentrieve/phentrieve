@@ -34,7 +34,8 @@ def compute_voronoi_boundaries(
         text_length: Total length of document text
 
     Returns:
-        List of (left_boundary, right_boundary) tuples, one per annotation
+        List of (left_boundary, right_boundary) tuples, one per annotation,
+        ordered by position in the text (not by input order)
 
     Examples:
         >>> annotations = [
@@ -157,13 +158,25 @@ def generate_chunk_variants(
     # Validate annotations
     validate_annotations(annotations)
 
-    # Compute boundaries
-    boundaries = compute_voronoi_boundaries(annotations, len(text))
+    # Boundaries come back in text order; map them to the annotations they belong to
+    # so that chunks keep the order of the document's annotations.
+    text_order = sorted(
+        range(len(annotations)),
+        key=lambda i: annotations[i]["evidence_spans"][0]["start_char"],
+    )
+    boundaries = dict(
+        zip(
+            text_order,
+            compute_voronoi_boundaries(annotations, len(text)),
+            strict=True,
+        )
+    )
 
     # Generate chunks
     chunks = []
 
-    for ann, (left_bound, right_bound) in zip(annotations, boundaries, strict=False):
+    for i, ann in enumerate(annotations):
+        left_bound, right_bound = boundaries[i]
         span = ann["evidence_spans"][0]
         ann_start = span["start_char"]
         ann_end = span["end_char"]

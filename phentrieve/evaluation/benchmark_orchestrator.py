@@ -58,7 +58,6 @@ def orchestrate_benchmark(
     create_sample: bool = False,
     trust_remote_code: bool = False,
     similarity_formula: str = "hybrid",
-    data_dir_override: str | None = None,
     index_dir_override: str | None = None,
     results_dir_override: str | None = None,
     # Multi-vector parameters (Issue #136)
@@ -80,7 +79,8 @@ def orchestrate_benchmark(
         detailed: Show detailed per-test-case results
         output: Output CSV file for detailed results
         debug: Whether to enable debug logging
-        create_sample: Create a sample test dataset if none exists
+        create_sample: Create a sample test dataset if ``test_file`` does not exist;
+            an existing file is used unchanged
         trust_remote_code: Whether to trust remote code when loading the model
         similarity_formula: Formula to use for ontology semantic similarity calculation ('hybrid' or 'simple_resnik_like')
         multi_vector: Use multi-vector index with component-level aggregation (Issue #136)
@@ -98,7 +98,6 @@ def orchestrate_benchmark(
     )
 
     # Resolve paths
-    resolve_data_path(data_dir_override, "data_dir", get_default_data_dir)
     index_dir = resolve_data_path(
         index_dir_override, "index_dir", get_default_index_dir
     )
@@ -110,6 +109,7 @@ def orchestrate_benchmark(
     ensure_directories_exist(results_dir)
 
     # Set default test file if not provided
+    searched_paths: list[Path] = []
     if not test_file:
         from pathlib import Path
 
@@ -123,14 +123,28 @@ def orchestrate_benchmark(
         if not test_file_path.is_absolute():
             project_root = Path(__file__).parent.parent.parent
             resolved_path = project_root / BENCHMARK_DATA_DIR / test_file
+            searched_paths.append(resolved_path)
             if resolved_path.exists():
                 test_file = str(resolved_path)
                 logger.debug(f"Resolved relative test file path to: {test_file}")
+        searched_paths.append(test_file_path.absolute())
 
-    # Create sample test data if requested or if test file doesn't exist
-    if create_sample or not os.path.exists(test_file):
+    if os.path.exists(test_file):
+        if create_sample:
+            logger.warning(
+                "Not creating sample test data: %s already exists and is used as is",
+                test_file,
+            )
+    elif create_sample:
         logger.info(f"Creating sample test data: {test_file}")
         create_sample_test_data(test_file)
+    else:
+        logger.error(
+            "Test file not found: %s. Use --create-sample to create a small sample "
+            "dataset there.",
+            " or ".join(str(path) for path in searched_paths) or test_file,
+        )
+        return None
 
     # Determine device
     device = "cpu" if cpu else None

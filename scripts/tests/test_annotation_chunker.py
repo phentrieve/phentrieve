@@ -469,3 +469,18 @@ def test_german_example():
     assert len(result["chunks"]) == 2
     assert result["chunks"][0]["variants"]["0.00"]["text"] == "Trinkschwäche "
     assert result["chunks"][1]["variants"]["0.00"]["text"] == "Hypotonie."
+
+
+def test_annotations_out_of_text_order_get_their_own_region():
+    text = "Fever came first. Then a long pause. Seizures came last."
+    fever = {"hpo_id": "F", "evidence_spans": [{"start_char": 0, "end_char": 5}]}
+    seizures = {"hpo_id": "S", "evidence_spans": [{"start_char": 37, "end_char": 45}]}
+
+    chunks = generate_chunk_variants(
+        {"full_text": text, "annotations": [seizures, fever]}
+    )["chunks"]
+
+    assert [chunk["hpo_id"] for chunk in chunks] == ["S", "F"]
+    for chunk, word in zip(chunks, ["Seizures", "Fever"], strict=True):
+        for variant in chunk["variants"].values():
+            assert word in variant["text"]

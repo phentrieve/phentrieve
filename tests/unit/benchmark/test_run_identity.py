@@ -883,3 +883,23 @@ def test_nested_json_model_values_are_accepted() -> None:
     fingerprints = build_run_fingerprints(dataset, prompt, nested_model, asset)
 
     assert len(fingerprints.execution_sha256) == 64
+
+
+def test_cache_of_an_earlier_version_does_not_invalidate_the_bundle(tmp_path) -> None:
+    indexes = _write_installed_bundle(tmp_path)
+    cache = indexes / "ontology_fidelity_cache" / "collection"
+    cache.mkdir(parents=True)
+    (cache / "meta.json").write_text("{}")
+
+    identity = load_retrieval_asset_identity(tmp_path)
+
+    assert identity.embedding_model == "BAAI/bge-m3"
+    assert not cache.exists()
+
+
+def test_other_added_files_still_invalidate_the_bundle(tmp_path) -> None:
+    indexes = _write_installed_bundle(tmp_path)
+    (indexes / "extra.bin").write_text("x")
+
+    with pytest.raises(ValueError, match="hecksum"):
+        load_retrieval_asset_identity(tmp_path)

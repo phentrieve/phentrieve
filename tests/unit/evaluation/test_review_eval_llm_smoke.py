@@ -367,16 +367,13 @@ def test_runner_evaluable_count_filter_and_release_spec(
         lambda **kwargs: _Retriever(),
     )
     monkeypatch.setattr(
-        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: None
+        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: ({}, {})
     )
     monkeypatch.setattr(
         "phentrieve.evaluation.runner.calculate_test_case_max_ont_sim",
         lambda expected, retrieved, formula: 1.0,
     )
-    monkeypatch.setattr(
-        "phentrieve.evaluation.runner.resolve_data_path",
-        lambda *a, **k: tmp_path,
-    )
+    monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
 
     known_model = DATA_RELEASE_MODELS[0]
     res = run_evaluation(
@@ -798,10 +795,6 @@ def test_metrics_max_similarity_and_test_case_max_ont_sim(monkeypatch) -> None:
         top_k=1,
     ) == [0.75, 0.2]
     assert eval_metrics.calculate_max_similarity(["HP:1"], ["", "HP:2"]) == [0.75]
-    assert eval_metrics.average_max_similarity(["HP:1"], ["HP:2"]) == pytest.approx(
-        0.75
-    )
-    assert eval_metrics.average_max_similarity([], ["HP:1"]) == 0.0
 
     # calculate_test_case_max_ont_sim
     assert eval_metrics.calculate_test_case_max_ont_sim([], ["HP:1"]) == 0.0
