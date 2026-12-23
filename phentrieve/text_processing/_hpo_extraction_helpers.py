@@ -214,8 +214,14 @@ def _find_negated_scope_spans(
         run = SequenceMatcher(
             None, scope_words, [word for word, _, _ in chunk_words], autojunk=False
         ).find_longest_match()
-        if any(len(word) > 3 for word in scope_words[run.a : run.a + run.size]):
-            spans.append((chunk_words[run.b][1], chunk_words[run.b + run.size - 1][2]))
+        shared = chunk_words[run.b : run.b + run.size]
+        # A lone letter at an edge is no part of the concept.
+        while shared and len(shared[0][0]) < 2:
+            shared = shared[1:]
+        while shared and len(shared[-1][0]) < 2:
+            shared = shared[:-1]
+        if any(len(word) > 3 for word, _, _ in shared):
+            spans.append((shared[0][1], shared[-1][2]))
     return spans
 
 
