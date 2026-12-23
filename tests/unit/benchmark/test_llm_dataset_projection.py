@@ -63,6 +63,7 @@ def run(tmp_path, monkeypatch):
         metadata=None,
         family=(),
         file_format=_annotated,
+        phase_counts=None,
         **kwargs,
     ):
         class Pipeline:
@@ -79,7 +80,11 @@ def run(tmp_path, monkeypatch):
                         LLMPhenotype(term_id=i, label=i, evidence=text, assertion=a)
                         for i, a in family
                     ],
-                    meta=LLMMeta(llm_model="m", llm_mode="two_phase"),
+                    meta=LLMMeta(
+                        llm_model="m",
+                        llm_mode="two_phase",
+                        phase_counts=phase_counts or {},
+                    ),
                 )
 
         monkeypatch.setattr(llm_benchmark, "TwoPhaseLLMPipeline", Pipeline)
@@ -215,3 +220,20 @@ def test_identity_records_the_rule_that_was_used(tmp_path):
     assert descriptors[_case_list]["mode"] == "present_only"
     assert descriptors[_case_list]["mapping"]["ABSENT"] is None
     assert descriptors[_annotated]["mode"] == "normalized_passthrough"
+
+
+@pytest.mark.parametrize(
+    ("lost", "score"),
+    [
+        (None, 1.0),
+        ("modifier_retrieval_failed", 1.0),
+        ("modifier_failed_batches", 1.0),
+        ("negated_qualifier_failures", 0.0),
+        ("phase1_unrecovered_groups", 0.0),
+    ],
+)
+def test_silence_is_only_correct_if_no_finding_was_lost(run, lost, score):
+    result = run([], [], phase_counts={lost: 1} if lost else {})
+
+    assert result["metrics"]["assertion_aware"]["macro"]["f1"] == score
+    assert result["incomplete_cases"] == (1 if lost else 0)

@@ -275,7 +275,7 @@ def _build_energy_cost(
 
 
 def _checkpoint_record_is_reusable(record: dict[str, Any]) -> bool:
-    # Incomplete documents (unrecovered phase-1 groups) are retried on resume.
+    # Incomplete documents (lost findings or modifiers) are retried on resume.
     return str(record.get("status", "")).lower() not in {"failed", "incomplete"}
 
 
@@ -796,6 +796,17 @@ def run_llm_benchmark(
                     )
                     or 0
                 )
+                # Lost modifiers make a document incomplete, so that it is retried on
+                # resume, but every finding that is scored is there.
+                incomplete = bool(
+                    incomplete_extraction_signal(pipeline_result.meta.phase_counts)
+                )
+                findings_lost = bool(
+                    unrecovered_groups
+                    or pipeline_result.meta.phase_counts.get(
+                        "negated_qualifier_failures"
+                    )
+                )
                 predicted_with_assertions = sorted(
                     _prediction_tuples_with_assertions(predicted_terms)
                 )
@@ -806,7 +817,7 @@ def run_llm_benchmark(
                         doc_id=doc_id,
                         predicted=predicted_with_assertions,
                         gold=gold_terms,
-                        complete=not unrecovered_groups,
+                        complete=not findings_lost,
                     )
                 )
                 id_only_results.append(
@@ -814,7 +825,7 @@ def run_llm_benchmark(
                         doc_id=doc_id,
                         predicted=predicted_ids_only,
                         gold=gold_ids_only,
-                        complete=not unrecovered_groups,
+                        complete=not findings_lost,
                     )
                 )
 
@@ -852,10 +863,6 @@ def run_llm_benchmark(
                     },
                     "estimated_cost": estimated_cost,
                 }
-                if incomplete_extraction_signal(pipeline_result.meta.phase_counts):
-                    # Findings of unrecovered groups (#494), modifiers or negated
-                    # qualifiers are missing.
-                    result_record["status"] = "incomplete"
                 prediction_record = _build_prediction_record(
                     document=document,
                     config=config,
@@ -870,7 +877,10 @@ def run_llm_benchmark(
                     estimated_energy_cost=doc_estimated_energy_cost,
                     dataset=projection_dataset,
                 )
-                if unrecovered_groups:
+                if incomplete:
+                    # Both records, or a resumed run would keep one of them and then
+                    # add the retried document a second time.
+                    result_record["status"] = "incomplete"
                     prediction_record["status"] = "incomplete"
                 results.append(result_record)
                 prediction_records.append(prediction_record)
