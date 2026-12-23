@@ -141,7 +141,7 @@ make test           # Run tests
 ```bash
 make dev-api
 # API runs on http://localhost:8734
-# API Docs at http://localhost:8734/docs
+# API Docs at http://localhost:8734/api/v1/docs
 # Hot reload: <1s on .py file changes
 ```
 
@@ -341,17 +341,12 @@ PHENTRIEVE_DATA_DIR=./data
 PHENTRIEVE_INDEX_DIR=./data/indexes
 PHENTRIEVE_RESULTS_DIR=./data/results
 
-# Logging
-PHENTRIEVE_LOG_LEVEL=DEBUG
-
-# Development mode (enables extra logging)
-PHENTRIEVE_DEV_MODE=true
-
 # GPU (optional)
 CUDA_VISIBLE_DEVICES=0  # Use specific GPU
 ```
 
-**Note**: The API uses `api/local_api_config.env` for its own configuration.
+**Note**: The API uses `api/local_api_config.env` for its own configuration. Set
+`LOG_LEVEL=DEBUG` there for more API logging; CLI commands take `--debug`.
 
 ## Testing
 
@@ -406,14 +401,11 @@ def test_database_initialization():
 ### Running mypy
 
 ```bash
-# Fast (daemon mode, recommended)
+# Fast (incremental cache, recommended)
 make typecheck-fast
 
 # Full check (clears cache)
 make typecheck-fresh
-
-# Stop mypy daemon
-make typecheck-daemon-stop
 ```
 
 ### Type Hints Best Practices
@@ -523,12 +515,11 @@ lsof -i :8734
 kill -9 <PID>
 ```
 
-### mypy Daemon Issues
+### Stale mypy Cache
 
 ```bash
-# Stop and restart daemon
-make typecheck-daemon-stop
-make typecheck-fast
+# Clear the cache and check everything
+make typecheck-fresh
 ```
 
 ## Getting Help
