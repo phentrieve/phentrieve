@@ -35,8 +35,15 @@ Phentrieve resolves option values in this order (highest priority first):
 
 1. **Explicit CLI flag** - `--language fr` always wins.
 2. **Active profile** - `--profile X` or auto-selected built-in.
-3. **Top-level `phentrieve.yaml`** - entries like `default_language: de`.
+3. **Top-level `phentrieve.yaml`** - entries like `default_top_k: 5`.
 4. **Fallback constants** - defaults baked into `phentrieve/config.py`.
+
+The language is an exception. `default_language: de` in `phentrieve.yaml` does not force
+German: without `--language` or a profile that sets `language`, Phentrieve detects the
+language of each text. It departs from `default_language` only if the text contains typical
+words of another supported language (such as "without" or "ohne"), or is at least 40
+characters long and clearly detected. For short or ambiguous texts, `default_language`
+applies. To force a language, use `--language de` or a profile with `language: de`.
 
 To see the resolved values for any invocation, add `--show-resolved-config` before the command:
 

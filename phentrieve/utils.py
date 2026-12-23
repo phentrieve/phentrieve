@@ -21,7 +21,7 @@ import yaml
 from phentrieve.config_schema import ConfigCheck, check_config
 
 try:
-    from langdetect import DetectorFactory, LangDetectException, detect
+    from langdetect import DetectorFactory, LangDetectException, detect_langs
 
     DetectorFactory.seed = 0
     LANGDETECT_AVAILABLE = True
@@ -583,54 +583,107 @@ SUPPORTED_DETECTION_LANGUAGES: frozenset[str] = frozenset(
 )
 
 
+# Common words that belong to one supported language only. langdetect is certain
+# but wrong on short notes ("Patient mit Epilepsie, Ataxie" is French to it), and
+# such a word tells more there. Left out: words shared by two of the languages
+# ("is", "ja", "no") and those found in terms and names of the others ("von
+# Willebrand", "cafe au lait", "et al.", "para 2", "bundle of His").
+_LANGUAGE_WORDS: dict[str, frozenset[str]] = {
+    "en": frozenset(
+        "and are by denied denies excluded from had has have not she since the there this "
+        "were which with without yes".split()
+    ),
+    "de": frozenset(
+        "auch auf aus ausgeschlossen bei beim dem durch ein eine einem einen einer hat im ist "
+        "jedoch kein keine keinem keinen keiner mit nach nein nicht ohne seine "
+        "seit sie sind sowie trotz und verneint wegen weder wird wurde wurden "
+        "zum zur".split()
+    ),
+    "fr": frozenset(
+        "aucun aucune aux avec chez dans depuis elle exclu exclue malgré ont ou oui pas "
+        "qui sans sont sur une était été".split()
+    ),
+    "es": frozenset(
+        "con descartada descartado desde el fue hay los muy niega ningún ninguna pero por presenta "
+        "sin su sus sí tiene una".split()
+    ),
+    "nl": frozenset(
+        "bij een geen heeft het maar naar nee niet nog ondanks ontkent ook sinds "
+        "uit uitgesloten voor werd wordt zijn zonder".split()
+    ),
+}
+_MIN_DETECTION_LENGTH = 40
+_MIN_DETECTION_PROBABILITY = 0.99
+
+
+def _language_from_words(text: str) -> tuple[str | None, bool]:
+    """The language most of the typical words in ``text`` belong to.
+
+    Returns ``(language, any words found)``; the language is None on a tie.
+    """
+    words = {
+        word.lower()
+        for word in re.findall(r"[^\W\d_]+", text)
+        # PAS, HER, MET, LES: acronyms, unless everything is in capitals
+        if not (len(word) > 1 and word.isupper()) or text.isupper()
+    }
+    counts = {lang: len(words & typical) for lang, typical in _LANGUAGE_WORDS.items()}
+    most = max(counts.values())
+    leading = [lang for lang, count in counts.items() if count == most]
+    return (leading[0] if most and len(leading) == 1 else None), most > 0
+
+
 def detect_language(text: str, default_lang: str = "en") -> str:
     """
-    Detect the language of a given text string.
+    Detect the language of a text, or return the configured one when in doubt.
+
+    A wrong language loses negations, so ``default_lang`` is overridden only by
+    clear evidence: typical words of one supported language, or, if there are
+    none, a certain langdetect result for a text of at least 40 characters.
 
     Args:
         text: The text to analyze for language detection
-        default_lang: Fallback language code if detection fails or is unavailable
+        default_lang: The configured language, used for short or ambiguous texts
 
     Returns:
         ISO 639-1 language code from Phentrieve's supported language set, or ``default_lang``
-
-    Note:
-        Requires langdetect package to be installed. If not available, returns default_lang.
-        For very short texts or ambiguous content (e.g. Latinate medical term lists
-        mis-classified as an unsupported language), falls back to default_lang.
     """
-    # Check if langdetect is available
+    stripped = (text or "").strip()
+    from_words, words_found = _language_from_words(stripped)
+    if from_words is not None:
+        logger.info("Detected language: %s", from_words)
+        return from_words
+    if words_found or len(stripped) < _MIN_DETECTION_LENGTH:
+        logger.info("Text language is not clear, using default: %s", default_lang)
+        return default_lang
+
     if not LANGDETECT_AVAILABLE:
         logger.warning(
-            "langdetect package not installed. Defaulting to '" + default_lang + "'. "
-            "Install with 'pip install langdetect' for automatic language detection."
+            "langdetect package not installed. Defaulting to '%s'.", default_lang
         )
         return default_lang
-
-    # Text must be long enough for reliable detection
-    if not text or len(text.strip()) < 20:
-        logger.info(
-            f"Text too short for reliable language detection, using default language: {default_lang}"
-        )
-        return default_lang
-
     try:
-        # Detect language
-        detected = normalize_language_code(str(detect(text)), default=default_lang)
-        if detected not in SUPPORTED_DETECTION_LANGUAGES:
-            logger.info(
-                "Detected unsupported language '%s'; falling back to default '%s'",
-                detected,
-                default_lang,
-            )
-            return default_lang
-        logger.info(f"Detected language: {detected}")
-        return detected
+        best = detect_langs(stripped)[0]
     except LangDetectException as e:
         logger.warning(
-            f"Language detection failed: {str(e)}. Using default: {default_lang}"
+            "Language detection failed: %s. Using default: %s", e, default_lang
         )
         return default_lang
+    detected = normalize_language_code(str(best.lang), default=default_lang)
+    if (
+        detected not in SUPPORTED_DETECTION_LANGUAGES
+        or best.prob < _MIN_DETECTION_PROBABILITY
+    ):
+        logger.info(
+            "Detected language '%s' (%.2f) is unsupported or uncertain, "
+            "using default: %s",
+            detected,
+            best.prob,
+            default_lang,
+        )
+        return default_lang
+    logger.info("Detected language: %s", detected)
+    return detected
 
 
 def normalize_language_code(lang: str | None, default: str = "en") -> str:
