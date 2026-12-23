@@ -21,12 +21,11 @@ from phentrieve.config import DEFAULT_MODEL
 from phentrieve.data_processing.bundle_downloader import BundleAsset, download_bundle
 from phentrieve.data_processing.bundle_packager import extract_bundle
 from phentrieve.evaluation.metrics import (
-    average_max_similarity,
     average_precision_at_k,
     ndcg_at_k,
     precision_at_k,
 )
-from phentrieve.evaluation.statistics import paired_bootstrap_test
+from phentrieve.evaluation.statistics import paired_permutation_test
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
@@ -498,7 +497,6 @@ def test_ir_metrics_bound_on_duplicate_and_empty_inputs() -> None:
     assert ndcg_at_k(dup_results, ["HP:0001250"], k=5) <= 1.0
     assert average_precision_at_k(dup_results, ["HP:0001250"], k=5) <= 1.0
     assert precision_at_k(dup_results, ["HP:0001250"], k=0) == 0.0
-    assert average_max_similarity([], ["HP:0001250"]) == 0.0
 
 
 def test_dag_shortest_path_non_negative_and_resnik_top_k_matches_brute_force() -> None:
@@ -529,14 +527,15 @@ def test_dag_shortest_path_non_negative_and_resnik_top_k_matches_brute_force() -
     assert fast == brute
 
 
-def test_paired_bootstrap_does_not_return_zero_or_mutate_global_rng() -> None:
+def test_paired_test_does_not_return_zero_or_mutate_global_rng() -> None:
     np.random.seed(12345)
     before = np.random.get_state()[1].copy()
-    p, sig = paired_bootstrap_test([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], n_bootstrap=500)
+    result = paired_permutation_test([1.0] * 20, [0.0] * 20, n_permutations=500)
     after = np.random.get_state()[1]
     assert np.array_equal(before, after)
-    assert p > 0.0
-    assert sig is True
+    assert result.p_value is not None
+    assert result.p_value > 0.0
+    assert result.significant is True
 
 
 # ---------------------------------------------------------------------------

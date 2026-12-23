@@ -36,9 +36,6 @@ from phentrieve.evaluation.runner import (
 from phentrieve.evaluation.runner import (
     run_evaluation as _run_evaluation_impl,
 )
-from phentrieve.evaluation.statistics import (
-    compare_models_with_significance,
-)
 from phentrieve.llm.types import ExtractionGroup
 
 
@@ -226,55 +223,6 @@ def test_compare_models_includes_new_metrics(mock_test_data_tiny, temp_results_d
 
     for col in expected_columns:
         assert col in comparison_df.columns
-
-
-def test_compare_models_with_significance_workflow(
-    mock_test_data_tiny, temp_results_dir
-):
-    """Full workflow: run 2 models, compare with significance tests."""
-    # Run evaluation for first model
-    results_a = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
-        test_file=str(mock_test_data_tiny),
-        k_values=(1, 3),
-        save_results=False,
-    )
-    results_a = check_results_or_skip(results_a)
-
-    # Simulate second model results (slightly different)
-    results_b = run_evaluation(
-        model_name="sentence-transformers/LaBSE",
-        test_file=str(mock_test_data_tiny),
-        k_values=(1, 3),
-        save_results=False,
-    )
-    results_b = check_results_or_skip(results_b)
-
-    # Compare with significance testing
-    comparison = compare_models_with_significance(
-        results_a,
-        results_b,
-        model_a_name="Model A",
-        model_b_name="Model B",
-        k_values=(1, 3),
-        n_bootstrap=100,  # Low for speed
-    )
-
-    # Check structure
-    assert "model_a" in comparison
-    assert "model_b" in comparison
-    assert "comparisons" in comparison
-
-    # Check that new metrics are compared
-    comparisons = comparison["comparisons"]
-    assert "ndcg_dense@1" in comparisons or len(comparisons) > 0
-    assert "recall_dense@1" in comparisons or len(comparisons) > 0
-
-    # Each comparison should have diff, p_value, significant
-    for metric, result in comparisons.items():
-        assert "diff" in result
-        assert "p_value" in result
-        assert "significant" in result
 
 
 # ============================================================================
