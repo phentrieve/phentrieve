@@ -12,6 +12,8 @@ from typing import Annotated, Any, Literal, TextIO
 
 import typer
 
+from phentrieve.assertion_vocab import is_proband_experiencer
+
 app = typer.Typer(
     no_args_is_help=True,
     help="Rank rare diseases or genes from HPO profiles or GA4GH Phenopackets (research use).",
@@ -46,11 +48,7 @@ def _is_excluded(entry: dict[str, Any]) -> bool:
 
 def _is_patient_finding(entry: dict[str, Any]) -> bool:
     """False for findings about relatives, other people or an unclear person."""
-    experiencer = entry.get("experiencer")
-    return not experiencer or str(experiencer).strip().lower() in (
-        "proband",
-        "patient",
-    )
+    return is_proband_experiencer(entry.get("experiencer"))
 
 
 def _parse_term_entry(entry: Any) -> tuple[str, str | None] | None:

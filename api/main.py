@@ -40,10 +40,14 @@ from phentrieve.config import (
 )
 from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
+from phentrieve.utils import get_config_check
 
 logger = logging.getLogger(__name__)
 # Configure logging for the API using config value
-logging.basicConfig(level=getattr(logging, api_config.LOG_LEVEL, logging.INFO))
+_log_level = getattr(logging, api_config.LOG_LEVEL, logging.INFO)
+logging.basicConfig(level=_log_level)
+# basicConfig does nothing if a dependency already added a root handler.
+logging.getLogger().setLevel(_log_level)
 
 # Single source of truth for the versioned API path prefix (used by the routers
 # and to place the interactive docs/OpenAPI behind the reverse proxy).
@@ -150,6 +154,8 @@ async def _finish_default_preload(app: FastAPI, model_name: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Phentrieve API starting up. Attempting to pre-load default models...")
+    for config_error in get_config_check().errors:
+        logger.error("Invalid setting in the Phentrieve config file: %s", config_error)
     default_policy = resolve_retrieval_model_policy(DEFAULT_MODEL)
     default_preload_task: asyncio.Task[None] | None = None
     preloaded = False

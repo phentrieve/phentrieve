@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -60,3 +65,21 @@ async def test_mcp_search_uses_the_reserved_query_pool(
         include_details=False,
     )
     assert seen["slots"] is tpe.query_slots
+
+
+def test_importing_the_api_applies_the_configured_log_level() -> None:
+    """A dependency that configured root logging first must not win."""
+    code = (
+        "import logging; logging.basicConfig(level=logging.WARNING); "
+        "import api.main; print(logging.getLogger().level)"
+    )
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and code
+        [sys.executable, "-c", code],
+        env={**os.environ, "LOG_LEVEL": "INFO"},
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    assert result.stdout.strip().splitlines()[-1] == str(logging.INFO)

@@ -727,7 +727,7 @@ class DenseRetriever:
             # This will use get_default_index_dir(), which checks ENV VARS first
             final_index_dir = resolve_data_path(
                 config_key="index_dir",  # Check phentrieve.yaml for 'index_dir' key
-                default_func=get_default_index_dir,
+                default_func=lambda: get_default_index_dir(collection_name),
             )
             logging.info(
                 "DenseRetriever.connect_collection: Resolved index dir: %s",
