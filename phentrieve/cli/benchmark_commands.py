@@ -200,20 +200,16 @@ def run_benchmarks(
             if result.get("status", "complete") != "complete"
         ]
         for result in incomplete:
-            typer.secho(
-                f"Benchmark of {result.get('model_name', 'unknown model')} is "
-                f"{result['status']}: {result.get('failed_cases', 'unknown number of')} "
-                "case(s) failed. Its scores are not comparable to complete runs.",
-                fg=typer.colors.YELLOW,
-                err=True,
+            _report_incomplete_benchmark(
+                result, str(result.get("model_name", "unknown model"))
             )
-        if all(result.get("status") == "failed" for result in completed_results):
-            raise typer.Exit(code=1)
         if incomplete:
             typer.echo(
                 f"{len(completed_results) - len(incomplete)} of "
                 f"{len(completed_results)} benchmarks completed."
             )
+            if any(result["status"] == "failed" for result in incomplete):
+                raise typer.Exit(code=1)
         elif isinstance(results, list):
             typer.secho(
                 f"Benchmark completed successfully for {len(results)} models!",
@@ -227,6 +223,19 @@ def run_benchmarks(
             fg=typer.colors.RED,
         )
         raise typer.Exit(code=1)
+
+
+def _report_incomplete_benchmark(result: dict, name: str) -> None:
+    """Tell why the result of a benchmark is failed or partial."""
+    if "error" in result:
+        message = f"Benchmark of {name} failed: {result['error']}"
+    else:
+        message = (
+            f"Benchmark of {name} is {result['status']}: "
+            f"{result.get('failed_cases', 'unknown number of')} case(s) failed. "
+            "Its scores are not comparable to complete runs."
+        )
+    typer.secho(message, fg=typer.colors.YELLOW, err=True)
 
 
 @app.command("compare")
@@ -454,6 +463,29 @@ def compare_vector_modes(
         base_kwargs["model_name"] = model_name
 
     results_collection: list[dict] = []
+    failed_modes: list[str] = []
+    partial_modes: list[str] = []
+
+    def collect(result: dict | list | None, mode: str, strategy: str) -> None:
+        """Keep a scored result; remember the modes that failed or are partial."""
+        name = mode if mode == "single-vector" else f"{mode} ({strategy})"
+        if isinstance(result, list):
+            result = result[0] if result else None
+        status = result.get("status", "complete") if result else "failed"
+        if result and status != "complete":
+            _report_incomplete_benchmark(result, name)
+        if not result or status == "failed":
+            failed_modes.append(name)
+            console.print(f"[red]✗ {name} benchmark failed[/red]")
+            return
+        result["benchmark_mode"] = mode
+        result["aggregation_strategy"] = strategy
+        results_collection.append(result)
+        if status == "complete":
+            console.print(f"[green]✓ {name} complete[/green]")
+        else:
+            partial_modes.append(name)
+            console.print(f"[yellow]! {name} is {status}[/yellow]")
 
     # Run single-vector benchmark if requested
     if include_single:
@@ -463,15 +495,7 @@ def compare_vector_modes(
                 **base_kwargs,
                 multi_vector=False,
             )
-        if single_result:
-            if isinstance(single_result, list):
-                single_result = single_result[0]
-            single_result["benchmark_mode"] = "single-vector"
-            single_result["aggregation_strategy"] = "-"
-            results_collection.append(single_result)
-            console.print("[green]✓ Single-vector complete[/green]")
-        else:
-            console.print("[red]✗ Single-vector benchmark failed[/red]")
+        collect(single_result, "single-vector", "-")
 
     # Run multi-vector benchmarks for each strategy
     for strategy in strategy_list:
@@ -484,15 +508,7 @@ def compare_vector_modes(
                 multi_vector=True,
                 aggregation_strategy=strategy,
             )
-        if multi_result:
-            if isinstance(multi_result, list):
-                multi_result = multi_result[0]
-            multi_result["benchmark_mode"] = "multi-vector"
-            multi_result["aggregation_strategy"] = strategy
-            results_collection.append(multi_result)
-            console.print(f"[green]✓ Multi-vector ({strategy}) complete[/green]")
-        else:
-            console.print(f"[red]✗ Multi-vector ({strategy}) benchmark failed[/red]")
+        collect(multi_result, "multi-vector", strategy)
 
     console.print()
 
@@ -506,6 +522,21 @@ def compare_vector_modes(
     # Save comparison results
     _save_vector_comparison(results_collection, test_file)
 
+    if failed_modes:
+        typer.secho(
+            f"\nThe comparison is missing failed modes: {', '.join(failed_modes)}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if partial_modes:
+        typer.secho(
+            "\nThe comparison contains partial results that are not comparable: "
+            f"{', '.join(partial_modes)}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        return
     typer.secho("\nComparison completed successfully!", fg=typer.colors.GREEN)
 
 
@@ -596,6 +627,8 @@ def _save_vector_comparison(results: list[dict], test_file: str | None) -> None:
                 "mode": r.get("benchmark_mode"),
                 "strategy": r.get("aggregation_strategy"),
                 "model": r.get("model_name"),
+                "status": r.get("status", "complete"),
+                "failed_cases": r.get("failed_cases", 0),
                 "metrics": {
                     "mrr": r.get("avg_mrr_dense"),
                     "hit_rate@1": r.get("avg_hit_rate_dense@1"),

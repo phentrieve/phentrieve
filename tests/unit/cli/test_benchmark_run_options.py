@@ -70,9 +70,76 @@ def test_incomplete_run_is_not_called_a_success(run, status, exit_code):
 
 def test_one_failed_model_of_several(run):
     result, _ = run([_result("complete"), _result("failed", 9)], "run")
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "1 of 2 benchmarks completed" in result.stdout
     assert "successfully" not in result.output
+
+
+def test_model_that_could_not_run_is_named(run):
+    crashed = {"model_name": "broken", "status": "failed", "error": "no such index"}
+    result, _ = run([_result("complete"), crashed], "run")
+
+    assert result.exit_code == 1
+    assert "broken failed: no such index" in result.stderr
+    assert "successfully" not in result.output
+
+
+def test_several_complete_models_are_a_success(run):
+    result, _ = run([_result("complete"), _result("complete")], "run")
+    assert result.exit_code == 0
+    assert "completed successfully for 2 models" in result.stdout
+
+
+@pytest.fixture
+def compare(mocker):
+    """Run ``compare-vectors`` with one result for each of its two modes."""
+    save = mocker.patch("phentrieve.cli.benchmark_commands._save_vector_comparison")
+
+    def invoke(single: Any, multi: Any):
+        mocker.patch(
+            "phentrieve.evaluation.benchmark_orchestrator.orchestrate_benchmark",
+            side_effect=[single, multi],
+        )
+        args = ["compare-vectors", "--strategies", "all_max"]
+        return CliRunner().invoke(app, args), save
+
+    return invoke
+
+
+def test_complete_vector_comparison_is_a_success(compare):
+    result, _ = compare(_result("complete"), _result("complete"))
+    assert result.exit_code == 0
+    assert "completed successfully" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "failed",
+    [
+        None,
+        _result("failed", 9),
+        {"model_name": "m", "status": "failed", "error": "no such index"},
+    ],
+)
+def test_vector_comparison_without_one_mode_fails(compare, failed):
+    result, save = compare(_result("complete"), failed)
+
+    assert result.exit_code == 1
+    assert "missing failed modes: multi-vector (all_max)" in result.stderr
+    assert "successfully" not in result.output
+    # The mode that worked is still shown and saved.
+    (saved, _), _ = save.call_args
+    assert [entry["benchmark_mode"] for entry in saved] == ["single-vector"]
+
+
+def test_partial_vector_comparison_is_not_called_a_success(compare):
+    result, save = compare(_result("partial", 2), _result("complete"))
+
+    assert result.exit_code == 0
+    assert "single-vector is partial: 2 case(s) failed" in result.stderr
+    assert "partial results that are not comparable: single-vector" in result.stderr
+    assert "successfully" not in result.output
+    (saved, _), _ = save.call_args
+    assert len(saved) == 2
 
 
 @pytest.mark.parametrize(("value", "shown"), [(None, "n/a"), (0.0, "0.0000")])
