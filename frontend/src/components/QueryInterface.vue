@@ -34,22 +34,7 @@
 
       <!-- Advanced Options Panel -->
       <AdvancedOptionsPanel
-        v-model:selected-model="selectedModel"
-        v-model:selected-language="selectedLanguage"
-        v-model:include-details="includeDetails"
-        v-model:similarity-threshold="similarityThreshold"
-        v-model:force-endpoint-mode="forceEndpointMode"
-        v-model:text-process-options="textProcessOptions"
-        v-model:chunking-strategy="chunkingStrategy"
-        v-model:window-size="windowSize"
-        v-model:step-size="stepSize"
-        v-model:chunk-retrieval-threshold="chunkRetrievalThreshold"
-        v-model:aggregated-term-confidence="aggregatedTermConfidence"
-        v-model:no-assertion-detection-for-text-process="noAssertionDetectionForTextProcess"
-        v-model:split-threshold="splitThreshold"
-        v-model:min-segment-length="minSegmentLength"
-        v-model:num-results-per-chunk="numResultsPerChunk"
-        v-model:top-term-per-chunk-for-aggregation="topTermPerChunkForAggregation"
+        v-bind="advancedOptions"
         :default-llm-model="defaultTextProcessLlmOptions.llmModel"
         :default-llm-mode="defaultTextProcessLlmOptions.llmMode"
         :visible="showAdvancedOptions"
@@ -57,114 +42,28 @@
         :available-models="availableModels"
         :available-languages="availableLanguages"
         :is-text-process-mode-active="isTextProcessModeActive"
+        v-on="advancedOptionListeners"
       />
     </div>
 
     <!-- Chat-like conversation interface -->
     <div ref="conversationContainer" class="conversation-container">
-      <div
+      <ConversationTurn
         v-for="(item, index) in conversationStore.queryHistory"
         :key="item.id"
         class="mb-4"
-        data-testid="conversation-turn"
-      >
-        <TurnSummary
-          v-if="index >= OPEN_TURNS && !item.loading"
-          :item="item"
-          :text="getHistoryDisplayQuery(item)"
-          :open="isTurnOpen(item, index)"
-          :class="{ 'mb-2': isTurnOpen(item, index) }"
-          @toggle="toggleTurn(item.id)"
-        />
-        <template v-if="isTurnOpen(item, index)">
-          <div class="user-query d-flex">
-            <v-tooltip
-              location="top"
-              :text="$t('queryInterface.accessibility.userInput')"
-              :aria-label="$t('queryInterface.accessibility.userInput')"
-            >
-              <template #activator="{ props }">
-                <v-avatar v-bind="props" color="primary" size="36" class="mt-1 mr-2">
-                  <span class="white--text">U</span>
-                </v-avatar>
-              </template>
-            </v-tooltip>
-            <div
-              :class="
-                item.type === 'textProcess' ? 'query-bubble query-bubble--document' : 'query-bubble'
-              "
-            >
-              <template v-if="item.type === 'textProcess'">
-                <FullTextNoteCurator
-                  :item="item"
-                  :note-text="getHistoryDisplayQuery(item)"
-                  :expanded="isUserNoteExpanded(item.id)"
-                  :active-phenotype-id="getHoveredNotePhenotype(item.id)"
-                  :query-options="curationQueryOptions"
-                  @toggle="toggleUserNote(item.id)"
-                  @hover="handleAnnotatedTextHover(item.id, $event)"
-                  @clear-hover="clearHoveredNotePhenotype(item.id)"
-                  @add-to-collection="handleAddToCollection"
-                />
-              </template>
-              <p v-else class="mb-0" style="white-space: pre-wrap">
-                {{ getHistoryDisplayQuery(item) }}
-              </p>
-            </div>
-          </div>
-
-          <div v-if="item.loading || item.response || item.error" class="bot-response d-flex mt-2">
-            <v-tooltip
-              location="top"
-              :text="$t('queryInterface.accessibility.response')"
-              :aria-label="$t('queryInterface.accessibility.response')"
-            >
-              <template #activator="{ props }">
-                <v-avatar v-bind="props" color="info" size="36" class="mt-1 mr-2">
-                  <v-icon color="white"> mdi-robot-outline </v-icon>
-                </v-avatar>
-              </template>
-            </v-tooltip>
-            <div class="response-bubble">
-              <v-progress-circular v-if="item.loading" indeterminate color="primary" size="24" />
-
-              <ResultsDisplay
-                v-else-if="item.error"
-                :key="'results-' + item.id"
-                :response-data="item.response"
-                :result-type="item.type"
-                :turn-id="item.id"
-                :error="item.error"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                @add-to-collection="handleAddToCollection"
-              />
-
-              <FullTextResponseReceipt
-                v-else-if="item.type === 'textProcess'"
-                :item="item"
-                :note-text="getHistoryDisplayQuery(item)"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                :hovered-phenotype-id="getHoveredNotePhenotype(item.id)"
-                @add-to-collection="handleAddToCollection"
-                @add-all-to-collection="handleAddAllToCollection"
-                @hover-phenotype="setHoveredNotePhenotype(item.id, $event)"
-                @clear-hover="clearHoveredNotePhenotype(item.id)"
-              />
-
-              <ResultsDisplay
-                v-else
-                :key="'results-' + item.id"
-                :response-data="item.response"
-                :result-type="item.type"
-                :turn-id="item.id"
-                :error="item.error"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                @add-to-collection="handleAddToCollection"
-              />
-            </div>
-          </div>
-        </template>
-      </div>
+        :item="item"
+        :text="getHistoryDisplayQuery(item)"
+        :collapsible="index >= OPEN_TURNS && !item.loading"
+        :open="isTurnOpen(item, index)"
+        :note-expanded="isUserNoteExpanded(item.id)"
+        :query-options="curationQueryOptions"
+        :collected-phenotypes="conversationStore.collectedPhenotypes"
+        @toggle="toggleTurn(item.id)"
+        @toggle-note="toggleUserNote(item.id)"
+        @add-to-collection="handleAddToCollection"
+        @add-all-to-collection="handleAddAllToCollection"
+      />
     </div>
 
     <QueryResultActions
@@ -197,16 +96,13 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import ResultsDisplay from './ResultsDisplay.vue';
-import TurnSummary from './TurnSummary.vue';
+import ConversationTurn from './ConversationTurn.vue';
 import AdvancedOptionsPanel from './AdvancedOptionsPanel.vue';
-import FullTextResponseReceipt from './FullTextResponseReceipt.vue';
 import PiiReviewDialog from './PiiReviewDialog.vue';
 import QueryForm from './query/QueryForm.vue';
-import FullTextNoteCurator from './FullTextNoteCurator.vue';
 import QueryModeControls from './query/QueryModeControls.vue';
 import QueryResultActions from './query/QueryResultActions.vue';
 import PhentrieveService from '../services/PhentrieveService';
@@ -312,7 +208,6 @@ const topTermPerChunkForAggregation = ref(false);
 // Phenopacket export error surface (snackbar feedback)
 const exportErrorVisible = ref(false);
 const exportErrorMessage = ref('');
-const hoveredTextProcessPhenotypes = ref({});
 
 // Determine if text processing mode is active based on text length or user force setting
 const isTextProcessModeActive = computed(() => {
@@ -336,6 +231,32 @@ const includeDetails = computed({
   get: () => queryPreferencesStore.includeDetails,
   set: (value) => queryPreferencesStore.setIncludeDetails(value),
 });
+
+// Everything the advanced options panel edits, passed on as its props and update events
+const advancedOptions = reactive({
+  selectedModel,
+  selectedLanguage,
+  includeDetails,
+  similarityThreshold,
+  forceEndpointMode,
+  textProcessOptions,
+  chunkingStrategy,
+  windowSize,
+  stepSize,
+  chunkRetrievalThreshold,
+  aggregatedTermConfidence,
+  noAssertionDetectionForTextProcess,
+  splitThreshold,
+  minSegmentLength,
+  numResultsPerChunk,
+  topTermPerChunkForAggregation,
+});
+const advancedOptionListeners = Object.fromEntries(
+  Object.keys(advancedOptions).map((name) => [
+    `update:${name}`,
+    (value) => Reflect.set(advancedOptions, name, value),
+  ])
+);
 
 const queryInterfaceController = useQueryInterfaceController({
   state: {
@@ -548,30 +469,6 @@ function toggleUserNote(turnId) {
   expandedUserNotes.value = nextExpandedUserNotes;
 }
 
-function getHoveredNotePhenotype(turnId) {
-  return Reflect.get(hoveredTextProcessPhenotypes.value, turnId) || null;
-}
-
-function setHoveredNotePhenotype(turnId, phenotypeId) {
-  const nextHoveredTextProcessPhenotypes = { ...hoveredTextProcessPhenotypes.value };
-  Reflect.set(nextHoveredTextProcessPhenotypes, turnId, phenotypeId);
-  hoveredTextProcessPhenotypes.value = nextHoveredTextProcessPhenotypes;
-}
-
-function clearHoveredNotePhenotype(turnId) {
-  const nextHoveredTextProcessPhenotypes = { ...hoveredTextProcessPhenotypes.value };
-  Reflect.set(nextHoveredTextProcessPhenotypes, turnId, null);
-  hoveredTextProcessPhenotypes.value = nextHoveredTextProcessPhenotypes;
-}
-
-function handleAnnotatedTextHover(turnId, termIds) {
-  if (!Array.isArray(termIds) || termIds.length === 0) {
-    return;
-  }
-
-  setHoveredNotePhenotype(turnId, termIds[0]);
-}
-
 function setMode(mode) {
   if (mode === 'query' && showAutoSwitchNotice.value) {
     autoSwitchSuppressed.value = true;
@@ -668,48 +565,6 @@ fetchAvailableModels();
   .search-bar-container--sticky {
     padding-top: 48px !important;
   }
-}
-
-.query-bubble--document {
-  padding: 12px 14px;
-}
-
-.query-bubble {
-  background-color: rgba(var(--v-theme-primary), 0.12);
-  color: rgb(var(--v-theme-on-surface));
-  border-radius: 18px 18px 18px 4px; /* Chat bubble style */
-  padding: 10px 15px;
-  max-width: 80%;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-
-.response-bubble {
-  background-color: rgba(var(--v-theme-on-surface), 0.03);
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.08);
-  border-radius: 18px 18px 4px 18px; /* Chat bubble style */
-  padding: 10px 15px;
-  width: 100%; /* Bot bubble can take more width */
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-}
-
-.user-query {
-  justify-content: flex-end;
-  margin-left: auto;
-} /* Align user to right */
-.user-query .v-avatar {
-  order: 1;
-  margin-left: 8px;
-  margin-right: 0;
-} /* Avatar on right */
-.user-query .query-bubble {
-  order: 0;
-}
-
-.bot-response {
-  justify-content: flex-start;
-}
-.bot-response .v-avatar {
-  margin-right: 8px;
 }
 
 /* Accessibility & General UI Polish */

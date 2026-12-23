@@ -6,6 +6,7 @@ const tooltipFiles = [
   'src/App.vue',
   'src/components/AdvancedOptionsPanel.vue',
   'src/components/ConversationSettings.vue',
+  'src/components/ConversationTurn.vue',
   'src/components/FindingWarningsIndicator.vue',
   'src/components/ModifierChips.vue',
   'src/components/PhenotypeCollectionPanel.vue',
