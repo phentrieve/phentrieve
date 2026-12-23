@@ -36,9 +36,7 @@ The API runs as UID 10001 and must be able to write to `./data`, which the local
 always uses:
 
 ```bash
-mkdir -p data
 sudo ./scripts/setup-docker-volumes.sh
-sudo chown 10001 data       # the directory itself; the script covers its subdirectories
 ```
 
 ### Step 4: Start the Containers
@@ -60,7 +58,7 @@ be prepared by hand.
 
 - Frontend: [http://localhost:8080](http://localhost:8080)
 - API: [http://localhost:8001](http://localhost:8001)
-- API documentation: [http://localhost:8001/docs](http://localhost:8001/docs)
+- API documentation: [http://localhost:8001/api/v1/docs](http://localhost:8001/api/v1/docs)
 
 Set `FRONTEND_PORT_HOST` and `API_PORT_HOST` in `.env.docker` to use other ports.
 

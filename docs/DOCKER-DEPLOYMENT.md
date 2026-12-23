@@ -73,7 +73,7 @@ cd phentrieve
 sudo ./scripts/setup-docker-volumes.sh
 ```
 
-The data directory itself must be writable as well: `sudo chown 10001:10001 /path/to/data`.
+Set `PHENTRIEVE_HOST_DATA_DIR=/path/to/data` after `sudo` if the data is not in `./data`.
 
 **macOS/Windows users**: Skip this step (Docker Desktop handles permissions automatically).
 
@@ -268,9 +268,8 @@ sudo ./scripts/setup-docker-volumes.sh
 **What it does**:
 1. Creates required directories (`indexes/`, `hf_cache/`) in `PHENTRIEVE_HOST_DATA_DIR`
    (default: `./data`; pass the variable to `sudo`)
-2. Sets ownership to UID 10001:10001
-3. Validates permissions
-4. Provides next steps
+2. Makes the data directory and these directories writable for UID 10001
+3. Prints the next steps
 
 ### Manual Setup
 
@@ -282,6 +281,7 @@ mkdir -p /path/to/data/indexes
 mkdir -p /path/to/data/hf_cache
 
 # Set ownership (Linux only)
+sudo chown 10001:10001 /path/to/data
 sudo chown -R 10001:10001 /path/to/data/indexes
 sudo chown -R 10001:10001 /path/to/data/hf_cache
 
@@ -544,6 +544,7 @@ Error: [Errno 13] Permission denied: '/phentrieve_data_mount/indexes/...'
 sudo ./scripts/setup-docker-volumes.sh
 
 # Or manually fix permissions
+sudo chown 10001:10001 /path/to/data
 sudo chown -R 10001:10001 /path/to/data/indexes
 sudo chown -R 10001:10001 /path/to/data/hf_cache
 ```
@@ -912,7 +913,7 @@ docker-compose --env-file .env.docker up -d
 
 - [Docker Security Best Practices](https://docs.docker.com/develop/security-best-practices/)
 - [Nginx Proxy Manager Documentation](https://nginxproxymanager.com/)
-- API documentation: `/docs` on your API domain
+- API documentation: `/api/v1/docs` on your API domain
 - [Phentrieve GitHub Repository](https://github.com/phentrieve/phentrieve)
 
 ---
