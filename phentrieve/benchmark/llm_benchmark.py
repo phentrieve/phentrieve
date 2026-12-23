@@ -99,8 +99,8 @@ def resolve_benchmark_dataset(
     if dataset is not None and dataset in DATASET_ASSERTION_PROJECTION:
         return dataset, dataset
     if not test_path.is_file():
-        name = dataset or DEFAULT_LLM_BENCHMARK_DATASET
-        return name, name
+        corpus = dataset or DEFAULT_LLM_BENCHMARK_DATASET
+        return corpus, corpus
     payload = json.loads(test_path.read_text(encoding="utf-8"))
     projection = (
         dataset if gold_carries_assertions(payload) else PRESENT_ONLY_PROJECTION
