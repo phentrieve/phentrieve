@@ -38,11 +38,10 @@ class TestSubdivideParentChunk:
         children = subdivide_parent_chunk(
             parent_chunk=parent, language="en", config=config, depth=1
         )
-        assert len(children) >= 1
-        # Every child preserves assertion_status.
-        for child in children:
-            assert child["status"] == "AFFIRMED"
-            assert child["assertion_details"] == {"trigger": "default"}
+        assert [(child["text"], child["status"]) for child in children] == [
+            (text.removesuffix(" Family history is unremarkable."), "affirmed"),
+            ("Family history is unremarkable.", "normal"),
+        ]
 
     def test_single_sentence_parent_returns_empty(self, config):
         parent = make_parent("Patient has severe intellectual disability.")

@@ -1006,6 +1006,10 @@ def run_standard_backend(
             chunk_retrieval_threshold=chunk_retrieval_threshold,
             assertion_statuses=assertion_statuses,
             top_term_per_chunk=top_term_per_chunk,
+            # A caller-owned pipeline brings its own assertion settings.
+            assertion_config=getattr(
+                text_pipeline, "assertion_config", assertion_config
+            ),
         )
         processed_chunks = rechunk.processed_chunks
         chunk_results = rechunk.chunk_results
