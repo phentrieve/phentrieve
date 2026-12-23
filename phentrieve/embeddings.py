@@ -37,6 +37,7 @@ import os
 import sys
 import threading
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -100,6 +101,30 @@ def _get_sentence_transformer() -> Any:
     return cls if cls is not None else __getattr__("SentenceTransformer")
 
 
+def _tag_model_identity(model: Any, model_name: str, revision: str | None) -> None:
+    """Record which model an encoder is, so indexes can check who queries them."""
+    with suppress(AttributeError, TypeError):  # e.g. slotted encoder objects
+        model._phentrieve_model_identity = (model_name, revision)
+
+
+def get_model_identity(model: Any) -> tuple[str, str | None] | None:
+    """Return ``(model_name, revision)`` of an encoder, or ``None`` if unknown.
+
+    Known for models from ``load_embedding_model`` and for standalone ONNX
+    exports whose metadata names the source model.
+    """
+    identity = getattr(model, "_phentrieve_model_identity", None)
+    if isinstance(identity, tuple) and len(identity) == 2:
+        return identity
+    if getattr(model, "_is_standalone_onnx", False) is True:
+        from phentrieve.onnx_embeddings import read_onnx_model_name
+
+        onnx_name = read_onnx_model_name(model.model_dir)
+        if onnx_name is not None:
+            return onnx_name, None
+    return None
+
+
 def load_embedding_model(
     model_name: str | None = None,
     trust_remote_code: bool = False,
@@ -121,12 +146,16 @@ def load_embedding_model(
         model_name: Name or path of the sentence transformer model to load.
             If None, uses DEFAULT_BIOLORD_MODEL.
         trust_remote_code: Whether to trust remote code. This must be provided by
-            the caller's explicit trust policy.
+            the caller's explicit trust policy, except that a release model loaded
+            at its pinned revision also gets the trust flag of its release spec.
         device: Device to load the model on ('cuda', 'cpu', 'mps'). If None, auto-detects
             best available device (CUDA > MPS > CPU).
         force_reload: If True, forces a fresh load even if model is cached.
             Useful for testing or when model files have been updated.
-        revision: Optional immutable Hugging Face revision to load.
+        revision: Optional immutable Hugging Face revision to load. If None, models
+            of the data release use their pinned revision, so every caller gets
+            the encoder that the published indexes were built with.
+        code_revision: Optional immutable revision for the model's custom code.
 
     Returns:
         Loaded SentenceTransformer model instance. Multiple calls with the same
@@ -166,6 +195,15 @@ def load_embedding_model(
     if model_name is None:
         model_name = DEFAULT_BIOLORD_MODEL
         logging.info(f"No model specified, using default model: {model_name}")
+
+    if revision is None:
+        from phentrieve.retrieval.model_policy import lookup_release_model_spec
+
+        release_spec = lookup_release_model_spec(model_name)
+        if release_spec is not None:
+            revision = release_spec.revision
+            code_revision = code_revision or release_spec.code_revision
+            trust_remote_code = trust_remote_code or release_spec.trust_remote_code
 
     explicit_onnx_dir = onnx_model_dir is not None
     raw_onnx_dir = (
@@ -266,6 +304,8 @@ def load_embedding_model(
                 from phentrieve.onnx_embeddings import OnnxEmbeddingModel
 
                 onnx_model = OnnxEmbeddingModel(resolved_onnx_dir)
+                # The export does not record its source revision.
+                _tag_model_identity(onnx_model, model_name, None)
                 _MODEL_REGISTRY[registry_key] = onnx_model
                 _MODEL_KEY_NAMES[registry_key] = model_name
                 logging.info(
@@ -320,6 +360,8 @@ def load_embedding_model(
             if resolved_backend == "torch":
                 model.to(device)
                 _repair_gte_multilingual_position_ids(model_name, model)
+
+            _tag_model_identity(model, model_name, revision)
 
             # Store in registry for future reuse
             _MODEL_REGISTRY[registry_key] = model

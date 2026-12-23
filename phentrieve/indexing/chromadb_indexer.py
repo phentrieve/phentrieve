@@ -177,6 +177,19 @@ def build_chromadb_index(
                         )
                     else:
                         actual = existing_metadata.get(key)
+                    if (
+                        key == "model_revision"
+                        and model_revision
+                        and actual in (None, "unpinned")
+                    ):
+                        # Built before revisions were pinned: unknown, not wrong.
+                        logging.warning(
+                            "Existing collection does not record its model "
+                            "revision; use recreate=True to rebuild it with %s@%s.",
+                            model_name,
+                            model_revision,
+                        )
+                        continue
                     if actual != value:
                         mismatched_metadata[key] = (actual, value)
                 if mismatched_metadata:

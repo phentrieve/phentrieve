@@ -33,6 +33,7 @@ from phentrieve.config import (
     MULTI_VECTOR_RESULT_MULTIPLIER,
     VectorStoreConfig,
 )
+from phentrieve.embeddings import get_model_identity
 from phentrieve.retrieval.aggregation import (
     AggregationStrategy,
     aggregate_multi_vector_results,
@@ -43,6 +44,7 @@ from phentrieve.utils import (
     calculate_similarity,
     generate_collection_name,
     get_default_index_dir,
+    get_model_slug,
     parse_index_roots_metadata,
     resolve_data_path,
 )
@@ -230,6 +232,10 @@ class RetrievalError(RuntimeError):
 
 class IndexRootsMismatchError(RetrievalError):
     """Raised when a collection's stored index_roots is incompatible with requirements."""
+
+
+class ModelIndexMismatchError(RetrievalError):
+    """Raised when an index would be queried with another model's embeddings."""
 
 
 def _get_collection_name(collection: Any) -> str:
@@ -506,6 +512,58 @@ class DenseRetriever:
             self._client = None
             _close_chroma_client(client)
 
+    def check_model_identity(self) -> None:
+        """Verify that the query encoder is the model that built the index.
+
+        Vectors of different models are not comparable, but often have the same
+        dimension, so a mix-up gives plausible but meaningless scores.
+
+        Names are compared by slug, as collection names are, so a local copy or
+        a short name of the same model is accepted. Unknown identities and
+        differing revisions only log a warning: older indexes and ONNX exports do
+        not record them.
+
+        Raises:
+            ModelIndexMismatchError: If both models are known and differ.
+        """
+        metadata = getattr(self.collection, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        index_model = metadata.get("model")
+        if not isinstance(index_model, str) or not index_model:
+            logging.warning(
+                "The index for '%s' does not record its embedding model; "
+                "cannot verify that queries use the same one.",
+                _sanitize(self.model_name),
+            )
+            # The collection was found under this name.
+            index_model = self.model_name
+
+        identity = get_model_identity(self.model)
+        if identity is None or not index_model:
+            logging.debug("Query encoder identity unknown; index check skipped")
+            return
+        encoder_name, encoder_revision = identity
+        if get_model_slug(encoder_name) != get_model_slug(index_model):
+            raise ModelIndexMismatchError(
+                f"The index was built with embedding model '{index_model}', but "
+                f"queries would be encoded with '{encoder_name}'. Load "
+                f"'{index_model}' as the query encoder."
+            )
+        index_revision = metadata.get("model_revision")
+        if (
+            encoder_revision
+            and isinstance(index_revision, str)
+            and index_revision not in ("", "unpinned", encoder_revision)
+        ):
+            logging.warning(
+                "The index for '%s' was built with model revision %s, but queries "
+                "use %s; rebuild the index if scores look off.",
+                _sanitize(index_model),
+                _sanitize(index_revision),
+                _sanitize(encoder_revision),
+            )
+
     def get_index_roots(self) -> tuple[str, ...]:
         """Return the canonical index_roots stored on the ChromaDB collection.
 
@@ -765,6 +823,10 @@ class DenseRetriever:
 
         Returns:
             DenseRetriever instance or None if connection failed
+
+        Raises:
+            ModelIndexMismatchError: If ``model`` is known to be a different model
+                than the one that built the index.
         """
         connected = cls.connect_collection(
             model_name=model_name,
@@ -782,6 +844,11 @@ class DenseRetriever:
         )
         instance.model_name = model_name  # Store for reference
         instance.index_base_path = final_index_dir  # Store resolved path
+        try:
+            instance.check_model_identity()
+        except ModelIndexMismatchError:
+            instance.close()
+            raise
         return instance
 
     def _cache_subtree_entry(

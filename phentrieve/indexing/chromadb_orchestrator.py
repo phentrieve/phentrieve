@@ -22,7 +22,11 @@ from phentrieve.data_processing.multi_vector_document_creator import (
     create_multi_vector_documents,
     get_component_stats,
 )
-from phentrieve.embeddings import clear_model_registry, load_embedding_model
+from phentrieve.embeddings import (
+    clear_model_registry,
+    get_model_identity,
+    load_embedding_model,
+)
 from phentrieve.indexing.chromadb_indexer import build_chromadb_index
 from phentrieve.utils import (
     get_default_data_dir,
@@ -60,6 +64,7 @@ def orchestrate_index_building(
         data_dir_override: Override for data directory path
         multi_vector: Build multi-vector index (separate vectors per component)
         model_revision: Optional immutable Hugging Face revision for one model build.
+            If None, release models are built from their pinned revision.
         code_revision: Optional immutable revision for model custom code.
         index_roots: Optional sequence of HPO root CURIEs to restrict indexing to
             those subtrees. Empty or None indexes all active terms.
@@ -200,6 +205,10 @@ def orchestrate_index_building(
             )
             if not model:
                 raise ValueError(f"Failed to load model {model_name}")
+            # Record the revision that was really loaded, also when it came
+            # from the release spec instead of the caller.
+            identity = get_model_identity(model)
+            loaded_revision = model_revision or (identity[1] if identity else None)
 
             result = build_chromadb_index(
                 documents=documents,
@@ -213,7 +222,7 @@ def orchestrate_index_building(
                 index_type=index_type,
                 hpo_version=hpo_version,
                 hpo_source_sha256=hpo_source_sha256,
-                model_revision=model_revision,
+                model_revision=loaded_revision,
                 index_roots=normalized_index_roots or None,
             )
             if result:

@@ -88,3 +88,28 @@ def test_orchestrator_clears_model_registry_between_models_for_all_models(
 
     assert not success
     assert clear_spy.call_count == 2
+
+
+def test_orchestrator_records_the_revision_that_was_loaded(mocker, tmp_path):
+    """The loader pins release models, so the index must not say "unpinned"."""
+    db = HPODatabase(tmp_path / "hpo_data.db")
+    db.initialize_schema()
+    db.set_metadata("hpo_version", "v2026-06-23")
+    db.set_metadata("hpo_source_sha256", "a" * 64)
+    db.close()
+    module = "phentrieve.indexing.chromadb_orchestrator"
+    mocker.patch(f"{module}.load_hpo_terms", return_value=[{"id": "HP:0000001"}])
+    mocker.patch(
+        f"{module}.create_hpo_documents",
+        return_value=(["All"], [{"hpo_id": "HP:0000001"}], ["HP:0000001"]),
+    )
+    model = mocker.Mock(_phentrieve_model_identity=("unit/model", "c" * 40))
+    mocker.patch(f"{module}.load_embedding_model", return_value=model)
+    build_index = mocker.patch(f"{module}.build_chromadb_index", return_value=True)
+
+    assert orchestrate_index_building(
+        model_name_arg="unit/model",
+        data_dir_override=str(tmp_path),
+        index_dir_override=str(tmp_path / "indexes"),
+    )
+    assert build_index.call_args.kwargs["model_revision"] == "c" * 40
