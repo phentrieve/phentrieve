@@ -21,6 +21,7 @@ from pydantic import ValidationError as PydanticValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import api.config as api_config
+from api.error_logging import describe_exception
 from api.llm_quota import (
     QuotaExceededError,
     QuotaStatus,
@@ -31,7 +32,7 @@ from api.llm_quota import (
     release_llm_quota,
     reserve_llm_quota,
 )
-from api.mcp.envelope import McpToolError, describe_exception
+from api.mcp.envelope import McpToolError
 from api.mcp.projection import cap_response_synonyms
 from phentrieve.assertion_vocab import (
     ASSERTION_VALUES,
@@ -40,12 +41,12 @@ from phentrieve.assertion_vocab import (
     NEGATED,
     UNKNOWN,
     first_assertion_value,
-    has_conflicting_assertions,
     is_excluded,
     is_family_history_assertion,
     parse_assertion,
     parse_excluded_flag,
     parse_experiencer,
+    status_error,
 )
 from phentrieve.config import (
     DEFAULT_ASSERTION_CONFIG,
@@ -549,27 +550,20 @@ _EXPORT_PHENOTYPE_KEYS = frozenset(
 )
 
 
-def _reject_unreadable_polarity(p: dict[str, Any], idx: int) -> None:
+def _reject_unreadable_status(p: dict[str, Any], idx: int) -> None:
     """Reject unknown keys and fields that contradict each other."""
-    unknown = sorted(str(key) for key in p if key not in _EXPORT_PHENOTYPE_KEYS)
-    if unknown:
-        raise McpToolError(
-            "invalid_input",
-            f"phenotypes[{idx}] has unknown keys: {', '.join(unknown)[:200]}. State "
-            "the polarity as `assertion` and the person as `experiencer`. Nothing "
-            "was exported.",
-            details={
-                "field": f"phenotypes[{idx}]",
-                "allowed_values": sorted(_EXPORT_PHENOTYPE_KEYS),
-            },
-        )
-    if has_conflicting_assertions(p):
-        raise McpToolError(
-            "invalid_input",
-            f"phenotypes[{idx}]: assertion, assertion_status and status contradict "
-            "each other; send only `assertion`. Nothing was exported.",
-            details={"field": f"phenotypes[{idx}].assertion"},
-        )
+    error = status_error(p, _EXPORT_PHENOTYPE_KEYS)
+    if error is None:
+        return
+    key, message = error
+    field = f"phenotypes[{idx}]"
+    raise McpToolError(
+        "invalid_input",
+        f"{field}: {message}. Nothing was exported.",
+        details={"field": f"{field}.{key}"}
+        if key
+        else {"field": field, "allowed_values": sorted(_EXPORT_PHENOTYPE_KEYS)},
+    )
 
 
 def _unrecognized_value(idx: int, key: str, allowed: tuple[str, ...]) -> McpToolError:
@@ -604,13 +598,6 @@ def _resolve_export_status(p: dict[str, Any], idx: int) -> tuple[str, str]:
         excluded = parse_excluded_flag(p.get("excluded"))
     except ValueError as exc:
         raise _unrecognized_value(idx, "excluded", ("true", "false")) from exc
-    if excluded is False and is_excluded(assertion):
-        raise McpToolError(
-            "invalid_input",
-            f"phenotypes[{idx}]: excluded is false but the assertion rules the "
-            "finding out. Nothing was exported.",
-            details={"field": f"phenotypes[{idx}].excluded"},
-        )
     # A normalcy verdict is a ruled-out abnormality; uncertain stays uncertain so
     # the exporter can leave it out rather than export it as observed (#399).
     if excluded or is_excluded(assertion):
@@ -650,7 +637,7 @@ def _coerce_export_phenotype(
             f"phenotypes[{idx}].hpo_id must be an HPO id such as HP:0001250.",
             details={"field": f"phenotypes[{idx}].hpo_id"},
         )
-    _reject_unreadable_polarity(p, idx)
+    _reject_unreadable_status(p, idx)
     assertion, experiencer = _resolve_export_status(p, idx)
     # A finding of a relative or another person, or one without a readable
     # assertion, is not a phenotypic feature of the subject. The request schema

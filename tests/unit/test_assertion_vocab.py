@@ -13,6 +13,7 @@ from phentrieve.assertion_vocab import (
     parse_assertion,
     parse_excluded_flag,
     parse_experiencer,
+    status_error,
 )
 
 
@@ -116,3 +117,38 @@ def test_parse_excluded_flag(raw, expected):
 def test_parse_excluded_flag_rejects_other_values():
     with pytest.raises(ValueError):
         parse_excluded_flag("partly")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        *({"negated": True}, {"isNegated": False}, {"present": False}),
+        *({"polarity": "negative"}, {"Status": "absent"}, {"assertionStatus": "no"}),
+        *({"qualifier": "NOT"}, {"is_family_history": True}, {"mother": True}),
+        *({"person": "son"}, {"Experiencer": "mother"}, {"relative": "aunt"}),
+        *({"patient": False}, {"subject": "son"}, {"subject": "mother"}),
+    ],
+)
+def test_unread_polarity_or_person_is_an_error(field):
+    error = status_error({"hpo_id": "HP:0001250", **field})
+    assert error is not None
+    assert next(iter(field)) in error[1]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        *({"notes": "mother well"}, {"score": 0.9}, {"no": 3}, {"other": "x"}),
+        *({"patient": "P1"}, {"subject": "proband"}, {"individual": 7}),
+        *({"negated_qualifier": "fever"}, {"certainty": None}, {"issue": 1}),
+        *({"excluded": True}, {"excluded": False}, {"experiencer": "mother"}),
+        *({"assertion": "negated", "excluded": True}, {"status": "normal"}),
+    ],
+)
+def test_harmless_fields_are_no_error(field):
+    assert status_error({"hpo_id": "HP:0001250", **field}) is None
+
+
+def test_known_keys_make_every_other_key_an_error():
+    assert status_error({"id": "x", "notes": "x"}, {"id", "notes"}) is None
+    assert status_error({"id": "x", "notes": "x"}, {"id"}) is not None

@@ -143,6 +143,52 @@ def test_only_the_patients_findings_count_as_present(tmp_path, capsys, entry, ex
     assert (SEIZURE in capsys.readouterr().err) is (not expected)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"negated": True},
+        {"present": False},
+        {"Experiencer": "mother"},
+        {"person": "mother"},
+        {"assertion": "affirmed", "status": "negated"},
+        {"assertion": "negated", "excluded": False},
+    ],
+)
+@pytest.mark.parametrize("shape", ["terms", "list", "phenotypicFeatures"])
+def test_status_that_is_not_read_is_an_error(tmp_path, fields, shape):
+    """Ignoring the field would score a present finding of the patient."""
+    entry = {"hpo_id": SEIZURE, "type": {"id": SEIZURE}, **fields}
+    payload = [entry] if shape == "list" else {shape: [entry]}
+    with pytest.raises(ValueError, match=f"{SEIZURE}: "):
+        _iter_input_cases(_write(tmp_path / "a.json", payload))
+
+
+def test_other_extra_fields_of_a_profile_are_ignored(tmp_path):
+    entry = {
+        "hpo_id": SEIZURE,
+        "label": "Seizure",
+        "patient": "P1",
+        "notes": "no fever, mother well",
+        "score": 0.9,
+        "severity": {"id": "HP:0012828"},
+        "other": "x",
+    }
+    path = _write(tmp_path / "a.json", {"id": "case", "terms": [entry]})
+    assert _iter_input_cases(path) == [("case", [(SEIZURE, "affirmed")])]
+
+
+def test_status_fields_of_a_phenotypic_feature_are_read(tmp_path, capsys):
+    features = [
+        {"type": {"id": SEIZURE}, "assertion": "negated"},
+        {"type": {"id": ATAXIA}, "experiencer": "mother"},
+        {"type": {"id": FEVER}, "excluded": False},
+    ]
+    path = _write(tmp_path / "a.json", {"phenotypicFeatures": features})
+    expected = [(SEIZURE, "negated"), (FEVER, "affirmed")]
+    assert _iter_input_cases(path) == [("a", expected)]
+    assert ATAXIA in capsys.readouterr().err
+
+
 def test_unreadable_excluded_flag_is_an_error(tmp_path):
     feature = {"type": {"id": SEIZURE}, "excluded": "maybe"}
     with pytest.raises(ValueError, match="excluded"):
