@@ -444,6 +444,17 @@ jobs:
           ! printf '%s' "$body" | grep -qi 'Welcome to nginx'
           echo "Frontend read-only container smoke verified"
 
+          # Clinical text arrives as a query string on this endpoint. The upstream is
+          # unreachable here, so this covers the access log and the error log.
+          curl -sS -o /dev/null 'http://127.0.0.1:18080/api/v1/query/?text=PRIVATE-MARKER'
+          logs="$(docker logs "$cname" 2>&1)"
+          printf '%s' "$logs" | grep -q 'GET /api/v1/query/ HTTP'
+          if printf '%s' "$logs" | grep -q 'PRIVATE-MARKER'; then
+            echo "::error::nginx logged the query string of /api/v1/query/"
+            exit 1
+          fi
+          echo "Query strings are kept out of the nginx logs"
+
   dependency-review:
     name: Dependency Review
     runs-on: ubuntu-latest
