@@ -279,6 +279,12 @@
       "otherFindings": "Other people",
       "relatedFindingsHint": "Not patient findings, and not included in Add all.",
       "relatedFindingAbsent": "Absent"
+    },
+    "turn": {
+      "expand": "Show this entry",
+      "collapse": "Collapse this entry",
+      "failed": "Failed",
+      "results": "{count} terms | {count} term | {count} terms"
     }
   },
   "annotatedDocumentPane": {

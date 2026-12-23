@@ -279,6 +279,12 @@
       "otherFindings": "Otras personas",
       "relatedFindingsHint": "No son hallazgos del paciente y no se incluyen en «Añadir todos».",
       "relatedFindingAbsent": "Ausente"
+    },
+    "turn": {
+      "expand": "Mostrar esta entrada",
+      "collapse": "Contraer esta entrada",
+      "failed": "Error",
+      "results": "{count} términos | {count} término | {count} términos"
     }
   },
   "annotatedDocumentPane": {

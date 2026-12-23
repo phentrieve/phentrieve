@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { useConversationStore } from '../../stores/conversation';
 import { createPinia, setActivePinia } from 'pinia';
 import { createVuetify } from 'vuetify';
 import * as components from 'vuetify/components';
@@ -292,6 +293,80 @@ describe('QueryInterface (characterization)', () => {
     await vi.waitFor(() => expect(PhentrieveService.processText).toHaveBeenCalledTimes(1));
     expect(PhentrieveService.processText.mock.calls[0][0].text).toBe(note);
     wrapper.unmount();
+  });
+
+  describe('older turns', () => {
+    const response = {
+      processed_chunks: [],
+      aggregated_hpo_terms: [
+        { hpo_id: 'HP:0001250', name: 'Seizure', status: 'present' },
+        { hpo_id: 'HP:0001251', name: 'Ataxia', status: 'present' },
+      ],
+    };
+
+    async function mountWithTurns(...turns) {
+      const wrapper = await mountQueryInterface();
+      const store = useConversationStore();
+      const ids = turns.map((turn, i) =>
+        store.addQuery({
+          query: `note ${i}`,
+          type: 'textProcess',
+          loading: false,
+          response,
+          ...turn,
+        })
+      );
+      await flushPromises();
+      return { wrapper, store, ids };
+    }
+    const turnsOf = (wrapper) => wrapper.findAll('[data-testid="conversation-turn"]');
+    const isRendered = (turn) => turn.find('.user-query').exists();
+
+    it('are one line until opened, and close again', async () => {
+      const { wrapper } = await mountWithTurns({}, {}, {}, {}, {});
+      expect(turnsOf(wrapper).map(isRendered)).toEqual([true, true, true, false, false]);
+
+      const oldest = turnsOf(wrapper)[4];
+      const summary = oldest.get('[data-testid="turn-summary"]');
+      expect(summary.text()).toContain('note 0');
+      expect(summary.text()).toContain('2 terms');
+      expect(summary.attributes('aria-expanded')).toBe('false');
+
+      await summary.trigger('click');
+      expect(isRendered(oldest)).toBe(true);
+      // The same button stays, so keyboard focus does too
+      expect(summary.attributes('aria-expanded')).toBe('true');
+      expect(oldest.get('[data-testid="turn-summary"]').element).toBe(summary.element);
+      expect(oldest.findAll('[data-testid="full-text-response-phenotype"]')).toHaveLength(2);
+
+      await summary.trigger('click');
+      expect(isRendered(oldest)).toBe(false);
+    });
+
+    it('stay open while they are loading, and say when they failed', async () => {
+      const { wrapper, store, ids } = await mountWithTurns(
+        { loading: true, response: null },
+        { response: null, error: { userMessageKey: 'errors.requestInterrupted' } },
+        {},
+        {},
+        {}
+      );
+      expect(isRendered(turnsOf(wrapper)[4])).toBe(true);
+      expect(turnsOf(wrapper)[3].text()).toContain('Failed');
+
+      store.updateQueryResponse(ids[0], response);
+      await flushPromises();
+      expect(turnsOf(wrapper)[4].text()).toContain('2 terms');
+      expect(isRendered(turnsOf(wrapper)[4])).toBe(false);
+    });
+
+    it('keep a turn that was opened by hand open when a new one arrives', async () => {
+      const { wrapper, store } = await mountWithTurns({}, {}, {}, {});
+      await turnsOf(wrapper)[3].get('[data-testid="turn-summary"]').trigger('click');
+      store.addQuery({ query: 'new', loading: false, type: 'textProcess', response });
+      await flushPromises();
+      expect(turnsOf(wrapper).map(isRendered)).toEqual([true, true, true, false, true]);
+    });
   });
 
   it('hydrates URL parameters and auto-submits once models finish loading', async () => {

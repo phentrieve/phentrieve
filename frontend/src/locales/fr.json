@@ -279,6 +279,12 @@
       "otherFindings": "Autres personnes",
       "relatedFindingsHint": "Ce ne sont pas des observations du patient ; elles ne sont pas incluses dans « Tout ajouter ».",
       "relatedFindingAbsent": "Absent"
+    },
+    "turn": {
+      "expand": "Afficher cet échange",
+      "collapse": "Réduire cet échange",
+      "failed": "Échec",
+      "results": "{count} terme | {count} terme | {count} termes"
     }
   },
   "annotatedDocumentPane": {

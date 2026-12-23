@@ -69,93 +69,113 @@
       />
 
       <template v-else>
-        <div v-for="item in conversationStore.queryHistory" :key="item.id" class="mb-4">
-          <div class="user-query d-flex">
-            <v-tooltip
-              location="top"
-              :text="$t('queryInterface.accessibility.userInput')"
-              :aria-label="$t('queryInterface.accessibility.userInput')"
-            >
-              <template #activator="{ props }">
-                <v-avatar v-bind="props" color="primary" size="36" class="mt-1 mr-2">
-                  <span class="white--text">U</span>
-                </v-avatar>
-              </template>
-            </v-tooltip>
+        <div
+          v-for="(item, index) in conversationStore.queryHistory"
+          :key="item.id"
+          class="mb-4"
+          data-testid="conversation-turn"
+        >
+          <TurnSummary
+            v-if="index >= OPEN_TURNS && !item.loading"
+            :item="item"
+            :text="getHistoryDisplayQuery(item)"
+            :open="isTurnOpen(item, index)"
+            :class="{ 'mb-2': isTurnOpen(item, index) }"
+            @toggle="toggleTurn(item.id)"
+          />
+          <template v-if="isTurnOpen(item, index)">
+            <div class="user-query d-flex">
+              <v-tooltip
+                location="top"
+                :text="$t('queryInterface.accessibility.userInput')"
+                :aria-label="$t('queryInterface.accessibility.userInput')"
+              >
+                <template #activator="{ props }">
+                  <v-avatar v-bind="props" color="primary" size="36" class="mt-1 mr-2">
+                    <span class="white--text">U</span>
+                  </v-avatar>
+                </template>
+              </v-tooltip>
+              <div
+                :class="
+                  item.type === 'textProcess'
+                    ? 'query-bubble query-bubble--document'
+                    : 'query-bubble'
+                "
+              >
+                <template v-if="item.type === 'textProcess'">
+                  <FullTextNoteCurator
+                    :item="item"
+                    :note-text="getHistoryDisplayQuery(item)"
+                    :expanded="isUserNoteExpanded(item.id)"
+                    :active-phenotype-id="getHoveredNotePhenotype(item.id)"
+                    :query-options="curationQueryOptions"
+                    @toggle="toggleUserNote(item.id)"
+                    @hover="handleAnnotatedTextHover(item.id, $event)"
+                    @clear-hover="clearHoveredNotePhenotype(item.id)"
+                    @add-to-collection="handleAddToCollection"
+                  />
+                </template>
+                <p v-else class="mb-0" style="white-space: pre-wrap">
+                  {{ getHistoryDisplayQuery(item) }}
+                </p>
+              </div>
+            </div>
+
             <div
-              :class="
-                item.type === 'textProcess' ? 'query-bubble query-bubble--document' : 'query-bubble'
-              "
+              v-if="item.loading || item.response || item.error"
+              class="bot-response d-flex mt-2"
             >
-              <template v-if="item.type === 'textProcess'">
-                <FullTextNoteCurator
-                  :item="item"
-                  :note-text="getHistoryDisplayQuery(item)"
-                  :expanded="isUserNoteExpanded(item.id)"
-                  :active-phenotype-id="getHoveredNotePhenotype(item.id)"
-                  :query-options="curationQueryOptions"
-                  @toggle="toggleUserNote(item.id)"
-                  @hover="handleAnnotatedTextHover(item.id, $event)"
-                  @clear-hover="clearHoveredNotePhenotype(item.id)"
+              <v-tooltip
+                location="top"
+                :text="$t('queryInterface.accessibility.response')"
+                :aria-label="$t('queryInterface.accessibility.response')"
+              >
+                <template #activator="{ props }">
+                  <v-avatar v-bind="props" color="info" size="36" class="mt-1 mr-2">
+                    <v-icon color="white"> mdi-robot-outline </v-icon>
+                  </v-avatar>
+                </template>
+              </v-tooltip>
+              <div class="response-bubble">
+                <v-progress-circular v-if="item.loading" indeterminate color="primary" size="24" />
+
+                <ResultsDisplay
+                  v-else-if="item.error"
+                  :key="'results-' + item.id"
+                  :response-data="item.response"
+                  :result-type="item.type"
+                  :turn-id="item.id"
+                  :error="item.error"
+                  :collected-phenotypes="conversationStore.collectedPhenotypes"
                   @add-to-collection="handleAddToCollection"
                 />
-              </template>
-              <p v-else class="mb-0" style="white-space: pre-wrap">
-                {{ getHistoryDisplayQuery(item) }}
-              </p>
+
+                <FullTextResponseReceipt
+                  v-else-if="item.type === 'textProcess'"
+                  :item="item"
+                  :note-text="getHistoryDisplayQuery(item)"
+                  :collected-phenotypes="conversationStore.collectedPhenotypes"
+                  :hovered-phenotype-id="getHoveredNotePhenotype(item.id)"
+                  @add-to-collection="handleAddToCollection"
+                  @add-all-to-collection="handleAddAllToCollection"
+                  @hover-phenotype="setHoveredNotePhenotype(item.id, $event)"
+                  @clear-hover="clearHoveredNotePhenotype(item.id)"
+                />
+
+                <ResultsDisplay
+                  v-else
+                  :key="'results-' + item.id"
+                  :response-data="item.response"
+                  :result-type="item.type"
+                  :turn-id="item.id"
+                  :error="item.error"
+                  :collected-phenotypes="conversationStore.collectedPhenotypes"
+                  @add-to-collection="handleAddToCollection"
+                />
+              </div>
             </div>
-          </div>
-
-          <div v-if="item.loading || item.response || item.error" class="bot-response d-flex mt-2">
-            <v-tooltip
-              location="top"
-              :text="$t('queryInterface.accessibility.response')"
-              :aria-label="$t('queryInterface.accessibility.response')"
-            >
-              <template #activator="{ props }">
-                <v-avatar v-bind="props" color="info" size="36" class="mt-1 mr-2">
-                  <v-icon color="white"> mdi-robot-outline </v-icon>
-                </v-avatar>
-              </template>
-            </v-tooltip>
-            <div class="response-bubble">
-              <v-progress-circular v-if="item.loading" indeterminate color="primary" size="24" />
-
-              <ResultsDisplay
-                v-else-if="item.error"
-                :key="'results-' + item.id"
-                :response-data="item.response"
-                :result-type="item.type"
-                :turn-id="item.id"
-                :error="item.error"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                @add-to-collection="handleAddToCollection"
-              />
-
-              <FullTextResponseReceipt
-                v-else-if="item.type === 'textProcess'"
-                :item="item"
-                :note-text="getHistoryDisplayQuery(item)"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                :hovered-phenotype-id="getHoveredNotePhenotype(item.id)"
-                @add-to-collection="handleAddToCollection"
-                @add-all-to-collection="handleAddAllToCollection"
-                @hover-phenotype="setHoveredNotePhenotype(item.id, $event)"
-                @clear-hover="clearHoveredNotePhenotype(item.id)"
-              />
-
-              <ResultsDisplay
-                v-else
-                :key="'results-' + item.id"
-                :response-data="item.response"
-                :result-type="item.type"
-                :turn-id="item.id"
-                :error="item.error"
-                :collected-phenotypes="conversationStore.collectedPhenotypes"
-                @add-to-collection="handleAddToCollection"
-              />
-            </div>
-          </div>
+          </template>
         </div>
       </template>
     </div>
@@ -194,6 +214,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import ResultsDisplay from './ResultsDisplay.vue';
+import TurnSummary from './TurnSummary.vue';
 import ConversationSkeleton from './ConversationSkeleton.vue';
 import AdvancedOptionsPanel from './AdvancedOptionsPanel.vue';
 import FullTextResponseReceipt from './FullTextResponseReceipt.vue';
@@ -287,6 +308,10 @@ const forceEndpointMode = ref(null);
 const modeSelectionSource = ref(null);
 const autoSwitchSuppressed = ref(false);
 const expandedUserNotes = ref({});
+// Rendering dozens of turns with all their findings takes seconds and hundreds of MB, so
+// older ones are one line until they are opened.
+const OPEN_TURNS = 3;
+const reopenedTurns = ref(new Set());
 const defaultTextProcessLlmOptions = DEFAULT_TEXT_PROCESS_LLM_OPTIONS;
 const textProcessOptions = ref({
   extractionBackend: 'llm',
@@ -517,6 +542,14 @@ function getHistoryDisplayQuery(item) {
   // After a reload only the placeholder is left; say why instead of showing it.
   const stored = typeof item?.query === 'string' ? item.query : '';
   return stored === REDACTED_QUERY_PLACEHOLDER ? t('queryInterface.textNotStored') : stored;
+}
+
+function isTurnOpen(item, index) {
+  return index < OPEN_TURNS || item.loading || reopenedTurns.value.has(item.id);
+}
+
+function toggleTurn(turnId) {
+  if (!reopenedTurns.value.delete(turnId)) reopenedTurns.value.add(turnId);
 }
 
 function isUserNoteExpanded(turnId) {

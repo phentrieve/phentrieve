@@ -279,6 +279,12 @@
       "otherFindings": "Andere Personen",
       "relatedFindingsHint": "Keine Befunde des Patienten und nicht in „Alle hinzufügen“ enthalten.",
       "relatedFindingAbsent": "Nicht vorhanden"
+    },
+    "turn": {
+      "expand": "Eintrag anzeigen",
+      "collapse": "Eintrag einklappen",
+      "failed": "Fehlgeschlagen",
+      "results": "{count} Begriffe | {count} Begriff | {count} Begriffe"
     }
   },
   "annotatedDocumentPane": {

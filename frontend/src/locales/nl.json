@@ -279,6 +279,12 @@
       "otherFindings": "Andere personen",
       "relatedFindingsHint": "Geen bevindingen van de patiënt en niet opgenomen in Alles toevoegen.",
       "relatedFindingAbsent": "Afwezig"
+    },
+    "turn": {
+      "expand": "Deze beurt tonen",
+      "collapse": "Deze beurt inklappen",
+      "failed": "Mislukt",
+      "results": "{count} termen | {count} term | {count} termen"
     }
   },
   "annotatedDocumentPane": {
