@@ -18,6 +18,7 @@ from phentrieve.llm.pipeline_phase1 import (
     normalize_phrase_text,
     tokenize,
 )
+from phentrieve.llm.pipeline_trace import sum_usage_dicts
 from phentrieve.llm.prompts.loader import (
     get_batch_mapping_prompt,
     get_batch_modifier_mapping_prompt,
@@ -448,23 +449,24 @@ def _run_bounded_mapping_prompt(
             raise
         first_usage = dict(getattr(provider, "last_usage", {}) or {})
         first_requests = int(getattr(provider, "last_request_count", 0) or 0)
-        response = provider.run_structured_prompt(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            response_model=response_model,
-            max_output_tokens=DEFAULT_PROVIDER_MAX_TOKENS,
-        )
-        second_usage = dict(getattr(provider, "last_usage", {}) or {})
-        merged_usage = {
-            key: int(first_usage.get(key, 0) or 0) + int(second_usage.get(key, 0) or 0)
-            for key in set(first_usage) | set(second_usage)
-        }
-        if hasattr(provider, "last_usage"):
-            provider.last_usage = merged_usage
-        if hasattr(provider, "last_request_count"):
-            provider.last_request_count = first_requests + int(
-                getattr(provider, "last_request_count", 0) or 0
+        try:
+            response = provider.run_structured_prompt(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                response_model=response_model,
+                max_output_tokens=DEFAULT_PROVIDER_MAX_TOKENS,
             )
+        finally:
+            # Also when the second call fails: both were paid for.
+            merged_usage = sum_usage_dicts(
+                first_usage, dict(getattr(provider, "last_usage", {}) or {})
+            )
+            if hasattr(provider, "last_usage"):
+                provider.last_usage = merged_usage
+            if hasattr(provider, "last_request_count"):
+                provider.last_request_count = first_requests + int(
+                    getattr(provider, "last_request_count", 0) or 0
+                )
         return response, merged_usage
 
 

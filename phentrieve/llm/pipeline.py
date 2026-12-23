@@ -3317,7 +3317,8 @@ class TwoPhaseLLMPipeline:
                     batch_reqs = int(
                         getattr(self.provider, "last_request_count", 0) or 0
                     )
-                    return (batch, None, {}, batch_reqs, exc)
+                    failed_usage = dict(getattr(self.provider, "last_usage", {}) or {})
+                    return (batch, None, failed_usage, batch_reqs, exc)
                 batch_reqs = int(getattr(self.provider, "last_request_count", 0) or 0)
                 return (
                     batch,
@@ -3346,6 +3347,11 @@ class TwoPhaseLLMPipeline:
             ) in modifier_batch_results:
                 outcome.request_count += batch_reqs
                 outcome.phase2b_llm_requests += batch_reqs
+                outcome.token_usage = _sum_usage_dicts(outcome.token_usage, batch_usage)
+                outcome.prompt_tokens += int(batch_usage.get("prompt_tokens", 0) or 0)
+                outcome.completion_tokens += int(
+                    batch_usage.get("completion_tokens", 0) or 0
+                )
                 if batch_error is not None:
                     logger.warning(
                         "Modifier mapping batch failed; continuing without LLM "
@@ -3364,12 +3370,6 @@ class TwoPhaseLLMPipeline:
                         )
                     continue
                 assert mapping_response is not None
-                outcome.token_usage = _sum_usage_dicts(outcome.token_usage, batch_usage)
-                outcome.prompt_tokens += int(batch_usage.get("prompt_tokens", 0) or 0)
-                outcome.completion_tokens += int(
-                    batch_usage.get("completion_tokens", 0) or 0
-                )
-
                 selected_ids = self._select_candidate_ids(
                     mapping_response=mapping_response,
                     batch=batch,

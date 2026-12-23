@@ -10,7 +10,7 @@ from threading import Event, local
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from phentrieve.llm.config import (
     DEFAULT_PROVIDER_RETRY_BACKOFF_MULTIPLIER,
@@ -22,7 +22,11 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
-from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
+from phentrieve.llm.pipeline_retry import (
+    LLMRequestCancelledError,
+    LLMStructuredRefusalError,
+    is_invalid_json_error,
+)
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -260,7 +264,13 @@ class LLMProvider(ABC):
         finish_reason = extractor(response)
         return str(finish_reason) if finish_reason is not None else None
 
-    def _is_retryable_structured_error(self, exc: Exception) -> bool:
+    @staticmethod
+    def _is_retryable_structured_error(exc: Exception) -> bool:
+        if isinstance(exc, LLMStructuredRefusalError):
+            return False
+        if isinstance(exc, ValidationError):
+            # Its text quotes the response, so only the error types count.
+            return is_invalid_json_error(exc)
         message = str(exc).lower()
         if any(
             token in message
@@ -331,6 +341,7 @@ class LLMProvider(ABC):
         )
         for attempt in range(1, self.transient_retries + 2):
             if cancel_event is not None and cancel_event.is_set():
+                self.last_request_count += request_count
                 raise LLMRequestCancelledError("LLM request cancelled by caller")
             try:
                 request_count += 1
@@ -338,6 +349,9 @@ class LLMProvider(ABC):
             except catch_exceptions as exc:
                 last_exception = exc
                 if attempt > self.transient_retries or not is_retryable(exc):
+                    # The caller gets no count from a raise; keep the sent
+                    # requests visible in the accounting.
+                    self.last_request_count += request_count
                     raise
                 delay_seconds = compute_delay(attempt)
                 context_prefix = f"{extra_context} " if extra_context else ""

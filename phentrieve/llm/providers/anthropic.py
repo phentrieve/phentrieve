@@ -19,6 +19,7 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TIMEOUT_SECONDS,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
+from phentrieve.llm.pipeline_retry import LLMStructuredRefusalError
 from phentrieve.llm.providers.base import (
     LLMProvider,
     _render_messages,
@@ -346,7 +347,9 @@ class AnthropicStructuredOutputProvider(LLMProvider):
     ) -> BaseModel:
         refusal = self._extract_finish_reason(response)
         if refusal is not None and "refusal" in refusal.lower():
-            raise RuntimeError(f"Anthropic structured output refusal: {refusal}")
+            raise LLMStructuredRefusalError(
+                f"Anthropic structured output refusal: {refusal}"
+            )
         content = self._extract_text_content(response)
         if not content.strip():
             raise RuntimeError("Anthropic returned no structured response payload.")

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import json
 from typing import Any
+
+from pydantic import ValidationError
 
 from phentrieve.llm.types import Phase1FailureClass, Phase1Mode
 
 
 class LLMRequestCancelledError(RuntimeError):
     """Raised when an in-flight LLM extraction request is cancelled by the caller."""
+
+
+class LLMStructuredRefusalError(RuntimeError):
+    """Raised when the provider declined to answer a structured request."""
 
 
 class LLMPipelinePhaseError(RuntimeError):
@@ -40,6 +47,47 @@ class LLMPipelinePhaseError(RuntimeError):
         self.truncation_retried = False
 
 
+def is_invalid_json_error(exc: BaseException) -> bool:
+    """Whether a response failed to parse as JSON (rather than as the schema)."""
+    if isinstance(exc, ValidationError):
+        return any(
+            error["type"].startswith("json_")
+            for error in exc.errors(include_url=False, include_input=False)
+        )
+    return isinstance(exc, json.JSONDecodeError)
+
+
+_FAILURE_CLASS_BY_STATUS: dict[int, Phase1FailureClass] = {
+    400: "provider_config_error",
+    401: "provider_auth_error",
+    403: "provider_auth_error",
+    404: "provider_config_error",
+    408: "provider_timeout",
+    504: "provider_timeout",
+}
+
+
+def _typed_failure_class(exc: Exception) -> Phase1FailureClass:
+    """Failure class from exception types and HTTP status along the cause chain."""
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, LLMStructuredRefusalError):
+            return "structured_refusal"
+        if is_invalid_json_error(current):
+            return "structured_json_invalid"
+        if isinstance(current, ValidationError):
+            return "structured_schema_validation_failed"
+        for status in (
+            getattr(current, "status_code", None),
+            getattr(current, "code", None),
+            getattr(getattr(current, "response", None), "status_code", None),
+        ):
+            if isinstance(status, int) and status in _FAILURE_CLASS_BY_STATUS:
+                return _FAILURE_CLASS_BY_STATUS[status]
+        current = current.__cause__
+    return None
+
+
 def phase1_failure_message(exc: Exception) -> str:
     parts: list[str] = []
     current: BaseException | None = exc
@@ -55,6 +103,11 @@ def phase1_failure_message(exc: Exception) -> str:
 def classify_phase1_failure(exc: Exception) -> Phase1FailureClass:
     if isinstance(exc, LLMPipelinePhaseError) and exc.failure_class is not None:
         return exc.failure_class
+    # Types first: the text of a validation error quotes the response, i.e.
+    # clinical words such as "food refusal".
+    typed_class = _typed_failure_class(exc)
+    if typed_class is not None:
+        return typed_class
     message = phase1_failure_message(exc)
     if "refusal" in message:
         return "structured_refusal"
