@@ -26,7 +26,6 @@ HPO_CLINICAL_MODIFIER_ROOT = "HP:0012823"
 # Public API exports - these are imported by other modules
 __all__ = [
     # Directory and file paths
-    "DEFAULT_HPO_TERMS_SUBDIR",
     "BENCHMARK_DATA_DIR",
     "DEFAULT_BENCHMARK_FILE",
     "DEFAULT_HPO_FILENAME",
@@ -93,10 +92,6 @@ __all__ = [
     "get_config_value",
 ]
 
-# Default directory sub-paths and filenames (relative to base dirs)
-# Sub-directories (for data_dir)
-DEFAULT_HPO_TERMS_SUBDIR = "hpo_terms"
-
 # Benchmark test data configuration (relative to project root)
 BENCHMARK_DATA_DIR = Path("tests/data/benchmarks")
 DEFAULT_BENCHMARK_FILE = "german/tiny_v1.json"
@@ -139,7 +134,6 @@ DEFAULT_MIN_SEGMENT_LENGTH_WORDS = 2
 # HPO extraction thresholds
 _DEFAULT_CHUNK_RETRIEVAL_THRESHOLD_FALLBACK = 0.7
 _DEFAULT_MIN_CONFIDENCE_AGGREGATED_FALLBACK = 0.75
-_DEFAULT_CHUNK_CONFIDENCE_FALLBACK = 0.2
 # Query assertion detection strategies (single source of truth for the API
 # request schema and the GET query parameter).
 AssertionPreference = Literal["dependency", "keyword", "any_negative"]
@@ -470,6 +464,8 @@ DEFAULT_K_VALUES: tuple[int, ...] = tuple(
     get_config_value("benchmark", list(_DEFAULT_K_VALUES_FALLBACK), "k_values")
 )
 DEFAULT_DEVICE: str | None = get_config_value("device", _DEFAULT_DEVICE_FALLBACK)
+if DEFAULT_DEVICE is not None and DEFAULT_DEVICE.strip().lower() == "auto":
+    DEFAULT_DEVICE = None  # torch has no "auto" device; None means auto-detect
 
 # Text processing
 DEFAULT_SIMILARITY_FORMULA = get_config_value(
@@ -587,9 +583,8 @@ DEFAULT_CHUNK_RETRIEVAL_THRESHOLD: float = get_config_value(
 DEFAULT_MIN_CONFIDENCE_AGGREGATED: float = get_config_value(
     "extraction", _DEFAULT_MIN_CONFIDENCE_AGGREGATED_FALLBACK, "min_confidence"
 )
-DEFAULT_CHUNK_CONFIDENCE: float = get_config_value(
-    "extraction", _DEFAULT_CHUNK_CONFIDENCE_FALLBACK, "chunk_confidence"
-)
+# Kept for importers only: chunk confidence filtering no longer exists.
+DEFAULT_CHUNK_CONFIDENCE: float = 0.2
 DEFAULT_ASSERTION_PREFERENCE: AssertionPreference = get_config_value(
     "extraction", _DEFAULT_ASSERTION_PREFERENCE_FALLBACK, "assertion_preference"
 )

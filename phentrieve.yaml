@@ -20,8 +20,7 @@ results_dir: "data/results"
 # HARDWARE & PERFORMANCE
 # =============================================================================
 
-device: "cpu"  # Options: "cuda", "cpu", or specific device like "cuda:0" (Note: "auto" is not supported by PyTorch)
-use_fp16: false  # Use half-precision floating point for better performance when available
+device: "cpu"  # Options: "auto", "cuda", "cpu", or specific device like "cuda:0"
 
 # =============================================================================
 # EMBEDDING MODELS
@@ -43,15 +42,16 @@ min_similarity_threshold: 0.3
 # Default number of results to return
 default_top_k: 10
 
-# Similarity calculation method
-# Options: "hybrid", "cosine", "dot_product"
+# Ontology similarity between two HPO terms ('similarity calculate', benchmarks)
+# Options: "hybrid", "simple_resnik_like"
 similarity_formula: "hybrid"
 
 # =============================================================================
 # TEXT PROCESSING
 # =============================================================================
 
-# Default language for text processing
+# Language to assume when auto-detection fails (e.g. text too short).
+# It does not switch detection off; use --language or a profile for that.
 default_language: "en"
 
 # =============================================================================
@@ -64,11 +64,6 @@ benchmark:
 
   # K values for hit rate calculation (Recall@K, Precision@K)
   k_values: [1, 3, 5, 10]
-
-  # Output settings
-  save_summaries: true
-  save_detailed_results: true
-  create_visualizations: true
 
   # Models to benchmark (evaluated in order)
   models:
@@ -86,7 +81,8 @@ benchmark:
 # =============================================================================
 
 hpo_data:
-  # HPO ontology version to download
+  # HPO ontology version that 'data prepare' downloads unless --hpo-version is
+  # given ("latest" for the newest release)
   # Version string from HPO releases (e.g., "v2026-09-01")
   version: "v2026-09-01"
 
@@ -115,21 +111,19 @@ multi_vector:
 
   # Aggregation strategy for combining component scores
   # Options: label_only, label_synonyms_min, label_synonyms_max,
-  #          label_synonyms_consensus, all_weighted, all_max, all_min, custom
+  #          label_synonyms_consensus, all_weighted, all_max, all_min
   aggregation_strategy: "label_synonyms_max"
 
 # =============================================================================
 # HPO EXTRACTION THRESHOLDS
 # =============================================================================
 # Read by phentrieve/config.py to populate DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
-# DEFAULT_MIN_CONFIDENCE_AGGREGATED, DEFAULT_CHUNK_CONFIDENCE, and
-# DEFAULT_ASSERTION_PREFERENCE. Key names match the existing config.py reads
-# exactly - DO NOT rename.
+# DEFAULT_MIN_CONFIDENCE_AGGREGATED, and DEFAULT_ASSERTION_PREFERENCE. Key names
+# match the schema in phentrieve/config_schema.py - DO NOT rename.
 
 extraction:
   chunk_threshold: 0.7
   min_confidence: 0.75
-  chunk_confidence: 0.2
   assertion_preference: dependency
 
 # =============================================================================
