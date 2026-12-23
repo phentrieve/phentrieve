@@ -24,6 +24,7 @@ def _status_with_left_context(
     text: str,
     chunk: dict[str, Any],
     assertion_detector: Any,
+    language: str = "en",
     left_context_chars: int = 64,
 ) -> str:
     """Detect the chunk's status again with the text before it in its sentence.
@@ -65,7 +66,7 @@ def _status_with_left_context(
     scope_start = max(
         (
             cue_end
-            for cue in load_context_cues(assertion_detector.language, "TERMINATE")
+            for cue in load_context_cues(language, "TERMINATE")
             for _cue_start, cue_end in _iter_cue_spans(scope_text, cue)
         ),
         default=0,
@@ -175,6 +176,7 @@ def build_grounded_chunks_from_text_pipeline(
                 text=sentence_text,
                 chunk=chunk,
                 assertion_detector=text_pipeline.assertion_detector,
+                language=language,
             ),
             prompt_text=prompt_texts[index],
         )

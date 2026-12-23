@@ -46,6 +46,7 @@ def _status_of(finding: str, text: str, language: str = "en") -> str:
             "end_char": start + len(finding),
         },
         assertion_detector=KeywordAssertionDetector(language=language),
+        language=language,
     )
 
 
