@@ -93,7 +93,7 @@ Assertion detection uses both keyword-based and dependency-based approaches with
 phentrieve text process "The patient exhibits microcephaly and frequent seizures."
 
 # Process a text file
-phentrieve text process --input-file clinical_notes.txt --output-file results.json
+phentrieve text process --input-file clinical_notes.txt > results.jsonl
 ```
 
 ### Filtering Options

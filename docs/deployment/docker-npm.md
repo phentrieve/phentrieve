@@ -1,125 +1,91 @@
-# Docker & NPM Deployment
+# Docker & Nginx Proxy Manager
 
-This page explains how to deploy Phentrieve using Docker for the backend and NPM for frontend development.
+This page explains how to run Phentrieve with Docker behind
+[Nginx Proxy Manager](https://nginxproxymanager.com/) (NPM). All settings are described in
+the [Docker Deployment Guide](https://github.com/phentrieve/phentrieve/blob/main/docs/DOCKER-DEPLOYMENT.md).
+To try Phentrieve on your own machine, see [Local Docker](local-docker.md). To work on the
+frontend, see [Development Environment](../development/dev-environment.md).
 
 ## Prerequisites
 
-- Docker and Docker Compose installed
-- Node.js and NPM installed (for frontend development)
-- Git for cloning the repository
+- Docker with Docker Compose 2
+- A running Nginx Proxy Manager and the name of its Docker network (`docker network ls`)
 
-## Backend Deployment with Docker
-
-### Step 1: Clone the Repository
+## Setup Script
 
 ```bash
 git clone https://github.com/phentrieve/phentrieve.git
 cd phentrieve
+bash setup_phentrieve.sh
 ```
 
-### Step 2: Configure Environment
+The script creates `.env.docker`, checks the network, builds the API image, checks that the
+API user can write to the data directory, prepares the HPO data, and prints the settings
+for NPM. The steps below do the same by hand.
 
-Copy the example environment file:
+## Manual Setup
+
+### Step 1: Configure Environment
 
 ```bash
-cp .env.docker.example .env.docker
+cp .env.docker.template .env.docker
+ln -s .env.docker .env      # Docker Compose reads .env
 ```
 
-Edit the `.env.docker` file to configure:
+Edit `.env.docker`:
 
-- `PHENTRIEVE_HOST_DATA_DIR`: Host directory for storing data
-- `API_PORT`: Port for the API (default: 8000)
-- Other settings as needed
+- `PHENTRIEVE_HOST_DATA_DIR`: host directory for all data
+- `NPM_SHARED_NETWORK_NAME`: Docker network of NPM; it must exist
+- `VITE_API_URL_PUBLIC`: public API URL, used when you build the frontend image yourself
+- `CORS_EXTRA_ORIGINS`: public URL of the frontend
 
-### Step 3: Build and Start the API Container
+### Step 2: Prepare Permissions (Linux Only)
+
+The API runs as UID 10001 and must be able to write to the data directory:
 
 ```bash
-docker-compose up -d api
+sudo mkdir -p /srv/phentrieve/data
+sudo chown -R 10001:10001 /srv/phentrieve/data
 ```
 
-This will:
-1. Build the API Docker image
-2. Start the API container
-3. Expose the API on the configured port
-
-### Step 4: Prepare Data and Build Indexes
+### Step 3: Start the Containers
 
 ```bash
-# Enter the API container
-docker-compose exec api bash
-
-# Inside the container, prepare data and build indexes
-phentrieve data prepare
-phentrieve index build --model-name "FremyCompany/BioLORD-2023-M"
-
-# Exit the container
-exit
+docker compose pull     # or: docker compose build
+docker compose up -d
 ```
 
-## Frontend Development with NPM
-
-For frontend development, you can use NPM directly without Docker:
-
-### Step 1: Install Frontend Dependencies
+The API image contains the HPO database and a vector index and copies them to the data
+directory on first start. Only for images built without data
+(`PHENTRIEVE_BUNDLE_URL` set to an empty value), prepare them once:
 
 ```bash
-cd frontend
-npm install
+docker compose run --rm phentrieve_api phentrieve data prepare
+docker compose run --rm phentrieve_api phentrieve index build --model-name "FremyCompany/BioLORD-2023-M"
 ```
 
-### Step 2: Configure Frontend Environment
+### Step 4: Add the Proxy Hosts in NPM
 
-Create a `.env` file in the frontend directory:
+| Host | Forward Hostname | Forward Port |
+| --- | --- | --- |
+| Frontend | `phentrieve_frontend` | `8080` |
+| API | `phentrieve_api` | `8000` |
 
-```
-VUE_APP_API_URL=http://localhost:8000
-```
+The containers publish no ports on the host.
 
-### Step 3: Start Development Server
-
-```bash
-npm run serve
-```
-
-This will start a development server with hot-reloading at http://localhost:8080.
-
-## Building Frontend for Production
-
-When you're ready to build the frontend for production:
-
-```bash
-cd frontend
-npm run build
-```
-
-This will generate production files in the `dist` directory, which can be served with any web server.
-
-## Combined Docker Deployment
-
-For a full deployment using Docker for both backend and frontend:
-
-```bash
-# Build and start all containers
-docker-compose up -d
-
-# Prepare data and build indexes
-docker-compose exec api bash -c "phentrieve data prepare && phentrieve index build --model-name \"FremyCompany/BioLORD-2023-M\""
-```
-
-This will:
-1. Build and start the API container
-2. Build and start the frontend container with Nginx
-3. Configure networking between the containers
+!!! warning "Access logs of the proxy"
+    `GET /api/v1/query/` is deprecated because the clinical text becomes part of the URL.
+    The Phentrieve containers do not log query strings, but Nginx Proxy Manager logs full
+    URLs by default. Use `POST /api/v1/query/`, as the web interface does, or disable
+    access logs for the API host with `access_log off;` in its advanced configuration.
 
 ## Updating the Deployment
 
-To update your deployment:
-
 ```bash
-# Pull the latest code
 git pull
-
-# Rebuild and restart containers
-docker-compose down
-docker-compose up -d --build
+docker compose pull     # or: docker compose build --pull
+docker compose up -d
 ```
+
+New images may bring new HPO data; see
+[Data Management](data-management.md#updates-of-the-embedded-data).

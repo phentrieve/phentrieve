@@ -94,8 +94,8 @@ Local services:
 
 - `make dev-api` starts the API on `http://localhost:8734`
 - `make dev-frontend` starts the frontend on `http://localhost:5734`
-- `make mcp-serve` starts the MCP server over stdio
-- `make mcp-serve-http` starts the MCP server over HTTP
+- `make mcp-serve` starts the MCP server over HTTP on `http://localhost:8734/mcp`
+- `make mcp-serve-http` is an alias of `make mcp-serve`
 
 Docker and E2E:
 

@@ -25,10 +25,10 @@ phentrieve benchmark run --model-name "FremyCompany/BioLORD-2023-M"
 phentrieve benchmark run --test-file path/to/test_cases.json
 
 # Set a custom output directory for results
-phentrieve benchmark run --output-dir path/to/results
+phentrieve benchmark run --results-dir path/to/results
 
-# Run benchmark with GPU acceleration
-phentrieve benchmark run --gpu
+# Run on the CPU even if a GPU is available
+phentrieve benchmark run --cpu
 ```
 
 ## Metrics

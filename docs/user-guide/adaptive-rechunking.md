@@ -32,7 +32,7 @@ Skip it when:
 CLI:
 
 ```bash
-phentrieve text process note.txt --adaptive-rechunking
+phentrieve text process --input-file note.txt --adaptive-rechunking
 ```
 
 YAML (`phentrieve.yaml`):
@@ -57,7 +57,7 @@ profiles:
 ```
 
 ```bash
-phentrieve text process note.txt --profile high_recall
+phentrieve text process --input-file note.txt --profile high_recall
 ```
 
 ## How It Works
@@ -219,7 +219,7 @@ profiles:
 ```
 
 ```bash
-phentrieve text process note.txt --profile german_recall
+phentrieve text process --input-file note.txt --profile german_recall
 ```
 
 ## Response Metadata

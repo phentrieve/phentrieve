@@ -349,7 +349,7 @@ benchmark still runs and cost estimates remain `null`.
 ## Example CLI LLM Run
 
 ```bash
-phentrieve text process clinical_note.txt \
+phentrieve text process --input-file clinical_note.txt \
   --extraction-backend llm \
   --llm-model gemini-3.1-flash-lite-preview
 ```

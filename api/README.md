@@ -50,7 +50,8 @@ uv sync --extra api
 2. Make sure HPO data is initialized (if not already done):
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index
+uv run phentrieve data prepare
+uv run phentrieve index build
 ```
 
 ### Running the API Server
@@ -135,15 +136,15 @@ PHENTRIEVE_RESULTS_DIR=${PHENTRIEVE_DATA_ROOT_DIR}/results
 
 When running locally, API documentation is available at:
 
-- Swagger UI: `http://localhost:8001/docs`
-- ReDoc: `http://localhost:8001/redoc`
+- Swagger UI: `http://localhost:8734/docs`
+- ReDoc: `http://localhost:8734/redoc`
 
 ## Docker Deployment
 
-For production deployment, use the provided Dockerfile:
+For production deployment, use the provided Dockerfile from the repository root:
 
 ```bash
-docker build -t phentrieve-api .
+docker build -t phentrieve-api -f api/Dockerfile .
 docker run -p 8000:8000 -v /path/to/data:/phentrieve_data_mount phentrieve-api
 ```
 
@@ -157,10 +158,11 @@ If you see errors about missing HPO data files:
 ERROR: HPO graph data (ancestors or depths) is critically unavailable.
 ```
 
-Run the setup script to initialize HPO data:
+Prepare the HPO data and build the index:
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index
+uv run phentrieve data prepare
+uv run phentrieve index build
 ```
 
 ### Index Issues
@@ -174,7 +176,7 @@ ERROR: DenseRetriever: Failed to connect to Chroma collection
 Build the vector indexes:
 
 ```bash
-uv run python -m phentrieve.setup_hpo_index --build-index
+uv run phentrieve index build
 ```
 
 ### Path Configuration
