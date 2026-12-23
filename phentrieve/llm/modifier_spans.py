@@ -6,13 +6,37 @@ import re
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from phentrieve.llm.evidence_offsets import EvidenceLocator, carve_modifier_span
+from phentrieve.llm.evidence_offsets import (
+    EvidenceLocator,
+    carve_modifier_span,
+    rendered_regions,
+)
 from phentrieve.llm.ontology_guard import merge_modifier_segments
 from phentrieve.llm.types import LLMPhenotype, LLMPhenotypeEvidence
 from phentrieve.modifier_models import CURIE_PATTERN, Modifier, ModifierSegment
 
 CURIE_RE = re.compile(CURIE_PATTERN)
 _TEntry = TypeVar("_TEntry")
+
+
+def build_evidence_locator(
+    text: str, grounded_chunks: list[dict[str, Any]]
+) -> EvidenceLocator:
+    chunk_spans: dict[int, tuple[int, int]] = {}
+    search_spans: dict[int, tuple[int, int]] = {}
+    for region in rendered_regions(
+        text,
+        [(chunk.get("start_char"), chunk.get("end_char")) for chunk in grounded_chunks],
+    ):
+        chunk = grounded_chunks[region.index]
+        chunk_id = int(chunk["chunk_id"])
+        chunk_spans[chunk_id] = (region.chunk_start, region.chunk_end)
+        search_spans[chunk_id] = (
+            (region.start, region.end)
+            if chunk.get("prompt_text")
+            else (region.chunk_start, region.chunk_end)
+        )
+    return EvidenceLocator(text, chunk_spans, search_spans=search_spans)
 
 
 def _peel_edges(
