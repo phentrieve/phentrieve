@@ -303,6 +303,8 @@ describe('QueryInterface (characterization)', () => {
       ],
     };
 
+    const hit = (label) => ({ results: [{ hpo_id: 'HP:0002650', label, similarity: 0.9 }] });
+
     async function mountWithTurns(...turns) {
       const wrapper = await mountQueryInterface();
       const store = useConversationStore();
@@ -340,6 +342,41 @@ describe('QueryInterface (characterization)', () => {
 
       await summary.trigger('click');
       expect(isRendered(oldest)).toBe(false);
+    });
+
+    it('are told apart by their findings once their text is gone', async () => {
+      const { wrapper, store } = await mountWithTurns(
+        { type: 'query', response: { ...hit('Scoliosis'), query_assertion_status: 'negated' } },
+        {
+          response: {
+            aggregated_hpo_terms: [
+              ...response.aggregated_hpo_terms,
+              { hpo_id: 'HP:0001252', name: 'Hypotonia', status: 'negated' },
+            ],
+          },
+        },
+        { response: { aggregated_hpo_terms: [] } },
+        {},
+        {},
+        {}
+      );
+      const summaries = () =>
+        wrapper.findAll('.turn-summary__text').map((summary) => summary.text());
+      expect(summaries()).toEqual(['note 2', 'note 1', 'note 0']);
+
+      // As after a reload
+      store.queryHistory.forEach((item) => {
+        delete item.rawQuerySessionOnly;
+        delete item.submittedQuerySessionOnly;
+        item.query = item.redactedQuery = '[redacted]';
+      });
+      await flushPromises();
+      expect(summaries()).toEqual([
+        expect.stringContaining('not shown again after a reload'),
+        // An absent finding must not read as a present one
+        'Seizure, Ataxia, Hypotonia (Negated)',
+        'Scoliosis (Negated)',
+      ]);
     });
 
     it('stay open while they are loading, and say when they failed', async () => {
