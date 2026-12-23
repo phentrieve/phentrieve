@@ -7,6 +7,7 @@ the relative, so it also works for languages without a spaCy model.
 """
 
 import re
+from collections.abc import Sequence
 from enum import Enum
 from functools import lru_cache
 
@@ -32,12 +33,15 @@ _WORDS: dict[str, dict[str, str]] = {
         # Nouns for the patient, seen as somebody's child or as the case.
         "child": r"child|son|daughter|boy|girl|infant|baby|newborn|neonate|twin|"
         r"patient|proband|offspring|product|fetus|foetus|male|female|born|\w+born",
-        "patient": r"patients?|proband|he|she|the (?:child|boy|girl|infant|baby)|"
+        "patient": r"(?:index )?patients?|proband|he|she|"
+        r"the (?:child|boy|girl|infant|baby)|"
         r"our (?:child|boy|girl|infant|baby)|index case",
-        "possessor": r"(?:of|to)\s+(?:the|our|this)\s+(?:patient|proband|child|boy|"
-        r"girl|infant|baby|index case)",
+        "possessor": r"(?:of|to)\s+(?:the|our|this)\s+(?:(?:index )?patient|proband|"
+        r"child|boy|girl|infant|baby|index case)",
         "parents": r"parents",
-        "own_child": r"son|daughter",
+        "of_another_child": r"(?:of|to)\s+an?\s+(?:\S+\s+){0,2}(?:girl|boy|child|"
+        r"infant|patient|man|woman)",
+        "own_child": r"sons?|daughters?",
         "possessive": r"his|her|their|whose|\w+'s|\w+s'",
         "article": r"the|a|an|this|that|both|two|three|four|\d+|one|each|either",
         "origin": r"of|from",
@@ -56,7 +60,10 @@ _WORDS: dict[str, dict[str, str]] = {
         "company": r"lives?|living|lived|resides?|came|comes|accompanied|together|"
         r"attended|seen|presents?|presented|stays?",
         "reports": r"report\w*|notic\w*|describ\w*|stat(?:e|es|ed)|mention\w*|"
-        r"observ\w*|say|says|said|tells?|told|noted?|notes|recall\w*|den(?:y|ies|ied)",
+        r"observ\w*|say|says|said|tells?|told|recall\w*|den(?:y|ies|ied)",
+        # Said of parents only: a brother who noted cramps had them.
+        "parent": r"mother|father|parents?|mum|mom|dad",
+        "parents_report": r"(?:noted?|notes)(?! (?:to|with)\b)|(?:is|are|was|were) (?:\w+ )?(?:concern|worri)ed",
         "passive": r"was|were|is|are|been|to|having|herself|himself",
         "empty_history": r"unremarkable|non-?contributory|negative(?! for)|normal|none",
     },
@@ -68,7 +75,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "possessor": r"(?:des|der|vom|von der)\s+(?:kleinen\s+)?(?:patient(?:en|in)|"
         r"kindes|jungen|m\u00e4dchens|indexpatient(?:en|in))",
         "parents": r"eltern",
-        "own_child": r"sohn|tochter",
+        "own_child": r"sohn|tochter|s\u00f6hne|t\u00f6chter",
         "genitive": r"eines|einer",
         "possessive": r"sein|seine|seiner|seinem|seinen|ihr|ihre|ihrer|ihrem|ihren|"
         r"deren|dessen",
@@ -92,8 +99,15 @@ _WORDS: dict[str, dict[str, str]] = {
         r"betreut|begleitung|anwesenheit|kommt|kam|gemeinsam|zusammen",
         "reports": r"bericht\w*|bemerk\w*|schilder\w*|beschreib\w*|beschrieb\w*|"
         r"beobacht\w*|erz\u00e4hl\w*|erw\u00e4hn\w*|vernein\w*|gibt|gab|geben|gaben|sagt|"
-        r"sagte",
+        r"sagte|aufgefallen|auffiel\w*",
+        # "Der Mutter fiel eine Ptosis auf"
+        "separated_report": r"(?:fiel\w*|f\u00e4llt|fallen)\s.*\sauf\b",
+        "draws_attention": r"(?:fiel\w*|aufgefallen|auffiel\w*)\s.*(?:durch|mit|wegen)|"
+        r"(?:durch|mit|wegen)\s.*aufgefallen",
+        "parent": r"mutter|vater|eltern|kindsmutter|kindsvater",
+        "parents_report": r"(?:sorgen|machen) sich",
         "passive": r"wird|wurde|wurden|worden",
+        "own_history": r"eigenanamnese",
         "empty_history": r"unauff\u00e4llig|leer|negativ(?! f\u00fcr)|o\.?\s?b\.?|"
         r"nicht wegweisend",
     },
@@ -108,6 +122,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "own_child": r"fils|fille",
         # Without a possessive, "fille" is a girl and "fils" the patient.
         "bare_own_child_is_patient": "yes",
+        "never_patient_with": r"fils",
         "possessive": r"sa|son|ses|leur|leurs|dont la|dont le",
         "article": r"le|la|les|l'|un|une|des|deux|trois|\d+|chaque",
         "origin": r"de|d'|du|des",
@@ -139,7 +154,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "possessor": r"(?:del|de la|de este|de esta)\s+(?:paciente|ni\u00f1[oa]|lactante|"
         r"menor|beb\u00e9|probando)",
         "parents": r"padres",
-        "own_child": r"hijo|hija",
+        "own_child": r"hij[oa]s?",
         "possessive": r"su|sus|cuya|cuyo",
         "article": r"el|la|los|las|un|una|unos|unas|dos|tres|ambos|ambas|\d+",
         "origin": r"de|del",
@@ -166,10 +181,10 @@ _WORDS: dict[str, dict[str, str]] = {
         "child": r"kind|zoon|dochter|jongen|meisje|zuigeling|baby|pasgeborene|"
         r"pati\u00ebnte?|tweeling|geboren",
         "patient": r"pati\u00ebnte?n?|hij|zij|ze|het (?:kind|meisje)|de jongen",
-        "possessor": r"van\s+(?:de|het|deze|dit)\s+(?:pati\u00ebnte?|kind|jongen|meisje|"
+        "possessor": r"van\s+(?:de |het |deze |dit )?(?:pati\u00ebnte?|kind|jongen|meisje|"
         r"baby)",
         "parents": r"ouders",
-        "own_child": r"zoon|dochter",
+        "own_child": r"zoon|dochter|zonen|dochters",
         "possessive": r"zijn|haar|hun|wiens|wier",
         "article": r"de|het|een|beide|twee|drie|\d+|elke",
         "origin": r"van|uit",
@@ -199,7 +214,12 @@ HISTORY_CUES = frozenset(
         "ant\u00e9c\u00e9dents familiaux",
         "antecedentes familiares",
         "familieanamnese",
+        "fhx",
     }
+)
+_FAMILY_SIDES = (
+    r"(?:m\u00fctter|v\u00e4ter)licherseits|[mp]aternel(?:le)?s?|[mp]atern[oa]s?|"
+    r"van (?:moeders|vaders)(?:zijde|kant)"
 )
 _CLAUSE_SPLIT = re.compile(r"[,()\[\]:\u2013\u2014]")
 # French elisions ("l'enfant") are two words, English possessives one.
@@ -246,6 +266,35 @@ def mentions_patient(text: str, language: str) -> bool:
     words = _words(language)
     rest = _inside(words["possessor"]).sub(" ", text)
     return bool(_inside(words["patient"]).search(rest))
+
+
+def opens_with_person(text: str, language: str, relatives: Sequence[str]) -> bool:
+    """True if the first clause of ``text`` (lowered) starts or ends with a person.
+
+    "patient with ataxia", "beim Kind eine Ptosis", "die Eltern sind gesund",
+    "cataracte chez le patient".
+    """
+    words = _words(language)
+    clause = _CLAUSE_SPLIT.split(text)[0].strip(" .;!?")
+    article = rf"(?:(?:{words['article']})\s+)?"
+    people = "|".join([words["child"], words["patient"], *map(re.escape, relatives)])
+    own_history = words.get("own_history", "(?!)")
+    return bool(
+        re.match(
+            rf"(?:{own_history}|(?:(?:{words['locative']})\s+)?{article}"
+            rf"(?:{people}))(?!\w)",
+            clause,
+        )
+        or re.search(
+            rf"(?<!\w)(?:{words['locative']})\s+{article}(?:{words['patient']})\Z",
+            clause,
+        )
+    )
+
+
+def is_empty_history(text: str, language: str) -> bool:
+    """True if ``text`` (lowered) opens like an empty family history: "none"."""
+    return _leading(_words(language)["empty_history"]).match(text) is not None
 
 
 def is_generic_person(word: str, language: str) -> bool:
@@ -302,9 +351,16 @@ def _noun_phrase(
 
 
 def classify_family_cue(
-    sentence: str, cue_start: int, cue_end: int, language: str
+    sentence: str,
+    cue_start: int,
+    cue_end: int,
+    language: str,
+    relatives: Sequence[str] = (),
 ) -> FamilyRole:
-    """Role of the relative at ``sentence[cue_start:cue_end]`` (lowered text)."""
+    """Role of the relative at ``sentence[cue_start:cue_end]`` (lowered text).
+
+    ``relatives`` are the words of the language for family members.
+    """
     words = _words(language)
     cue = sentence[cue_start:cue_end]
     right = sentence[cue_end:]
@@ -315,15 +371,23 @@ def classify_family_cue(
         )
         return FamilyRole.BYSTANDER if re.match(empty, right) else FamilyRole.ATTACHED
 
+    # "Der Onkel muetterlicherseits hatte ..."
+    right = re.sub(rf"\A\s*(?:{_FAMILY_SIDES})(?!\w)", "", right)
     of_patient = _leading(words["possessor"]).match(right)
     if of_patient:
         right = right[of_patient.end() :]
-    # "Kind gesunder, nicht verwandter Eltern": this comma ends no phrase.
-    before_cue = re.sub(
-        rf"(?<!\w)({words['healthy']})\s*,(?=\s*(?:{words['healthy']})?\s*\Z)",
-        r"\1",
-        sentence[:cue_start],
+    # "Kind gesunder, nicht verwandter Eltern": this comma ends no phrase, but the
+    # one in "Mutter gesund, Vater mit Hypertonie" does.
+    before_cue = sentence[:cue_start]
+    comma = re.search(
+        rf"(?<!\w)(?:{words['healthy']})\s*(,)\s*(?:{words['healthy']})?\s*\Z",
+        before_cue,
     )
+    if comma:
+        people = "|".join(map(re.escape, relatives))
+        clause = _CLAUSE_SPLIT.split(before_cue[: comma.start(1)])[-1]
+        if not _inside(people).search(clause):
+            before_cue = before_cue[: comma.start(1)] + " " + before_cue[comma.end(1) :]
     left = _WORD.findall(_CLAUSE_SPLIT.split(before_cue)[-1])
     modifiers, determiner, governor, rest = _noun_phrase(left, words)
     before = " ".join(rest)
@@ -338,13 +402,20 @@ def classify_family_cue(
     )
     healthy = _is_healthy(modifiers, right, words)
 
-    if _is_reporting(right, words):
+    if _is_reporting(right, words) or (
+        _whole(words.get("parent", "")).match(cue)
+        and _leading(words.get("parents_report", "")).match(right)
+    ):
         return FamilyRole.BYSTANDER
 
     if (
         _whole(words["own_child"]).match(cue)
         and not possessive
         and not of_patient
+        # "fils avec autisme" is a relative, "fille avec autisme" can be a girl
+        and not (attached and _whole(words.get("never_patient_with", "")).match(cue))
+        # "The daughter of his sister"
+        and not _of_relative(right, words, relatives)
         and (
             "bare_own_child_is_patient" in words
             or _leading(words["origin"]).match(right)
@@ -357,11 +428,15 @@ def classify_family_cue(
     if (
         is_parents
         and not possessive
+        # "born to parents who both have sickle cell trait"
+        and not _has_it_too(right, words)
         and _inside(words["child"]).search(" ".join([*rest, governor, *modifiers]))
         and not _inside(words["own_verb"]).search(before)
     ):
         # "First child of healthy parents with X", "Kind gesunder Eltern mit X".
-        # shortcut: "child of parents who both have X" is read as the patient's.
+        # "Kind von Eltern mit Epilepsie": nothing says that the child has it.
+        if attached and not modifiers:
+            return FamilyRole.ATTACHED
         return FamilyRole.BYSTANDER
 
     if governor and _whole(words["conjunction"]).match(governor):
@@ -378,6 +453,8 @@ def classify_family_cue(
 
     if governor and _whole(words["copula"]).match(governor):
         if mentions_patient(f" {before} ", language):
+            if _leading(words.get("of_another_child", "")).match(right):
+                return FamilyRole.ATTACHED  # "He is the brother of a girl with X"
             return FamilyRole.BYSTANDER  # "Patients 1 and 2 are sisters with X"
 
     if governor and _whole(words["locative"]).match(governor):
@@ -406,9 +483,50 @@ def classify_family_cue(
     return FamilyRole.ATTACHED if has_it else FamilyRole.EXPERIENCER
 
 
+def _of_relative(right: str, words: dict[str, str], relatives: Sequence[str]) -> bool:
+    """True if ``right`` starts with "of his sister"."""
+    people = "|".join(map(re.escape, relatives)) or "(?!)"
+    return bool(
+        re.match(
+            rf"\s*(?:{words['origin']})\s+(?:{words['possessive']})\s+"
+            rf"(?!(?:{words['parents']})(?!\w))(?:{people})(?!\w)",
+            right,
+        )
+    )
+
+
+def _has_it_too(right: str, words: dict[str, str]) -> bool:
+    """True if ``right`` starts with "who both have" and no word for healthy."""
+    clause = _CLAUSE_SPLIT.split(right)[0]
+    return bool(
+        re.match(
+            rf"\s*(?:{words['relative']})\s+(?:\w+\s+)?(?:{words['object_verb']})(?!\w)",
+            clause,
+        )
+        and not _inside(words["healthy"]).search(clause)
+    )
+
+
 def _is_reporting(right: str, words: dict[str, str]) -> bool:
     """True if the relative reports ("la mere rapporte des convulsions")."""
-    following = _WORD.findall(_CLAUSE_SPLIT.split(right.lstrip(" ,"))[0])[:4]
-    if any(_whole(words["passive"]).match(word) for word in following):
+    clause = _CLAUSE_SPLIT.split(right.lstrip(" ,"))[0].rstrip(" .;!?")
+    following = _WORD.findall(clause)
+    if any(_whole(words["passive"]).match(word) for word in following[:4]):
         return False
-    return any(_whole(words["reports"]).match(word) for word in following)
+    reports = _whole(words["reports"])
+    if _inside(words.get("draws_attention", "")).search(clause):
+        return False  # "Der Vater fiel durch eine Ataxie auf"
+    if any(reports.match(word) for word in following[:4]):
+        return True
+    if separated := words.get("separated_report"):
+        # "Die Mutter hat mehrfach Krampfanfaelle beobachtet"
+        return bool(
+            re.match(rf"\s*{separated}", clause)
+            or (
+                following
+                and _whole(words["object_verb"]).match(following[0])
+                and reports.match(following[-1])
+                and not _inside(words["passive"]).search(clause)
+            )
+        )
+    return False

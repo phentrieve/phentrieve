@@ -4,17 +4,20 @@ import re
 
 import pytest
 
+from phentrieve.text_processing.config_resolver import KNOWN_CHUNK_STRATEGIES
 from phentrieve.text_processing.line_wrapping import join_wrapped_lines
-from tests.unit.text_processing.assertion_corpus import CASES, Case
+from phentrieve.text_processing.pipeline import is_about_relative
+from tests.unit.text_processing.assertion_corpus import CASES, PRESENT, Case
 from tests.unit.text_processing.assertion_corpus_eval import (
     corpus_pipeline,
     finding_statuses,
 )
+from tests.unit.text_processing.assertion_corpus_review import REVIEW_CASES
 from tests.unit.text_processing.assertion_corpus_validation import VALIDATION_CASES
 
 pytestmark = pytest.mark.unit
 
-ALL_CASES = [*CASES, *VALIDATION_CASES]
+ALL_CASES = [*CASES, *VALIDATION_CASES, *REVIEW_CASES]
 
 # Texts that are still read wrongly, per chunking configuration.
 KNOWN_GAPS = {
@@ -107,3 +110,80 @@ def test_joining_lines_only_replaces_line_breaks() -> None:
 )
 def test_list_lines_are_not_joined(text: str) -> None:
     assert join_wrapped_lines(text, "en") == text
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("en", "Echo: no AS\nMitral regurgitation"),
+        ("en", "No hepatitis A\nJaundice"),
+        ("en", "Eyes: no ptosis, IOL in\nCleft palate"),
+        (
+            "en",
+            "Diagnoses:\nChronic kidney disease stage 3 with renal hypodysplasia\n"
+            "Diabetes mellitus type MODY5, currently not requiring any insulin\n"
+            "hyperuricemia",
+        ),
+        (
+            "de",
+            "Diagnosen:\nCAKUT mit multizystischer Nierendysplasie links\n"
+            "HNF1B-assoziierter Diabetes mellitus, derzeit nicht insulinpflichtig\n"
+            "Hyperurik\u00e4mie\nHypomagnesi\u00e4mie",
+        ),
+        (
+            "de",
+            "Die Untersuchung war unauff\u00e4llig.\nKeine \u00d6deme, kein Aszites, keine "
+            "Hepatosplenomegalie tastbar\nHerzinsuffizienz NYHA II",
+        ),
+        (
+            "de",
+            "Er wurde operiert.\nDie Mutation wurde bei den Eltern nicht "
+            "nachgewiesen\nNierenzysten beidseits",
+        ),
+    ],
+)
+def test_diagnosis_lists_are_not_joined(language: str, text: str) -> None:
+    assert join_wrapped_lines(text, language) == text
+
+
+@pytest.mark.parametrize("strategy", KNOWN_CHUNK_STRATEGIES)
+@pytest.mark.parametrize(
+    ("language", "text", "finding"),
+    [
+        ("en", "No ataxia, tremor, or seizures. Scoliosis present.", "scoliosis"),
+        ("de", "Keine Ataxie, Tremor oder Spastik. Skoliose rechts.", "skoliose"),
+        ("fr", "Pas de toux ou dyspn\u00e9e. Scoliose droite.", "scoliose"),
+    ],
+)
+def test_negation_ends_with_its_sentence(
+    strategy: str, language: str, text: str, finding: str
+) -> None:
+    case = Case("sentence_end", language, text, {finding: PRESENT})
+    assert finding_statuses(case, strategy) == case.findings
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "expected"),
+    [
+        ("en", "her brother has no seizures", True),
+        ("en", "Family history of epilepsy", True),
+        ("en", "epilepsy in his mother", True),
+        ("en", "his mother noticed a ptosis", False),
+        ("en", "child of healthy parents with ataxia", False),
+        ("en", "parents healthy, ataxia since age 3", False),
+        ("en", "no seizures", False),
+        ("en", "cousin marriage", False),
+        ("en", "a cousin with epilepsy", True),
+        ("es", "prima facie autism", False),
+        ("es", "prima con autismo", True),
+        ("fr", "fils avec autisme", True),
+        ("fr", "fille avec autisme", False),
+        ("de", "Der Bruder hat keine Epilepsie.", True),
+        ("de", "Laut Mutter keine Epilepsie", False),
+        ("fr", "sa m\u00e8re a une \u00e9pilepsie", True),
+        ("es", "su hermano tiene epilepsia", True),
+        ("nl", "zijn broer heeft epilepsie", True),
+    ],
+)
+def test_is_about_relative(language: str, text: str, expected: bool) -> None:
+    assert is_about_relative(text, language) is expected

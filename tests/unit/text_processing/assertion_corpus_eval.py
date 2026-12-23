@@ -8,10 +8,10 @@ import numpy as np
 
 from phentrieve.config import (
     DEFAULT_ASSERTION_CONFIG,
-    SIMPLE_CHUNKING_CONFIG,
     get_default_chunk_pipeline_config,
 )
 from phentrieve.text_processing._hpo_extraction_helpers import build_evidence_map
+from phentrieve.text_processing.config_resolver import resolve_chunking_config
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from tests.unit.text_processing.assertion_corpus import (
     EXCLUDED,
@@ -36,7 +36,7 @@ def corpus_pipeline(language: str, chunking: str = "default") -> TextProcessingP
     config = (
         get_default_chunk_pipeline_config()
         if chunking == "default"
-        else SIMPLE_CHUNKING_CONFIG
+        else resolve_chunking_config(strategy_name=chunking)
     )
     return TextProcessingPipeline(
         language=language,

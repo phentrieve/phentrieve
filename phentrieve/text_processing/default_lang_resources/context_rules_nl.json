@@ -262,37 +262,67 @@
       "literal": "niet waargenomen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "niet vastgesteld",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "niet gevonden",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "niet gezien",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "niet aangetoond",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "niet aanwezig",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "nl", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "grootouders",
@@ -347,6 +377,56 @@
       "category": "PSEUDO",
       "direction": "PSEUDO",
       "metadata": {"source": "phentrieve", "language": "nl", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "neef",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "echtgenoot",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "echtgenote",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "zonen",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "dochters",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "nl",
+        "note": "Experiencer is a relative"
+      }
     }
   ]
 }

@@ -433,67 +433,119 @@
       "literal": "nie",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",
-      "metadata": {"source": "phentrieve", "language": "de"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "single_object": true
+      }
     },
     {
       "literal": "niemals",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",
-      "metadata": {"source": "phentrieve", "language": "de"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "single_object": true
+      }
     },
     {
       "literal": "keinerlei",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",
-      "metadata": {"source": "phentrieve", "language": "de"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "single_object": true
+      }
     },
     {
       "literal": "nicht festgestellt",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht nachgewiesen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht nachweisbar",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht beobachtet",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht gefunden",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht gesehen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht vorhanden",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "nicht aufgetreten",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "de", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "Brüder",
@@ -608,6 +660,66 @@
       "category": "PSEUDO",
       "direction": "PSEUDO",
       "metadata": {"source": "phentrieve", "language": "de", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "Neffe",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "Nichte",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "Ehemann",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "Ehefrau",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "Söhne",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "Töchter",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "de",
+        "note": "Experiencer is a relative"
+      }
     }
   ]
 }
