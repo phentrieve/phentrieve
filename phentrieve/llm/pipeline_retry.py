@@ -67,6 +67,20 @@ _FAILURE_CLASS_BY_STATUS: dict[int, Phase1FailureClass] = {
 }
 
 
+# Some OpenAI-compatible backends answer a generation that broke the JSON mode
+# with a 400: the request was fine, so asking again or for less can work.
+_MALFORMED_GENERATION_MARKERS = (
+    "json_validate_failed",
+    "failed to generate json",
+    "failed to validate json",
+)
+
+
+def _is_malformed_generation_error(exc: BaseException) -> bool:
+    message = f"{getattr(exc, 'code', None)} {exc}".lower()
+    return any(marker in message for marker in _MALFORMED_GENERATION_MARKERS)
+
+
 def _typed_failure_class(exc: Exception) -> Phase1FailureClass:
     """Failure class from exception types and HTTP status along the cause chain."""
     current: BaseException | None = exc
@@ -82,6 +96,8 @@ def _typed_failure_class(exc: Exception) -> Phase1FailureClass:
             getattr(current, "code", None),
             getattr(getattr(current, "response", None), "status_code", None),
         ):
+            if status == 400 and _is_malformed_generation_error(current):
+                return "structured_json_invalid"
             if isinstance(status, int) and status in _FAILURE_CLASS_BY_STATUS:
                 return _FAILURE_CLASS_BY_STATUS[status]
         current = current.__cause__

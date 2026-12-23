@@ -120,6 +120,36 @@ def test_http_status_decides_before_the_message(status, expected) -> None:
     assert classify_phase1_failure(_phase_error(error)) == expected
 
 
+@pytest.mark.parametrize(
+    ("message", "code", "expected"),
+    [
+        (
+            "Failed to generate JSON. Please adjust your prompt.",
+            None,
+            "structured_json_invalid",
+        ),
+        ("Error code: 400", "json_validate_failed", "structured_json_invalid"),
+        (
+            "Error code: 400 - {'error': {'code': 'json_validate_failed'}}",
+            None,
+            "structured_json_invalid",
+        ),
+        (
+            "Invalid schema for response_format",
+            "invalid_json_schema",
+            "provider_config_error",
+        ),
+        ("model does not support json mode", None, "provider_config_error"),
+    ],
+)
+def test_bad_request_for_a_malformed_generation(message, code, expected) -> None:
+    error = RuntimeError(message)
+    error.status_code = 400
+    error.code = code
+
+    assert classify_phase1_failure(_phase_error(error)) == expected
+
+
 class _Provider(LLMProvider):
     provider_name = "fake"
     model_name = "fake"
