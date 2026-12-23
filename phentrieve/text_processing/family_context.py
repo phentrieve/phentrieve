@@ -122,6 +122,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "own_child": r"fils|fille",
         # Without a possessive, "fille" is a girl and "fils" the patient.
         "bare_own_child_is_patient": "yes",
+        "never_patient_with": r"fils",
         "possessive": r"sa|son|ses|leur|leurs|dont la|dont le",
         "article": r"le|la|les|l'|un|une|des|deux|trois|\d+|chaque",
         "origin": r"de|d'|du|des",
@@ -411,6 +412,8 @@ def classify_family_cue(
         _whole(words["own_child"]).match(cue)
         and not possessive
         and not of_patient
+        # "fils avec autisme" is a relative, "fille avec autisme" can be a girl
+        and not (attached and _whole(words.get("never_patient_with", "")).match(cue))
         # "The daughter of his sister"
         and not _of_relative(right, words, relatives)
         and (

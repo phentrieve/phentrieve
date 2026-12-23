@@ -930,6 +930,26 @@
         "language": "en",
         "note": "Experiencer is a relative"
       }
+    },
+    {
+      "literal": "cousin marriage",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Names no relative with a finding"
+      }
+    },
+    {
+      "literal": "cousin marriages",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Names no relative with a finding"
+      }
     }
   ]
 }

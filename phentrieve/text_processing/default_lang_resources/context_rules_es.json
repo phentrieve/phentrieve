@@ -431,6 +431,16 @@
         "language": "es",
         "note": "Experiencer is a relative"
       }
+    },
+    {
+      "literal": "prima facie",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "es",
+        "note": "Names no relative with a finding"
+      }
     }
   ]
 }
