@@ -20,7 +20,7 @@ def incomplete_extraction_signal(observability: Any) -> dict[str, Any]:
 
     ``observability`` is the LLM backend's ``meta.observability`` block. When a
     phase-1 group failed and no fallback recovered it (#395), or a later step
-    lost negated qualifiers or modifiers, the result still succeeds without
+    lost mappings, negated qualifiers or modifiers, the result still succeeds without
     them; REST and MCP responses add the returned keys so callers can tell.
     Returns ``{}`` for a complete result.
     """
@@ -36,6 +36,15 @@ def incomplete_extraction_signal(observability: Any) -> dict[str, Any]:
         reasons.append(
             f"LLM phase-1 extraction failed for {unrecovered} chunk group(s) "
             "after all retries; findings from that text may be missing."
+        )
+    failed_mappings = sum(
+        _count(f"{path}mapping_failed_batches")
+        for path in ("", "family_", "other_person_", "negated_qualifier_")
+    )
+    if failed_mappings > 0:
+        reasons.append(
+            f"LLM mapping gave no usable answer for {failed_mappings} phrase "
+            "batch(es); findings whose name matches no HPO term may be missing."
         )
     if _count("negated_qualifier_failures") > 0:
         reasons.append(

@@ -39,6 +39,11 @@ _SAMPLING_PARAMETER_MODELS = re.compile(
     r"|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:[-@](?:\d{8}|latest))?$)"
 )
 
+# The newer models think unless told otherwise, and ``max_tokens`` caps thinking
+# and answer together, so a budget sized for the answer alone can end before it.
+# It is a cap, not a cost: unused tokens are not billed.
+_MIN_OUTPUT_TOKENS_WITH_THINKING = 16384
+
 
 def _without_max_items(schema: Any) -> Any:
     """Drop ``maxItems``: Anthropic structured outputs do not support it."""
@@ -152,6 +157,11 @@ class AnthropicStructuredOutputProvider(LLMProvider):
         self.last_finish_reason = None
         self.last_request_count = 0
         response_schema = _without_max_items(build_response_json_schema(response_model))
+        if (
+            max_output_tokens is not None
+            and _SAMPLING_PARAMETER_MODELS.match(self.model_name) is None
+        ):
+            max_output_tokens = max(max_output_tokens, _MIN_OUTPUT_TOKENS_WITH_THINKING)
         initial_output_tokens = max_output_tokens or self.max_tokens
         retry_output_tokens = (
             max_output_tokens

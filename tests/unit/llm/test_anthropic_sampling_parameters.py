@@ -1,4 +1,4 @@
-"""``temperature`` goes only to Claude models and SDKs that accept it."""
+"""Requests are shaped for the Claude model: ``temperature`` and output budget."""
 
 from __future__ import annotations
 
@@ -15,7 +15,13 @@ pytestmark = pytest.mark.unit
 
 
 def _create_calls(
-    monkeypatch, model: str, *, text='{"phenotypes": []}', sdk="0.96.0", attempts=1
+    monkeypatch,
+    model: str,
+    *,
+    text='{"phenotypes": []}',
+    sdk="0.96.0",
+    attempts=1,
+    budget=100,
 ) -> list[dict]:
     calls: list[dict] = []
 
@@ -41,7 +47,7 @@ def _create_calls(
         system_prompt="system",
         user_prompt="user",
         response_model=LLMExtractedPhenotypes,
-        max_output_tokens=100,
+        max_output_tokens=budget,
     )
     return calls
 
@@ -109,3 +115,23 @@ def test_malformed_output_is_resent_only_when_it_can_differ(
         _create_calls(monkeypatch, model, text='{"phenotypes": [', attempts=2)
 
     assert len(calls) == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("model", "budget", "expected"),
+    [
+        # Thinking counts towards the budget of these models ...
+        ("claude-opus-5-6", 512, 16384),
+        ("claude-sonnet-5", 2048, 16384),
+        ("claude-opus-5-6", 65536, 65536),
+        # ... while the older ones do not think unless asked to.
+        ("claude-sonnet-4-6", 512, 512),
+        ("claude-haiku-4-5", 2048, 2048),
+    ],
+)
+def test_small_budgets_leave_room_for_thinking(
+    monkeypatch, model, budget, expected
+) -> None:
+    (call,) = _create_calls(monkeypatch, model, budget=budget)
+
+    assert call["max_tokens"] == expected
