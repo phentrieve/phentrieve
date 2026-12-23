@@ -14,7 +14,6 @@ import { useFullTextCurationStore } from './fullTextCuration';
 import { useDiseaseRankingStore } from './diseaseRanking';
 import {
   conversationPersistence,
-  HISTORY_KEY,
   rawResponse,
   REDACTED_QUERY_PLACEHOLDER,
 } from './conversationPersistence';
@@ -25,24 +24,6 @@ import {
   normalizeTemporality,
   reportsOf,
 } from '../utils/assertion';
-
-/**
- * Check if there's persisted conversation data in localStorage
- * Used to determine if skeleton loading should be shown
- * @private
- * @returns {boolean} True if persisted data with content exists
- */
-function hasPersistedData() {
-  try {
-    const stored = localStorage.getItem(HISTORY_KEY);
-    if (!stored) return false;
-    const parsed = JSON.parse(stored);
-    // Only show skeleton if there's actual conversation history to display
-    return parsed.queryHistory?.length > 0;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Generate a unique ID for query items
@@ -69,13 +50,6 @@ export const useConversationStore = defineStore(
     // ===========================
     // State
     // ===========================
-
-    /**
-     * Whether the store is currently hydrating from localStorage
-     * Only true if there's persisted data to load (avoids showing skeleton for empty state)
-     * @type {import('vue').Ref<boolean>}
-     */
-    const isHydrating = ref(hasPersistedData());
 
     /**
      * Query history array (newest first)
@@ -135,12 +109,6 @@ export const useConversationStore = defineStore(
      * @type {import('vue').ComputedRef<boolean>}
      */
     const hasPhenotypes = computed(() => collectedPhenotypes.value.length > 0);
-
-    /**
-     * Whether the store is ready (hydration complete)
-     * @type {import('vue').ComputedRef<boolean>}
-     */
-    const isReady = computed(() => !isHydrating.value);
 
     // ===========================
     // Query History Actions
@@ -405,7 +373,6 @@ export const useConversationStore = defineStore(
 
     return {
       // State
-      isHydrating,
       queryHistory,
       collectedPhenotypes,
       maxHistoryLength,
@@ -413,7 +380,6 @@ export const useConversationStore = defineStore(
       sessionResetCount,
 
       // Computed
-      isReady,
       conversationLength,
       hasConversation,
       phenotypeCount,

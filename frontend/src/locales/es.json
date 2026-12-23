@@ -428,7 +428,8 @@
       "description": "Establezca el número máximo de entradas de registro que se conservarán en memoria. Al alcanzar el límite, se eliminan primero las entradas más antiguas.",
       "cancel": "Cancelar",
       "save": "Guardar"
-    }
+    },
+    "downloadButton": "Descargar registros"
   },
   "languageSwitcher": {
     "label": "Idioma"

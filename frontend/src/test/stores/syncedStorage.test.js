@@ -162,7 +162,6 @@ describe('data saved by an earlier version', () => {
     localStorage.setItem(HISTORY, '{"queryHistory":[');
     const { store } = await openTab();
     expect(store.queryHistory).toEqual([]);
-    expect(store.isHydrating).toBe(false);
   });
 });
 

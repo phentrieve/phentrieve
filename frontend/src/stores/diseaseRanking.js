@@ -81,9 +81,6 @@ export const useDiseaseRankingStore = defineStore('diseaseRanking', () => {
   const uncertainCount = computed(
     () => dedupedProfileTerms.value.filter((t) => t.assertion === 'uncertain').length
   );
-  const presentCount = computed(
-    () => dedupedProfileTerms.value.filter((t) => t.assertion === 'affirmed').length
-  );
 
   async function checkAvailability() {
     // Re-check if ranking is enabled but the index was still building on the last probe.
@@ -227,7 +224,6 @@ export const useDiseaseRankingStore = defineStore('diseaseRanking', () => {
     result,
     available,
     uncertainCount,
-    presentCount,
     droppedTerms,
     checkAvailability,
     rankNow,

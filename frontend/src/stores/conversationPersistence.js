@@ -11,8 +11,8 @@ import { markRaw } from 'vue';
 import { mergeReports } from '../utils/assertion';
 import { createSyncedStorage, mergeById } from './syncedStorage';
 
-export const HISTORY_KEY = 'phentrieve-conversation';
-export const PHENOTYPES_KEY = 'phentrieve-phenotypes';
+const HISTORY_KEY = 'phentrieve-conversation';
+const PHENOTYPES_KEY = 'phentrieve-phenotypes';
 export const REDACTED_QUERY_PLACEHOLDER = '[redacted]';
 
 function sanitizePersistedAttributions(attributions) {
@@ -182,7 +182,6 @@ export const conversationPersistence = [
     beforeHydrate: ({ store }) => historyStorage.attach(store),
     afterHydrate: ({ store }) => {
       store.queryHistory = sanitizeHydratedQueryHistory(store.queryHistory);
-      store.isHydrating = false;
     },
   },
   {

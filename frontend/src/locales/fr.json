@@ -428,7 +428,8 @@
       "description": "Définissez le nombre maximal d'entrées de journal conservées en mémoire. Une fois la limite atteinte, les entrées les plus anciennes sont supprimées en premier.",
       "cancel": "Annuler",
       "save": "Enregistrer"
-    }
+    },
+    "downloadButton": "Télécharger les journaux"
   },
   "errors": {
     "api": {

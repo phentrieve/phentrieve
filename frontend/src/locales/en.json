@@ -448,7 +448,8 @@
       "description": "Set the maximum number of log entries to keep in memory. When the limit is reached, the oldest entries are removed first.",
       "cancel": "Cancel",
       "save": "Save"
-    }
+    },
+    "downloadButton": "Download logs"
   },
   "languageSwitcher": {
     "label": "Language"

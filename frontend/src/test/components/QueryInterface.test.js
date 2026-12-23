@@ -76,7 +76,6 @@ async function mountQueryInterface({
           props: ['error'],
           template: '<div class="results-display-stub">{{ error?.detail || "" }}</div>',
         },
-        ConversationSkeleton: true,
         'v-navigation-drawer': true,
       },
       provide: {

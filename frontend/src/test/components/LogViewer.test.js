@@ -45,7 +45,7 @@ afterEach(() => {
 describe('LogViewer layering and Escape handling', () => {
   it('renders the drawer above the workspace and disease ranking panels', async () => {
     const { wrapper: hostWrapper } = await mountLogViewer();
-    const drawer = hostWrapper.get('nav[aria-label="Log viewer"]');
+    const drawer = hostWrapper.get('nav[aria-label="logViewer.title"]');
 
     expect(Number(drawer.element.style.zIndex)).toBe(1600);
     expect(Number(drawer.element.style.zIndex)).toBeGreaterThan(1510);

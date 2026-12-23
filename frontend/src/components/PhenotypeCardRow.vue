@@ -26,7 +26,7 @@
           target="_blank"
           rel="noopener noreferrer"
           class="phenotype-card-row__hpo-link phenotype-card-row__hpo-link--compact text-caption"
-          :title="`View ${hpoId} in HPO Browser`"
+          :title="$t('resultsDisplay.viewTermLink')"
           @click.stop
         >
           <span class="phenotype-card-row__hpo-id">{{ hpoId }}</span>
@@ -60,7 +60,7 @@
             target="_blank"
             rel="noopener noreferrer"
             class="phenotype-card-row__hpo-link text-caption"
-            :title="`View ${hpoId} in HPO Browser`"
+            :title="$t('resultsDisplay.viewTermLink')"
             @click.stop
           >
             <span class="phenotype-card-row__hpo-id">{{ hpoId }}</span>

@@ -428,7 +428,8 @@
       "description": "Legen Sie die maximale Anzahl der Protokolleinträge fest, die im Speicher behalten werden. Ist das Limit erreicht, werden die ältesten Einträge zuerst entfernt.",
       "cancel": "Abbrechen",
       "save": "Speichern"
-    }
+    },
+    "downloadButton": "Protokolle herunterladen"
   },
   "languageSwitcher": {
     "label": "Sprache"

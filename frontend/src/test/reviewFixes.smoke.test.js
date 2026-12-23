@@ -516,7 +516,7 @@ describe('Review remediation smoke tests', () => {
       const wrapper = mount(QueryInterface, {
         global: {
           plugins: [pinia, vuetify, i18n],
-          stubs: { ResultsDisplay: true, ConversationSkeleton: true, 'v-navigation-drawer': true },
+          stubs: { ResultsDisplay: true, 'v-navigation-drawer': true },
           provide: {
             [routeLocationKey]: { query: {} },
             [routerKey]: { replace: vi.fn().mockResolvedValue(undefined) },

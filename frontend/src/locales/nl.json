@@ -428,7 +428,8 @@
       "description": "Stel het maximumaantal logboekvermeldingen in dat in het geheugen wordt bewaard. Als de limiet is bereikt, worden de oudste vermeldingen eerst verwijderd.",
       "cancel": "Annuleren",
       "save": "Opslaan"
-    }
+    },
+    "downloadButton": "Logboeken downloaden"
   },
   "languageSwitcher": {
     "label": "Taal"
