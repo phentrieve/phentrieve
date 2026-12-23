@@ -82,13 +82,20 @@ def _names_a_finding(text: str, language: str) -> bool:
 
 
 def split_normality_contrast(
-    chunk: str, cues: Sequence[str], language: str
+    chunk: str,
+    cues: Sequence[str],
+    language: str,
+    postposed_negations: Sequence[int] = (),
 ) -> list[str]:
     """Split ``chunk`` where a normal finding meets one that is not called normal.
 
     "Seizures despite normal EEG" gives "Seizures" and "normal EEG". A chunk
     without a normality cue, or with nothing else in it, comes back unchanged.
     Every part is a substring of ``chunk``, in order.
+
+    ``postposed_negations`` are the offsets of cues such as "was ruled out". One
+    behind the first part negates that part ("Epilepsy with a normal EEG was
+    ruled out"), so the chunk stays whole.
     """
     language = normalize_language_code(language)
     cue_pattern, marker_pattern, auxiliary_pattern = _patterns(language, tuple(cues))
@@ -142,5 +149,7 @@ def split_normality_contrast(
         if not _names_a_finding(lowered[first_start:first_end], language):
             merged[:2] = [(first_start, merged[1][1], merged[1][2])]
     if len(merged) < 2:
+        return [chunk]
+    if not merged[0][2] and any(at >= merged[1][0] for at in postposed_negations):
         return [chunk]
     return [chunk[s:e].strip(" ,;") for s, e, _ in merged]

@@ -382,151 +382,276 @@
       "literal": "was not observed",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not seen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not found",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not detected",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not noted",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not identified",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not reported",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not observed",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not seen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not found",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not detected",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not noted",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not identified",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not reported",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been observed",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been seen",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been found",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been detected",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been noted",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been identified",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not been reported",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "is not present",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "are not present",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "was not present",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "were not present",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
     },
     {
       "literal": "not found to have",
@@ -574,7 +699,11 @@
       "literal": "cannot",
       "category": "NEGATED_EXISTENCE",
       "direction": "FORWARD",
-      "metadata": {"source": "phentrieve", "language": "en"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "single_object": true
+      }
     },
     {
       "literal": "not all",
@@ -652,37 +781,155 @@
       "literal": "was absent",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true,
+        "symptom_only": true
+      }
     },
     {
       "literal": "were absent",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "The finding stands before the verb"}
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true,
+        "symptom_only": true
+      }
     },
     {
-      "literal": "no cause",
-      "category": "PSEUDO",
-      "direction": "PSEUDO",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "Says nothing against the finding"}
+      "literal": "w/o",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Abbreviation of without"
+      }
     },
     {
-      "literal": "no treatment",
-      "category": "PSEUDO",
-      "direction": "PSEUDO",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "Says nothing against the finding"}
+      "literal": "nephew",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
     },
     {
-      "literal": "no change",
-      "category": "PSEUDO",
-      "direction": "PSEUDO",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "Says nothing against the finding"}
+      "literal": "nephews",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
     },
     {
-      "literal": "no improvement",
-      "category": "PSEUDO",
-      "direction": "PSEUDO",
-      "metadata": {"source": "phentrieve", "language": "en", "note": "Says nothing against the finding"}
+      "literal": "niece",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "nieces",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "mum",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "mom",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "dad",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "husband",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "wife",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "sons",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "daughters",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "FHx",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "Experiencer is a relative"
+      }
     }
   ]
 }

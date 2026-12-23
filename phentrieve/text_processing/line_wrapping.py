@@ -30,6 +30,14 @@ _BULLET = re.compile(
 # "Eyes: ...", "Past history (paternal):"
 _LABEL = re.compile(r"[^\W\d_][^:.;,\r\n]{0,40}:(?=\s|$)")
 _SENTENCE_END = re.compile(r"[^\W\d_]{3}[.!?](?=\s|$)")
+# Continuation words that are also abbreviations, or stand at the end of an item.
+_UNSURE_END_WORDS = frozenset({"a", "as", "in", "at", "o", "e", "y", "u"})
+_GERMAN_PHRASE_END = re.compile(
+    r"[a-z\u00e4\u00f6\u00fc\u00df]*(?:bar|ig|isch|lich|iv|al|\u00e4r|ell|los|haft|iert)|"
+    r"(?:[a-z\u00e4\u00f6\u00fc\u00df]*ge|be|ver|er|ent|zer)(?!steht|stehen|reits)"
+    r"[a-z\u00e4\u00f6\u00fc\u00df]{2,}(?:t|en)|"
+    r"beidseits|links|rechts|bds\.?|vorhanden|normal|positiv|negativ"
+)
 _LINE_FINAL_PUNCTUATION = ".!?:;"
 _CLOSERS = "\"')]}\u201d\u00bb"
 
@@ -67,6 +75,32 @@ def _starts_lower(line: str) -> bool:
     return bool(first) and not first.isupper()
 
 
+def _is_open_ended_word(words: list[str], following: str, language: str) -> bool:
+    """True unless the last word only looks like "a", "as" or "in".
+
+    "Echo: no AS", "hepatitis A" and "IOL in" end an item of a list.
+    """
+    last = words[-1]
+    if last.lower() in _UNSURE_END_WORDS and last.isupper():
+        # "He was seen. A<newline>second visit"
+        return len(words) > 1 and words[-2][-1] in ".!?"
+    if last.isupper() and len(last) > 1 and not " ".join(words).isupper():
+        return False
+    return not (
+        language != "de"
+        and last.lower() in _UNSURE_END_WORDS
+        and not _starts_lower(following)
+    )
+
+
+def _ends_phrase(word: str) -> bool:
+    """True for a German word that no noun follows ("tastbar", "nachgewiesen").
+
+    An adjective in front of its noun is inflected ("deutliche").
+    """
+    return bool(_GERMAN_PHRASE_END.fullmatch(word))
+
+
 def _wrapped_breaks(
     lines: list[str],
     language: str,
@@ -77,7 +111,6 @@ def _wrapped_breaks(
     width = max(len(line.rstrip()) for line in lines)
     texts = [line.strip() for line in lines]
     prose = any(_SENTENCE_END.search(text) for text in texts)
-    opens_upper = not _starts_lower(_BULLET.sub("", texts[0], count=1))
 
     open_ended = []  # the break can be a wrap at all
     filled = []  # the next word would not have fitted into this line
@@ -109,10 +142,12 @@ def _wrapped_breaks(
         words = same_length_lower(text).split()
         next_word = following.split(maxsplit=1)[0]
         if (
-            words[-1].lstrip("\"'([{") in end_words
-            or " ".join(words[-2:]) in end_words
-            or next_word in start_words
-        ):
+            (
+                words[-1].lstrip("\"'([{") in end_words
+                or " ".join(words[-2:]) in end_words
+            )
+            and _is_open_ended_word(text.split(), following, language)
+        ) or next_word in start_words:
             breaks.append(True)
             continue
         # Without such a word, a line in capitals is a heading or a list item.
@@ -129,14 +164,17 @@ def _wrapped_breaks(
         elif not filled[i] or len(lines[i].rstrip()) < min_chars:
             breaks.append(False)
         elif _starts_lower(following):
-            # All lines in lower case: a list, unless it is punctuated.
-            breaks.append(prose or opens_upper)
+            # Without any punctuation the lines can be the items of a list.
+            breaks.append(prose)
         else:
             # German nouns: a list capitalises every line, wrapped prose goes on
             # in lower case somewhere or breaks after a lower-case word.
+            last_word = text.split()[-1]
             breaks.append(
                 language == "de"
-                and ((prose and any(flowing)) or text.split()[-1].islower())
+                and prose
+                and (any(flowing) or last_word.islower())
+                and not _ends_phrase(last_word)
             )
     return breaks
 

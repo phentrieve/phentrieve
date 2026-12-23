@@ -251,8 +251,9 @@ def _absence_verdict(names: list[str], scope_texts: list[str]) -> str | None:
     excluded = re.compile(rf"\b(?:{_ABSENCE})\s+(?:the\s+)?(?:{core})\b")
     affirmed = re.compile(
         rf"(?:(?:the|any|a|an|his|her)\s+)?(?:{core})(?:s|ed|ing)?"
-        # "until"/"at night" limit the absence: that is a different finding.
-        r"\s*(?:$|[.,;:!?)]|(?:at|by)\s+(?:the\s+)?(?:age|\d))"
+        # "until"/"at night" limit the absence: that is a different finding, and
+        # "no breast, ovary or uterus masses" negates the masses.
+        r"\s*(?:$|[.;:!?)]|,\s*$|(?:at|by)\s+(?:the\s+)?(?:age|\d))"
     )
     scopes = [" ".join(scope.split()) for scope in scope_texts if scope]
     if any(excluded.search(scope) for scope in scopes):

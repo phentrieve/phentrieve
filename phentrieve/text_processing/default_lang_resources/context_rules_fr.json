@@ -383,6 +383,106 @@
       "category": "PSEUDO",
       "direction": "PSEUDO",
       "metadata": {"source": "phentrieve", "language": "fr", "note": "About the parents' kinship"}
+    },
+    {
+      "literal": "a été exclue",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Agrees with a feminine or plural finding"
+      }
+    },
+    {
+      "literal": "ont été exclus",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Agrees with a feminine or plural finding"
+      }
+    },
+    {
+      "literal": "ont été exclues",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Agrees with a feminine or plural finding"
+      }
+    },
+    {
+      "literal": "pas exclue",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Finding stays open"
+      }
+    },
+    {
+      "literal": "pas exclus",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Finding stays open"
+      }
+    },
+    {
+      "literal": "pas exclues",
+      "category": "PSEUDO",
+      "direction": "PSEUDO",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Finding stays open"
+      }
+    },
+    {
+      "literal": "neveu",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "nièce",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "mari",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Experiencer is a relative"
+      }
+    },
+    {
+      "literal": "épouse",
+      "category": "FAMILY",
+      "direction": "FORWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "fr",
+        "note": "Experiencer is a relative"
+      }
     }
   ]
 }

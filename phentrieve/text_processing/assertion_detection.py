@@ -22,6 +22,11 @@ from spacy.language import Language
 from phentrieve.text_processing.cleaners import (
     same_length_lower as _same_length_lower,
 )
+from phentrieve.text_processing.negation_scope import (
+    excluded_subject,
+    find_new_item,
+    uninvolved_cue_spans,
+)
 from phentrieve.text_processing.normality_scope import is_emphasis
 from phentrieve.text_processing.resource_loader import load_language_resource
 from phentrieve.utils import load_user_config, normalize_language_code
@@ -199,6 +204,17 @@ _FINDING_VERBS = re.compile(
     r"\s*(?:any\b|have\b|had\b|having\b|show|reveal|demonstrate|present|exhibit|"
     r"display|develop|suffer|report|experience|find|detect|observe|identify|note)"
 )
+# "no A and a B": the article shows that B is not part of what "no" negates.
+_DETERMINER_NEGATIONS = frozenset(
+    {
+        *("no", "kein", "keine", "keinen", "keiner", "keinem", "keines"),
+        *("aucun", "aucune", "pas de", "pas d'", "geen", "ning\u00fan", "ninguna"),
+    }
+)
+# "no epilepsy in this patient, who has a nystagmus"
+RELATIVE_CLAUSE = re.compile(r",\s*(?:who|which|whose|qui|quien|que|die|dat)\b")
+# "neither ... nor": the second word closes the list that the first one opens.
+_LIST_CLOSERS = {"neither": "nor", "weder": "noch", "ni": "ni", "noch": "noch"}
 _CLAUSE_PUNCTUATION = re.compile(r"[.;:!?](?=\s|$)")
 # No scope crosses these; a period after a short word can be an abbreviation.
 # What stands behind "because" is a fact.
@@ -315,10 +331,14 @@ def _find_normality_cue(text_lower: str, cue_lower: str) -> tuple[int, int] | No
     return None
 
 
+def _uninvolved_cue_spans(text: str, language: str) -> list[tuple[int, int]]:
+    return uninvolved_cue_spans(text, language, load_context_cues(language, "FAMILY"))
+
+
 def pseudo_cue_spans(text: str, language: str) -> list[tuple[int, int]]:
-    """Spans of phrases like "cannot be ruled out", which leave a finding open."""
+    """Spans of phrases like "cannot be ruled out", which exclude no finding."""
     text_lower = _same_length_lower(text)
-    spans: list[tuple[int, int]] = []
+    spans = _uninvolved_cue_spans(text, language)
     for cue in load_context_cues(language, "PSEUDO"):
         spans.extend(_iter_cue_spans(text_lower, cue))
     return spans
@@ -453,9 +473,13 @@ class _CompiledContextRules:
     multi_word_negation_cues: tuple[tuple[ConTextRule, str], ...]
 
 
+def _has_flag(rule: ConTextRule, flag: str) -> bool:
+    return bool(rule.metadata and rule.metadata.get(flag))
+
+
 def _is_paired(rule: ConTextRule) -> bool:
     """True for a cue that only counts when repeated (Dutch "noch A noch B")."""
-    return bool(rule.metadata and rule.metadata.get("paired"))
+    return _has_flag(rule, "paired")
 
 
 def _iter_rule_spans(
@@ -579,6 +603,50 @@ def unmatched_closing_bracket(text: str) -> int:
     return -1
 
 
+def is_determiner_negation(cue_lower: str) -> bool:
+    """True for "no" and its kin, which negate the one noun phrase they open."""
+    return cue_lower in _DETERMINER_NEGATIONS
+
+
+def opens_clause(text_lower: str, start: int, end: int, language: str) -> bool:
+    """True if [start, end) holds a finite verb or starts a relative clause.
+
+    A rough check for languages without a spaCy model.
+    """
+    finite = _word_pattern(_FINITE_VERBS.get(language, _FINITE_VERBS["en"]))
+    return bool(
+        RELATIVE_CLAUSE.match(text_lower, start)
+        or finite.search(text_lower, start, end)
+    )
+
+
+def closed_list_end(
+    text_lower: str, cue_lower: str, start: int, end: int, language: str
+) -> int:
+    """Where "neither A nor B" ends in [start, end), 0 if it does not.
+
+    What follows B after a comma is no part of the list ("Weder Fieber noch
+    Husten, Muedigkeit"), and neither is a verb ("nor diet controlled the ...").
+    Cues that open no list ("nie Krampfanfaelle, Migraene") end at the comma too.
+    """
+    if cue_lower in load_single_object_cues(language):
+        comma = text_lower.find(",", start, end)
+        disjunctive = _word_pattern(_DISJUNCTIVE_CONJUNCTIONS.get(language, ("or",)))
+        return 0 if disjunctive.search(text_lower, comma, end) else max(comma, 0)
+    if cue_lower not in _LIST_CLOSERS and cue_lower not in _LIST_CLOSERS.values():
+        return 0
+    closer = _LIST_CLOSERS.get(cue_lower, cue_lower)
+    if cue_lower != closer:
+        last = list(re.finditer(rf"\b{closer}\b", text_lower[start:end]))
+        if not last:
+            return 0
+        start += last[-1].end()
+    stop = re.compile(rf",(?!\s*(?:{closer})\b)|(?<=\w)\s+\w{{3,}}ed\b").search(
+        text_lower, start, end + 20
+    )
+    return stop.start() if stop and stop.start() < end else 0
+
+
 def _forward_scope_end(
     text_lower: str, cue_lower: str, cue_end: int, scope_end: int, language: str
 ) -> int:
@@ -594,6 +662,19 @@ def _forward_scope_end(
     bracket = unmatched_closing_bracket(text_lower[cue_end:scope_end])
     if bracket >= 0:
         scope_end = cue_end + bracket
+    # "No ataxia and possible scoliosis", "no hydronephrosis and a single kidney".
+    if new_item := find_new_item(
+        text_lower,
+        cue_end,
+        scope_end,
+        language,
+        with_article=is_determiner_negation(cue_lower),
+    ):
+        scope_end = new_item.start()
+    if closed := closed_list_end(text_lower, cue_lower, cue_end, scope_end, language):
+        scope_end = closed
+    if remark := RELATIVE_CLAUSE.search(text_lower, cue_end, scope_end):
+        scope_end = remark.start()
     additive = _word_pattern(_ADDITIVE_CONJUNCTIONS.get(language, ("and",)))
     finite = _word_pattern(_FINITE_VERBS.get(language, _FINITE_VERBS["en"]))
     if sentence_end := _CERTAIN_SCOPE_END.search(text_lower, cue_end, scope_end):
@@ -747,9 +828,48 @@ def _extract_context_scope(
     return scope if any(ch.isalnum() for ch in scope) else ""
 
 
+def _extract_rule_scope(
+    text_lower: str,
+    cue_span: tuple[int, int],
+    rule: ConTextRule,
+    cue_lower: str,
+    terminate_positions: list[tuple[int, int]],
+    language: str,
+) -> str:
+    """Scope of one cue match, "" if it excludes nothing.
+
+    Rules marked ``subject_only`` ("was not observed") exclude the subject of
+    their verb and nothing else (see ``excluded_subject``).
+    """
+    cue_index, cue_end = cue_span
+    if not _has_flag(rule, "subject_only"):
+        return _extract_context_scope(
+            text_lower,
+            cue_index,
+            cue_lower,
+            rule.direction,
+            terminate_positions,
+            language,
+            cue_end,
+        )
+    start = max(
+        (end for _start, end in terminate_positions if end < cue_index),
+        default=0,
+    )
+    subject = excluded_subject(
+        text_lower,
+        max(start, cue_index - _MAX_SCOPE_CHARS),
+        cue_index,
+        cue_end,
+        language,
+        symptom=_has_flag(rule, "symptom_only"),
+    )
+    return " ".join(text_lower[slice(*subject)].split()) if subject else ""
+
+
 @lru_cache(maxsize=32)
 def _load_context_cues_cached(
-    norm_lang: str, category: str, direction: str | None = None
+    norm_lang: str, category: str, direction: str | None = None, paired: bool = False
 ) -> tuple[str, ...]:
     compiled = _load_compiled_context_rules(norm_lang)
     if compiled is None:
@@ -763,16 +883,33 @@ def _load_context_cues_cached(
         for rule in compiled.rules
         if rule.category.value == category
         and direction in (None, rule.direction.value)
-        and not _is_paired(rule)
+        and (paired or not _is_paired(rule))
     )
 
 
+@lru_cache(maxsize=8)
+def _load_single_object_cues_cached(norm_lang: str) -> frozenset[str]:
+    compiled = _load_compiled_context_rules(norm_lang)
+    return frozenset(
+        rule.literal.strip().lower()
+        for rule in (compiled.rules if compiled else ())
+        if _has_flag(rule, "single_object")
+    )
+
+
+def load_single_object_cues(lang: str) -> frozenset[str]:
+    """Lowercased negation cues that open no list ("cannot walk, ataxia")."""
+    return _load_single_object_cues_cached(normalize_language_code(lang))
+
+
 def load_context_cues(
-    lang: str, category: str, direction: str | None = None
+    lang: str, category: str, direction: str | None = None, *, paired: bool = False
 ) -> tuple[str, ...]:
     """Lowercased literals of one ConText category (and optionally direction),
-    falling back to English."""
-    return _load_context_cues_cached(normalize_language_code(lang), category, direction)
+    falling back to English. ``paired`` adds the cues that only count in pairs."""
+    return _load_context_cues_cached(
+        normalize_language_code(lang), category, direction, paired
+    )
 
 
 class AssertionDetector(ABC):
@@ -1002,7 +1139,7 @@ class KeywordAssertionDetector(AssertionDetector):
 
         # First pass: Check for PSEUDO rules (false positives)
         # Track text spans matched by PSEUDO rules to prevent shorter overlapping matches
-        pseudo_spans: list[tuple[int, int]] = []
+        pseudo_spans = _uninvolved_cue_spans(original_text, lang)
         for rule, cue_lower in compiled.pseudo_cues:
             for cue_index, cue_end in _iter_cue_spans(text_lower, cue_lower):
                 pseudo_spans.append((cue_index, cue_end))
@@ -1063,14 +1200,13 @@ class KeywordAssertionDetector(AssertionDetector):
                     continue
 
                 # Found a match - extract scope based on direction with TERMINATE boundaries
-                scope_text = self._extract_scope(
+                scope_text = _extract_rule_scope(
                     text_lower,
-                    cue_index,
+                    (cue_index, cue_end),
+                    rule,
                     cue_lower,
-                    rule.direction,
                     terminate_positions,
                     lang,
-                    cue_end,
                 )
 
                 if scope_text:
@@ -1440,14 +1576,13 @@ class DependencyAssertionDetector(AssertionDetector):
                             for _term_rule, term_cue in compiled_rules.terminate_cues
                             for span in _iter_cue_spans(searchable_text, term_cue)
                         ]
-                    scope_text = _extract_context_scope(
+                    scope_text = _extract_rule_scope(
                         searchable_text,
-                        cue_index,
+                        (cue_index, cue_end),
+                        rule,
                         neg_cue,
-                        rule.direction,
                         terminate_positions,
                         norm_lang,
-                        cue_end,
                     )
                     if scope_text:
                         negated_concepts.append(f"{neg_cue}: {scope_text}")
