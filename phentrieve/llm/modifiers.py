@@ -69,8 +69,6 @@ class ModifierResolutionOutcome:
     local_matches: int = 0
     llm_mapped: int = 0
     suppressed_double_encoding: int = 0
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
     token_usage: dict[str, int] = field(default_factory=dict)
     request_count: int = 0
     phase2b_llm_requests: int = 0
@@ -375,10 +373,6 @@ class ModifierResolver:
                 outcome.request_count += batch_reqs
                 outcome.phase2b_llm_requests += batch_reqs
                 outcome.token_usage = sum_usage_dicts(outcome.token_usage, batch_usage)
-                outcome.prompt_tokens += int(batch_usage.get("prompt_tokens", 0) or 0)
-                outcome.completion_tokens += int(
-                    batch_usage.get("completion_tokens", 0) or 0
-                )
                 if batch_error is not None:
                     outcome.failed_batches += 1
                     logger.warning(

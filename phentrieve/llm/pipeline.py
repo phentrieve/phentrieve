@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from phentrieve.llm.accounting import RunAccounting
 from phentrieve.llm.batching import run_indexed_batches
 from phentrieve.llm.config import (
     DEFAULT_GROUNDED_PHASE1_MAX_TRUNCATION_RETRIES,
@@ -91,9 +92,6 @@ from phentrieve.llm.pipeline_trace import (
     build_phase2a_trace,
     build_phase2b_local_trace,
 )
-from phentrieve.llm.pipeline_trace import (
-    sum_usage_dicts as _sum_usage_dicts,
-)
 from phentrieve.llm.prompts.loader import (
     get_batch_mapping_prompt,
     get_mapping_prompt,
@@ -140,8 +138,6 @@ class _ItemResolutionOutcome:
     local_matches: int
     local_fallbacks: int
     llm_mapped_phrases: int
-    prompt_tokens: int
-    completion_tokens: int
     token_usage: dict[str, int]
     request_count: int
     phase2b_llm_requests: int
@@ -328,10 +324,8 @@ class TwoPhaseLLMPipeline:
         ]
 
         resolved_terms: list[LLMPhenotype] = []
-        prompt_tokens_total = int(phase1.usage.get("prompt_tokens", 0) or 0)
-        completion_tokens_total = int(phase1.usage.get("completion_tokens", 0) or 0)
-        token_usage_total = _sum_usage_dicts(phase1.usage)
-        request_count_total = phase1.request_count
+        accounting = RunAccounting()
+        accounting.add(phase1.usage, phase1.request_count)
         prompt_version = extraction_prompt.version
         phase_timings: dict[str, float] = {
             "phase1_seconds": phase1.elapsed_seconds,
@@ -380,7 +374,7 @@ class TwoPhaseLLMPipeline:
             # result stays byte-identical to the pre-B2 inline block. The gated
             # ``mapping_ran`` branch mirrors the old ``if unresolved:`` guard
             # exactly (phase2b_llm_* keys otherwise keep their initialized zeros).
-            try:
+            with accounting.include_in_failure():
                 proband_outcome = self._resolve_items(
                     actionable,
                     grounded_chunks=grounded_chunks,
@@ -388,10 +382,6 @@ class TwoPhaseLLMPipeline:
                     profile=profile,
                     guard_map=guard_map,
                 )
-            except LLMPipelinePhaseError as exc:
-                exc.usage = _sum_usage_dicts(token_usage_total, exc.usage)
-                exc.request_count = request_count_total + exc.request_count
-                raise
             resolved_terms.extend(proband_outcome.resolved)
             raw_modifiers_by_phenotype.update(
                 proband_outcome.raw_modifiers_by_phenotype
@@ -413,13 +403,9 @@ class TwoPhaseLLMPipeline:
                 prompt_version = (
                     f"{prompt_version}+{proband_outcome.mapping_prompt_version}"
                 )
-                prompt_tokens_total += proband_outcome.prompt_tokens
-                completion_tokens_total += proband_outcome.completion_tokens
-                token_usage_total = _sum_usage_dicts(
-                    token_usage_total,
-                    proband_outcome.token_usage,
+                accounting.add(
+                    proband_outcome.token_usage, proband_outcome.request_count
                 )
-                request_count_total += proband_outcome.request_count
                 phase_request_counts["phase2b_llm_requests"] = (
                     proband_outcome.phase2b_llm_requests
                 )
@@ -443,7 +429,7 @@ class TwoPhaseLLMPipeline:
         ):
             if not items:
                 continue
-            try:
+            with accounting.include_in_failure():
                 outcome = self._resolve_items(
                     items,
                     grounded_chunks=grounded_chunks,
@@ -451,16 +437,9 @@ class TwoPhaseLLMPipeline:
                     profile=profile,
                     guard_map=guard_map,
                 )
-            except LLMPipelinePhaseError as exc:
-                exc.usage = _sum_usage_dicts(token_usage_total, exc.usage)
-                exc.request_count = request_count_total + exc.request_count
-                raise
             resolved_sink.extend(outcome.resolved)
             raw_modifiers_by_phenotype.update(outcome.raw_modifiers_by_phenotype)
-            prompt_tokens_total += outcome.prompt_tokens
-            completion_tokens_total += outcome.completion_tokens
-            token_usage_total = _sum_usage_dicts(token_usage_total, outcome.token_usage)
-            request_count_total += outcome.request_count
+            accounting.add(outcome.token_usage, outcome.request_count)
             trace[prefix] = _record_secondary_outcome(
                 prefix=prefix,
                 item_count=len(items),
@@ -506,19 +485,13 @@ class TwoPhaseLLMPipeline:
                 exc,
             )
             qualifier_exclusions, qualifier_outcome = [], None
-            token_usage_total = _sum_usage_dicts(token_usage_total, exc.usage)
-            prompt_tokens_total += int(exc.usage.get("prompt_tokens", 0) or 0)
-            completion_tokens_total += int(exc.usage.get("completion_tokens", 0) or 0)
-            request_count_total += exc.request_count
+            accounting.add(exc.usage, exc.request_count)
             phase_counts["negated_qualifier_failures"] = 1
             trace["negated_qualifier"] = {"failed_phase": exc.phase}
         if qualifier_outcome is not None:
-            prompt_tokens_total += qualifier_outcome.prompt_tokens
-            completion_tokens_total += qualifier_outcome.completion_tokens
-            token_usage_total = _sum_usage_dicts(
-                token_usage_total, qualifier_outcome.token_usage
+            accounting.add(
+                qualifier_outcome.token_usage, qualifier_outcome.request_count
             )
-            request_count_total += qualifier_outcome.request_count
             trace["negated_qualifier"] = _record_secondary_outcome(
                 prefix="negated_qualifier",
                 item_count=len(
@@ -581,7 +554,7 @@ class TwoPhaseLLMPipeline:
                 raw_modifiers_by_phenotype.get(id(finding))
                 for finding in surviving_findings
             ):
-                try:
+                with accounting.include_in_failure():
                     modifier_outcome = self._resolve_modifiers(
                         findings=surviving_findings,
                         raw_modifiers_by_phenotype=raw_modifiers_by_phenotype,
@@ -591,10 +564,6 @@ class TwoPhaseLLMPipeline:
                         profile=profile,
                         guard_map=guard_map,
                     )
-                except LLMPipelinePhaseError as exc:
-                    exc.usage = _sum_usage_dicts(token_usage_total, exc.usage)
-                    exc.request_count = request_count_total + exc.request_count
-                    raise
                 phase_timings["modifiers_phase2a_seconds"] = (
                     modifier_outcome.phase2a_seconds
                 )
@@ -623,12 +592,9 @@ class TwoPhaseLLMPipeline:
                     phase_request_counts["modifiers_phase2b_llm_requests"] = (
                         modifier_outcome.phase2b_llm_requests
                     )
-                prompt_tokens_total += modifier_outcome.prompt_tokens
-                completion_tokens_total += modifier_outcome.completion_tokens
-                token_usage_total = _sum_usage_dicts(
-                    token_usage_total, modifier_outcome.token_usage
+                accounting.add(
+                    modifier_outcome.token_usage, modifier_outcome.request_count
                 )
-                request_count_total += modifier_outcome.request_count
                 trace["modifiers"] = modifier_outcome.trace
 
         deduped_terms = self._deduplicate_terms(guarded_terms)
@@ -655,15 +621,15 @@ class TwoPhaseLLMPipeline:
                 llm_model=config.model,
                 llm_mode=config.mode,
                 prompt_version=prompt_version,
-                token_input=prompt_tokens_total,
-                token_output=completion_tokens_total,
+                token_input=accounting.prompt_tokens,
+                token_output=accounting.completion_tokens,
                 token_count_source=getattr(
                     self.provider,
                     "token_count_source",
                     None,
                 ),
-                token_usage=token_usage_total,
-                request_count=request_count_total,
+                token_usage=accounting.token_usage,
+                request_count=accounting.request_count,
                 phase_timings=phase_timings,
                 phase_counts=phase_counts,
                 phase_request_counts=phase_request_counts,
@@ -851,8 +817,6 @@ class TwoPhaseLLMPipeline:
         )
 
         phase2b_llm_seconds = 0.0
-        prompt_tokens = 0
-        completion_tokens = 0
         token_usage: dict[str, int] = {}
         request_count = 0
         phase2b_llm_requests = 0
@@ -901,8 +865,6 @@ class TwoPhaseLLMPipeline:
                     ),
                 ) from exc
             phase2b_llm_seconds = round(time.perf_counter() - phase2b_llm_start, 6)
-            prompt_tokens = mapping_prompt_tokens
-            completion_tokens = mapping_completion_tokens
             token_usage = mapping_token_usage
             request_count = mapping_request_count
             phase2b_llm_requests = mapping_request_count
@@ -928,8 +890,6 @@ class TwoPhaseLLMPipeline:
             local_matches=len(locally_resolved),
             local_fallbacks=local_fallbacks,
             llm_mapped_phrases=llm_mapped_phrases,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
             token_usage=token_usage,
             request_count=request_count,
             phase2b_llm_requests=phase2b_llm_requests,
@@ -1303,10 +1263,7 @@ class TwoPhaseLLMPipeline:
         list[dict[str, Any]],
     ]:
         resolved: list[LLMPhenotype] = []
-        prompt_tokens_total = 0
-        completion_tokens_total = 0
-        token_usage_total: dict[str, int] = {}
-        request_count_total = 0
+        accounting = RunAccounting()
         local_fallback_count = 0
         mapping_trace: list[dict[str, Any]] = []
         unresolved_groups: dict[MappingKey, list[dict[str, Any]]] = {}
@@ -1382,10 +1339,7 @@ class TwoPhaseLLMPipeline:
             batch_usage,
             batch_request_count,
         ) in batch_results:
-            request_count_total += batch_request_count
-            token_usage_total = _sum_usage_dicts(token_usage_total, batch_usage)
-            prompt_tokens_total += int(batch_usage.get("prompt_tokens", 0) or 0)
-            completion_tokens_total += int(batch_usage.get("completion_tokens", 0) or 0)
+            accounting.add(batch_usage, batch_request_count)
             selected_ids = self._select_candidate_ids(
                 mapping_response=mapping_response,
                 batch=prompt_batch,
@@ -1439,10 +1393,10 @@ class TwoPhaseLLMPipeline:
                     )
         return (
             resolved,
-            prompt_tokens_total,
-            completion_tokens_total,
-            token_usage_total,
-            request_count_total,
+            accounting.prompt_tokens,
+            accounting.completion_tokens,
+            accounting.token_usage,
+            accounting.request_count,
             local_fallback_count,
             mapping_trace,
         )
