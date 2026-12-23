@@ -103,3 +103,46 @@ def test_published_images_are_rebuilt_on_a_schedule() -> None:
         encoding="utf-8"
     )
     assert re.search(r"^  schedule:\n    - cron: ", text, re.MULTILINE)
+
+
+# Repository paths that the python filter in ci.yml does not cover (or not completely).
+_NON_PYTHON_FILES = re.compile(
+    r'(?:ROOT|parents\[\d\])\s*/\s*"'
+    r'(frontend|docs|README\.md|AGENTS\.md|setup_phentrieve\.sh|\.env[\w.]*|\.planning)"'
+)
+
+
+def test_policy_tests_run_when_no_python_file_changed() -> None:
+    """Otherwise a frontend or docs PR merges green and breaks main."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["policy-test"]
+    assert job["if"] == "needs.changes.outputs.python != 'true'"
+    assert "make test-policy" in [step.get("run") for step in job["steps"]]
+    assert "policy-test" in workflow["jobs"]["ci-summary"]["needs"]
+
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    block = re.search(r"^POLICY_TESTS := ((?:.*\\\n)+.*)$", makefile, re.MULTILINE)
+    assert block is not None
+    listed = set(re.findall(r"tests/\S+\.py", block.group(1)))
+    assert all(list(REPO_ROOT.glob(path)) for path in listed)
+
+    readers = {
+        str(path.relative_to(REPO_ROOT))
+        for path in (REPO_ROOT / "tests").rglob("test_*.py")
+        if _NON_PYTHON_FILES.search(path.read_text(encoding="utf-8"))
+    }
+    assert readers
+    assert readers <= listed, "add these to POLICY_TESTS in the Makefile"
+
+
+def test_pull_requests_test_the_oldest_supported_python() -> None:
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    floor = re.search(r'^requires-python = ">=(3\.\d+)', pyproject, re.MULTILINE)
+    assert floor is not None
+
+    match = re.search(r"python-versions: .*\|\| '(\[.*?\])' \}\}", ci)
+    assert match is not None
+    assert floor.group(1) in yaml.safe_load(match.group(1))
