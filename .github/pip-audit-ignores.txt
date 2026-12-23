@@ -21,3 +21,7 @@ CVE-2026-45833       2027-03-31  chromadb server cross-tenant authorization, nev
 PYSEC-2026-4403      2027-03-31  orjson <=3.13.0 (CVE-2026-111182), no patched release
 PYSEC-2026-4405      2027-03-31  orjson <=3.13.0 (CVE-2026-111189), no patched release
 PYSEC-2026-4406      2027-03-31  orjson <=3.13.0 (CVE-2026-120506), no patched release
+
+# pillow is pulled in by matplotlib. The crash needs an ImageMath divide or modulo on an
+# untrusted image; neither Phentrieve nor matplotlib calls ImageMath.
+CVE-2026-137940      2027-03-31  pillow <=13.0.0 ImageMath integer overflow, no patched release
