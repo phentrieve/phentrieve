@@ -93,6 +93,11 @@ def test_grounded_llm_pipeline_grouped_path_preserves_english_provenance():
             },
             {
                 "parsed": {
+                    "phenotypes": [],
+                }
+            },
+            {
+                "parsed": {
                     "phrase": "recurrent seizures",
                     "hpo_id": "HP:0001250",
                 }
