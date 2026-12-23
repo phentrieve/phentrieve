@@ -107,7 +107,16 @@ def test_provider_error_that_quotes_the_prompt_is_not_logged(monkeypatch, caplog
         raise httpx.ConnectError(f"cannot send {request_json}")
 
     assert _post_llm(monkeypatch, reject).status_code == 500
-    assert "error=ConnectError" in caplog.text
+    assert "error=ConnectError status=None" in caplog.text
+    assert CANARY not in caplog.text
+
+
+def test_rejected_request_is_logged_with_its_status_only(monkeypatch, caplog):
+    rejection = httpx.Response(
+        400, json={"error": CANARY}, request=httpx.Request("POST", "http://llm.invalid")
+    )
+    assert _post_llm(monkeypatch, lambda _request: rejection).status_code == 500
+    assert "error=HTTPStatusError status=400" in caplog.text
     assert CANARY not in caplog.text
 
 
