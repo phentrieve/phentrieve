@@ -90,3 +90,14 @@ def test_comparison_ignores_extraction_and_llm_runs_in_a_shared_root(tmp_path) -
     frame = compare_benchmark_summaries(summaries)
     assert list(frame["Model"]) == ["model-a"]
     assert list(frame["MRR (Dense)"]) == [0.8]
+
+
+def test_legacy_fallback_ignores_summaries_of_other_benchmarks(tmp_path) -> None:
+    write_json(
+        tmp_path / "a" / "extraction_summary.json", {"model": "a", "micro_f1": 1}
+    )
+    write_json(tmp_path / "b_summary.json", {"model": "b", "mrr_dense": 0.5})
+
+    summaries = load_benchmark_summaries(str(tmp_path))
+
+    assert [summary["model"] for summary in summaries] == ["b"]

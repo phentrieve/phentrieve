@@ -6,8 +6,11 @@ import logging
 import pytest
 
 from phentrieve.benchmark.data_loader import (
+    HPOIdentifierMap,
     _get_case_text,
     _validate_document_benchmark_payload,
+    canonicalize_document_gold,
+    load_benchmark_data,
     load_json_benchmark_data,
     load_phenobert_data,
     normalize_benchmark_assertion,
@@ -151,3 +154,62 @@ def test_load_phenobert_data_does_not_warn_for_other_dataset(tmp_path, caplog) -
 
     assert [doc["id"] for doc in payload["documents"]] == ["GeneReviews_1"]
     assert _incomplete_copy_warnings(caplog) == []
+
+
+def test_repeated_descriptions_become_distinct_reproducible_ids(tmp_path) -> None:
+    names = ["Seizure", "Fever", "Seizure", None, "Seizure [1]", "case_4"]
+    test_file = tmp_path / "cases.json"
+    test_file.write_text(
+        json.dumps(
+            [
+                {"description": n, "text": str(i), "expected_hpo_ids": ["HP:1"]}
+                for i, n in enumerate(names)
+            ]
+        )
+    )
+
+    ids = [d["id"] for d in load_json_benchmark_data(test_file)["documents"]]
+
+    assert len(set(ids)) == len(names)
+    # Unique descriptions are unchanged, so results of such files stay joinable.
+    assert ids[1] == "Fever"
+    assert ids[4] == "Seizure [1]"
+    assert ids[2] == "Seizure [3]"
+    assert ids == [d["id"] for d in load_json_benchmark_data(test_file)["documents"]]
+
+
+def test_repeated_explicit_document_ids_are_rejected(tmp_path) -> None:
+    document = {"id": "a", "text": "x", "gold_hpo_terms": []}
+    test_file = tmp_path / "cases.json"
+    test_file.write_text(json.dumps({"documents": [document, document]}))
+
+    with pytest.raises(ValueError, match="Duplicate loaded document IDs: a"):
+        load_benchmark_data(test_file)
+
+
+def test_canonicalized_gold_keeps_the_original_id() -> None:
+    identifiers = HPOIdentifierMap(
+        aliases={"HP:OLD": "HP:NEW"}, active_ids=frozenset({"HP:NEW"})
+    )
+    documents = [
+        {
+            "id": "a",
+            "gold_hpo_terms": [
+                {"id": "HP:OLD", "label": "x", "assertion": "ABSENT"},
+                {"id": "HP:GONE", "assertion": "PRESENT"},
+            ],
+        }
+    ]
+
+    converted, stats = canonicalize_document_gold(documents, identifiers)
+
+    first, second = converted[0]["gold_hpo_terms"]
+    assert first == {
+        "id": "HP:NEW",
+        "label": "x",
+        "assertion": "ABSENT",
+        "original_id": "HP:OLD",
+    }
+    assert second["id"] == "HP:GONE"
+    assert (stats["applied"], stats["remapped"], stats["missing"]) == (True, 1, 1)
+    assert documents[0]["gold_hpo_terms"][0]["id"] == "HP:OLD"
