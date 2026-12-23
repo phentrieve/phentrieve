@@ -68,6 +68,7 @@ import AnnotationActionPopover from './AnnotationActionPopover.vue';
 import HpoTermPickerDialog from './HpoTermPickerDialog.vue';
 import { useFullTextCuration } from '../composables/useFullTextCuration';
 import { summarizeDocumentQuery, countDocumentWords } from '../composables/useUserNoteAnnotations';
+import { normalizeFindingStatus } from '../utils/assertion';
 import { logService } from '../services/logService';
 
 const props = defineProps({
@@ -221,8 +222,8 @@ async function runRequery(text, { applyAssertion = false } = {}) {
     });
     if (seq !== requerySeq) return;
     dialogCandidates.value = results;
-    if (applyAssertion && (assertion === 'affirmed' || assertion === 'negated')) {
-      dialogAssertion.value = assertion;
+    if (applyAssertion && assertion) {
+      dialogAssertion.value = normalizeFindingStatus(assertion);
     }
   } catch (error) {
     if (error?.type === 'CANCELED' || controller.signal.aborted || seq !== requerySeq) {
@@ -243,23 +244,25 @@ async function runRequery(text, { applyAssertion = false } = {}) {
 
 function openDialog(mode, spanText, initialAssertion = 'affirmed') {
   dialogMode.value = mode;
-  dialogSpanText.value = spanText || '';
+  // A marked span can cross a line break of the note.
+  dialogSpanText.value = (spanText || '').replace(/\s+/g, ' ').trim();
   dialogAssertion.value = initialAssertion;
   dialogCandidates.value = [];
   dialogError.value = false;
   dialogOpen.value = true;
-  if (dialogSpanText.value.trim()) {
-    runRequery(dialogSpanText.value.trim(), { applyAssertion: mode === 'add' });
+  if (dialogSpanText.value) {
+    runRequery(dialogSpanText.value, { applyAssertion: mode === 'add' });
   }
 }
 
 function onChangeTerm() {
   closePopover();
-  const initialAssertion =
-    curation.annotationById(activeAnnotationId.value)?.status === 'negated'
-      ? 'negated'
-      : 'affirmed';
-  openDialog('replace', activeSpanText.value, initialAssertion);
+  // Correcting the term must not turn an uncertain or unassessed finding into a present one.
+  openDialog(
+    'replace',
+    activeSpanText.value,
+    normalizeFindingStatus(curation.annotationById(activeAnnotationId.value)?.status)
+  );
 }
 
 function onAnnotateSelection() {
@@ -283,13 +286,15 @@ function onAddToCollection() {
   closePopover();
   const ann = activeAnnotationId.value ? curation.annotationById(activeAnnotationId.value) : null;
   if (!ann) return;
+  // The finding, not the clicked mark: the note may report the term both ways.
+  const finding = curation.findings.value.find(({ hpo_id }) => hpo_id === ann.hpoId);
   emit('add-to-collection', {
-    hpo_id: ann.hpoId,
-    label: ann.label,
-    assertion_status: ann.status,
-    ...(Array.isArray(ann.modifiers) && ann.modifiers.length > 0
-      ? { modifiers: ann.modifiers }
-      : {}),
+    hpo_id: finding.hpo_id,
+    label: finding.label,
+    assertion_status: finding.status,
+    ...(finding.temporality ? { temporality: finding.temporality } : {}),
+    ...(finding.also_reported ? { also_reported: finding.also_reported } : {}),
+    ...(finding.modifiers ? { modifiers: finding.modifiers } : {}),
   });
 }
 

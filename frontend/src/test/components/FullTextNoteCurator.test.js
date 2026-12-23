@@ -107,6 +107,43 @@ describe('FullTextNoteCurator', () => {
     expect(useFullTextCurationStore().annotationsForTurn('t1')).toHaveLength(1);
   });
 
+  it.each([
+    ['present', 'affirmed'],
+    ['absent', 'negated'],
+    ['uncertain', 'uncertain'],
+    [undefined, 'unknown'],
+  ])('starts a term change of a %s finding as %s', async (status, expected) => {
+    const [term] = item.response.aggregated_hpo_terms;
+    const response = { ...item.response, aggregated_hpo_terms: [{ ...term, status }] };
+    const wrapper = mountCurator({ item: { id: 't1', response } });
+    const id = useFullTextCurationStore().annotationsForTurn('t1')[0].id;
+    ws(wrapper).vm.$emit('span-activate', { annotationIds: [id], rect: null, text: 'x' });
+    popover(wrapper).vm.$emit('change-term');
+    await flushPromises();
+
+    const assertion = dialog(wrapper).props('assertion');
+    expect(assertion).toBe(expected);
+    dialog(wrapper).vm.$emit('submit', { term: { hpo_id: 'HP:9', label: 'Z' }, assertion });
+    expect(useFullTextCurationStore().annotationsForTurn('t1')[0]).toMatchObject({
+      hpoId: 'HP:9',
+      status: expected,
+    });
+  });
+
+  it('takes over the detected assertion for a new annotation, uncertain included', async () => {
+    PhentrieveService.queryHpo.mockResolvedValueOnce({
+      query_assertion_status: 'uncertain',
+      results: [],
+    });
+    const wrapper = mountCurator();
+    ws(wrapper).vm.$emit('text-select', { text: 'She  has\nmicro', start: 0, end: 14, rect: null });
+    popover(wrapper).vm.$emit('annotate-selection');
+    await flushPromises();
+    expect(dialog(wrapper).props('assertion')).toBe('uncertain');
+    // Queried as one line, whatever the line breaks of the note.
+    expect(PhentrieveService.queryHpo.mock.calls[0][0].text).toBe('She has micro');
+  });
+
   it('change-term re-queries and replaces the term on submit', async () => {
     const wrapper = mountCurator();
     const store = useFullTextCurationStore();

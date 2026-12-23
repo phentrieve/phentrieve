@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 import * as components from 'vuetify/components';
@@ -68,6 +68,32 @@ describe('FullTextWorkspace annotated note', () => {
     expect(marks).toHaveLength(2);
     expect(marks[0].classes()).toContain('annotated-note-span--active');
     expect(marks[1].classes()).not.toContain('annotated-note-span--active');
+  });
+
+  it('reports a selection as the exact slice of the note, line breaks included', async () => {
+    const note = 'Findings\n\n  Severe muscle\nweakness. ';
+    const wrapper = mountWorkspace({
+      segments: [{ key: 'plain-0', text: note, highlighted: false }],
+    });
+    expect(wrapper.get('[data-testid="user-note-expanded"]').element.textContent).toBe(note);
+
+    const node = wrapper.get('[data-testid="user-note-expanded"] span span').element.firstChild;
+    const range = document.createRange();
+    range.setStart(node, 8);
+    range.setEnd(node, 34);
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => range,
+      // Browsers return the rendered text here, not the text of the DOM.
+      toString: () => 'Severe muscle weakness',
+    });
+    await wrapper.get('[data-testid="user-note-expanded"]').trigger('mouseup');
+    vi.restoreAllMocks();
+
+    const [selected] = wrapper.emitted('text-select')[0];
+    expect(selected.text).toBe('Severe muscle\nweakness');
+    expect(note.slice(selected.start, selected.end)).toBe(selected.text);
   });
 
   it('gives the expand/collapse toggle an accessible name', () => {

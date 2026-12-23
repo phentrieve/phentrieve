@@ -31,6 +31,16 @@
       >
         {{ assertionBadge.label }}
       </v-chip>
+      <v-chip
+        v-if="result.temporality === 'historical'"
+        size="x-small"
+        variant="outlined"
+        label
+        :class="{ 'ml-1': !compact }"
+        data-testid="historical-badge"
+      >
+        {{ $t('resultsDisplay.historical') }}
+      </v-chip>
       <slot name="badges" />
       <v-btn
         v-if="hasDetails"
@@ -40,11 +50,8 @@
         density="compact"
         data-testid="result-item-details-toggle"
         :class="{ 'ml-1': !compact }"
-        :aria-label="
-          detailsExpanded
-            ? $t('resultsDisplay.hideDetails', 'Hide details')
-            : $t('resultsDisplay.showDetails', 'Show details')
-        "
+        :aria-label="detailsLabel"
+        :title="detailsLabel"
         :aria-expanded="detailsExpanded ? 'true' : 'false'"
         @click.stop="detailsExpanded = !detailsExpanded"
       >
@@ -53,21 +60,6 @@
             detailsExpanded ? 'mdi-chevron-up' : compact ? 'mdi-chevron-down' : 'mdi-information'
           }}
         </v-icon>
-        <v-tooltip
-          activator="parent"
-          location="top"
-          :aria-label="
-            detailsExpanded
-              ? $t('resultsDisplay.hideDetails', 'Hide details')
-              : $t('resultsDisplay.showDetails', 'Show details')
-          "
-        >
-          {{
-            detailsExpanded
-              ? $t('resultsDisplay.hideDetails', 'Hide details')
-              : $t('resultsDisplay.showDetails', 'Show details')
-          }}
-        </v-tooltip>
       </v-btn>
     </template>
 
@@ -116,6 +108,7 @@
     </template>
 
     <template #details>
+      <ConflictNote :reports="result.also_reported" class="mb-1" />
       <v-expand-transition>
         <div
           v-if="detailsExpanded && hasDetails"
@@ -164,6 +157,7 @@ import { useI18n } from 'vue-i18n';
 import SimilarityScore from './SimilarityScore.vue';
 import PhenotypeCardRow from './PhenotypeCardRow.vue';
 import ModifierChips from './ModifierChips.vue';
+import ConflictNote from './ConflictNote.vue';
 import { markColourClass } from '../utils/markColours';
 
 const props = defineProps({
@@ -192,6 +186,10 @@ const hasDetails = computed(() => {
   );
 });
 
+const detailsLabel = computed(() =>
+  t(detailsExpanded.value ? 'resultsDisplay.hideDetails' : 'resultsDisplay.showDetails')
+);
+
 const assertionBadge = computed(() => {
   if (props.result.assertion_status === 'negated') {
     // Absent findings read as a neutral state, not as an error or warning (#570).
@@ -205,6 +203,11 @@ const assertionBadge = computed(() => {
 
   if (props.result.assertion_status === 'uncertain') {
     return { label: t('resultsDisplay.uncertain'), color: 'blue-grey', variant: 'tonal' };
+  }
+
+  // Without a badge a finding reads as present, so say when its status is not known.
+  if (props.result.assertion_status === 'unknown') {
+    return { label: t('resultsDisplay.unknown'), color: 'blue-grey', variant: 'outlined' };
   }
 
   return null;

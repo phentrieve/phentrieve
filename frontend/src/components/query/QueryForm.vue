@@ -17,56 +17,47 @@
         isTextProcessModeActive ? 'search-shell--text-process' : 'align-center',
       ]"
     >
+      <!-- One field for both modes: a single-line input would turn the line breaks of a
+           pasted note into spaces, and swapping elements would drop focus and caret. -->
       <v-textarea
-        v-if="isTextProcessModeActive"
         v-model="queryText"
         density="comfortable"
         variant="outlined"
-        hide-details="auto"
+        :hide-details="isTextProcessModeActive ? 'auto' : true"
         :persistent-hint="!compact"
-        class="search-input search-input--text-process ml-2 ml-sm-3 flex-grow-1"
-        :class="{
-          'search-input--compact': compact && !queryText,
-          'search-input--has-text': Boolean(queryText && queryText.trim()),
-        }"
+        class="search-input ml-2 ml-sm-3 flex-grow-1"
+        :class="[
+          isTextProcessModeActive ? 'search-input--text-process' : 'search-input--query',
+          {
+            'search-input--compact': isTextProcessModeActive && compact && !queryText,
+            'search-input--has-text': Boolean(queryText && queryText.trim()),
+          },
+        ]"
         :disabled="isLoading"
         bg-color="surface"
         color="primary"
-        :rows="compact && !queryText ? 1 : 3"
+        :rows="!isTextProcessModeActive || (compact && !queryText) ? 1 : 3"
         :max-rows="compact ? 6 : 12"
         auto-grow
         clearable
-        :placeholder="$t('queryInterface.form.notePlaceholder')"
-        :aria-label="textProcessInputLabel"
-        :aria-description="textProcessInputDescription"
+        :placeholder="
+          isTextProcessModeActive ? $t('queryInterface.form.notePlaceholder') : undefined
+        "
+        :aria-label="isTextProcessModeActive ? textProcessInputLabel : queryInputLabel"
+        :aria-description="
+          isTextProcessModeActive ? textProcessInputDescription : queryInputDescription
+        "
         :hint="$t('queryInterface.form.noteSubmitHint', { shortcut: noteShortcutLabel })"
-        @keydown.enter.ctrl.exact.prevent="canSubmit ? emitSubmit() : null"
-        @keydown.enter.meta.exact.prevent="canSubmit ? emitSubmit() : null"
+        @keydown.enter="onEnter"
       >
         <template #label>
-          <span class="text-high-emphasis">{{ $t('queryInterface.form.noteLabel') }}</span>
+          <span class="text-high-emphasis">{{
+            isTextProcessModeActive
+              ? $t('queryInterface.form.noteLabel')
+              : $t('queryInterface.form.queryLabel')
+          }}</span>
         </template>
       </v-textarea>
-      <v-text-field
-        v-else
-        ref="queryInput"
-        v-model="queryText"
-        density="comfortable"
-        variant="outlined"
-        hide-details
-        class="search-input search-input--query ml-2 ml-sm-3 flex-grow-1"
-        :disabled="isLoading"
-        bg-color="surface"
-        color="primary"
-        clearable
-        :aria-label="queryInputLabel"
-        :aria-description="queryInputDescription"
-        @keydown.enter.prevent="canSubmit ? emitSubmit() : null"
-      >
-        <template #label>
-          <span class="text-high-emphasis">{{ $t('queryInterface.form.queryLabel') }}</span>
-        </template>
-      </v-text-field>
 
       <div
         :class="[
@@ -193,6 +184,16 @@ export default {
     },
   },
   methods: {
+    // A query submits on Enter (Shift+Enter breaks the line); a note only on Ctrl/Cmd+Enter.
+    onEnter(event) {
+      if (event.isComposing) return;
+      const submits = this.isTextProcessModeActive
+        ? event.ctrlKey !== event.metaKey && !event.shiftKey && !event.altKey
+        : !event.shiftKey;
+      if (!submits) return;
+      event.preventDefault();
+      if (this.canSubmit) this.emitSubmit();
+    },
     emitSubmit() {
       this.$emit('submit');
     },
@@ -267,8 +268,9 @@ export default {
   padding-bottom: 8px;
 }
 
+/* The control height is what auto-grow sets. */
 .search-input--text-process :deep(.v-field__input) {
-  min-height: 88px;
+  min-height: max(88px, var(--v-input-control-height));
 }
 
 /* Empty full-text field in the sticky bar: one line until the user types. */
@@ -338,7 +340,7 @@ export default {
   }
 
   .search-input--text-process :deep(.v-field__input) {
-    min-height: 72px;
+    min-height: max(72px, var(--v-input-control-height));
   }
 
   .search-input--text-process :deep(.v-label) {

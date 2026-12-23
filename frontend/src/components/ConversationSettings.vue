@@ -8,7 +8,7 @@
  *
  * @component
  */
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConversationStore } from '../stores/conversation';
 
@@ -18,6 +18,48 @@ const conversationStore = useConversationStore();
 // Dialog state
 const settingsDialog = ref(false);
 const confirmClearDialog = ref(false);
+
+const MIN_HISTORY = 10;
+const MAX_HISTORY = 200;
+
+// History length being edited. Applying it can delete turns, so it is committed on
+// Enter, blur or the end of a drag, never while a number is half typed.
+const draftLength = ref(conversationStore.maxHistoryLength);
+const confirmTrimDialog = ref(false);
+const trimCount = computed(() =>
+  Math.max(0, conversationStore.conversationLength - Number(draftLength.value))
+);
+
+function resetDraft() {
+  draftLength.value = conversationStore.maxHistoryLength;
+}
+watch(() => conversationStore.maxHistoryLength, resetDraft);
+
+function commitLength() {
+  const value = Math.round(Number(draftLength.value));
+  if (confirmTrimDialog.value) return;
+  if (!value) {
+    resetDraft();
+    return;
+  }
+  draftLength.value = Math.min(MAX_HISTORY, Math.max(MIN_HISTORY, value));
+  if (draftLength.value === conversationStore.maxHistoryLength) return;
+  if (trimCount.value > 0) {
+    confirmTrimDialog.value = true;
+    return;
+  }
+  conversationStore.setMaxHistoryLength(draftLength.value);
+}
+
+function confirmTrim() {
+  conversationStore.setMaxHistoryLength(draftLength.value);
+  confirmTrimDialog.value = false;
+}
+
+function cancelTrim() {
+  confirmTrimDialog.value = false;
+  resetDraft();
+}
 
 /**
  * Computed storage size in human-readable format
@@ -75,26 +117,33 @@ function handleResetAll() {
               {{ t('conversationSettings.historyLength', 'Maximum History Length') }}
             </label>
             <v-slider
-              :model-value="conversationStore.maxHistoryLength"
-              :min="10"
-              :max="200"
+              :model-value="Number(draftLength)"
+              :min="MIN_HISTORY"
+              :max="MAX_HISTORY"
               :step="10"
               thumb-label="always"
               color="primary"
               hide-details
-              @update:model-value="conversationStore.setMaxHistoryLength"
+              data-testid="history-length-slider"
+              :aria-label="t('conversationSettings.historyLength', 'Maximum History Length')"
+              @update:model-value="draftLength = $event"
+              @end="commitLength"
+              @focusout="commitLength"
             >
               <template #append>
                 <v-text-field
-                  :model-value="conversationStore.maxHistoryLength"
+                  v-model="draftLength"
                   type="number"
                   style="width: 80px"
                   density="compact"
                   variant="outlined"
                   hide-details
-                  :min="10"
-                  :max="200"
-                  @update:model-value="(val) => conversationStore.setMaxHistoryLength(Number(val))"
+                  :min="MIN_HISTORY"
+                  :max="MAX_HISTORY"
+                  data-testid="history-length-input"
+                  :aria-label="t('conversationSettings.historyLength', 'Maximum History Length')"
+                  @keydown.enter="commitLength"
+                  @keydown.esc="resetDraft"
                 />
               </template>
             </v-slider>
@@ -162,6 +211,33 @@ function handleResetAll() {
           <v-spacer />
           <v-btn color="primary" variant="text" @click="settingsDialog = false">
             {{ t('conversationSettings.close', 'Close') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Confirmation before a shorter history deletes turns -->
+    <v-dialog v-model="confirmTrimDialog" max-width="400" persistent>
+      <v-card data-testid="confirm-trim">
+        <v-card-title class="d-flex align-center">
+          <v-icon color="error" class="mr-2">mdi-alert-circle</v-icon>
+          <span class="text-h6">{{ t('conversationSettings.confirmTrimTitle') }}</span>
+        </v-card-title>
+        <v-card-text>
+          {{ t('conversationSettings.confirmTrimMessage', { count: trimCount }, trimCount) }}
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" data-testid="confirm-trim-cancel" @click="cancelTrim">
+            {{ t('common.cancel', 'Cancel') }}
+          </v-btn>
+          <v-btn
+            color="error"
+            variant="flat"
+            data-testid="confirm-trim-delete"
+            @click="confirmTrim"
+          >
+            {{ t('common.delete', 'Delete') }}
           </v-btn>
         </v-card-actions>
       </v-card>

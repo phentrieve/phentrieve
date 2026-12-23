@@ -26,7 +26,7 @@
           target="_blank"
           rel="noopener noreferrer"
           class="phenotype-card-row__hpo-link phenotype-card-row__hpo-link--compact text-caption"
-          :title="`View ${hpoId} in HPO Browser`"
+          :title="$t('resultsDisplay.viewTermLink')"
           @click.stop
         >
           <span class="phenotype-card-row__hpo-id">{{ hpoId }}</span>
@@ -60,7 +60,7 @@
             target="_blank"
             rel="noopener noreferrer"
             class="phenotype-card-row__hpo-link text-caption"
-            :title="`View ${hpoId} in HPO Browser`"
+            :title="$t('resultsDisplay.viewTermLink')"
             @click.stop
           >
             <span class="phenotype-card-row__hpo-id">{{ hpoId }}</span>
@@ -181,7 +181,22 @@ function hpoTermUrl(hpoId) {
   font-size: 0.72rem !important;
 }
 
-.phenotype-card-row--compact .phenotype-card-row__actions {
+.phenotype-card-row--compact .phenotype-card-row__actions,
+.phenotype-card-row__compact-line :deep(.v-chip) {
   flex-shrink: 0;
+}
+
+/* On a phone the term takes its own line; next to the id, badges and score there would be
+   no room left for it. */
+@media (max-width: 599px) {
+  .phenotype-card-row__compact-line {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .phenotype-card-row__compact-label {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
 }
 </style>

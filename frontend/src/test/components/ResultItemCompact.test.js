@@ -101,6 +101,15 @@ describe('ResultItem negated badge (#570)', () => {
     expect(chip.classes()).toContain('v-chip--variant-outlined');
     expect(chip.classes().some((c) => c.includes('warning'))).toBe(false);
   });
+
+  it.each([
+    ['unknown', 'Unknown'],
+    ['affirmed', null],
+  ])('labels a finding of status %s as %s', (assertion_status, label) => {
+    const wrapper = mountItem({ hpo_id: 'HP:0001250', label: 'Seizure', assertion_status });
+    const chip = wrapper.find('.assertion-chip');
+    expect(chip.exists() ? chip.text() : null).toBe(label);
+  });
 });
 
 describe('ResultItem rank badge colour (#562)', () => {

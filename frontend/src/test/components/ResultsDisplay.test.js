@@ -48,6 +48,26 @@ describe('ResultsDisplay', () => {
     expect(serviceDebugSpy).not.toHaveBeenCalled();
   });
 
+  // Log entries are reactive state: writing one while rendering re-renders without end.
+  it.each([undefined, 'org/test-model'])('does not log while rendering model %s', async (model) => {
+    const { logService } = await import('../../services/logService');
+    const spies = ['debug', 'info', 'warn'].map((level) => vi.spyOn(logService, level));
+    const component = (await import('../../components/ResultsDisplay.vue')).default;
+
+    const wrapper = mount(component, {
+      props: {
+        responseData: {
+          model_used_for_retrieval: model,
+          results: [{ hpo_id: 'HP:0001250', label: 'Seizure', similarity: 0.9 }],
+        },
+      },
+      global: { plugins: [vuetify, i18n], stubs: { ResultItem: true } },
+    });
+
+    spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+    expect(wrapper.get('.model-name').text()).toBe(model ? 'Model: test-model' : 'Model:');
+  });
+
   it('shows the default error for text processing results without a valid turn id', async () => {
     const component = (await import('../../components/ResultsDisplay.vue')).default;
     const wrapper = mount(component, {

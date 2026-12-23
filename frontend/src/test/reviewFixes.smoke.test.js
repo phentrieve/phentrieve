@@ -12,11 +12,8 @@ import axios from 'axios';
 import en from '../locales/en.json';
 import de from '../locales/de.json';
 
-import {
-  isAffirmed,
-  normalizeAssertionStatus,
-  usePhenotypeCollection,
-} from '../composables/usePhenotypeCollection';
+import { usePhenotypeCollection } from '../composables/usePhenotypeCollection';
+import { isAffirmed, normalizeAssertionStatus } from '../utils/assertion';
 import {
   buildSegmentsFromAnnotations,
   computeSelectionOffsets,
@@ -519,7 +516,7 @@ describe('Review remediation smoke tests', () => {
       const wrapper = mount(QueryInterface, {
         global: {
           plugins: [pinia, vuetify, i18n],
-          stubs: { ResultsDisplay: true, ConversationSkeleton: true, 'v-navigation-drawer': true },
+          stubs: { ResultsDisplay: true, 'v-navigation-drawer': true },
           provide: {
             [routeLocationKey]: { query: {} },
             [routerKey]: { replace: vi.fn().mockResolvedValue(undefined) },

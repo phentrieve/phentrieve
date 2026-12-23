@@ -7,16 +7,120 @@
  * stay in sync. Curation survives reload via pinia-plugin-persistedstate.
  */
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { markRaw, ref } from 'vue';
 import { buildSegmentsFromAnnotations } from '../composables/useUserNoteAnnotations';
 import { applyMarkColours, assignMarkColours } from '../utils/markColours';
+import { createSyncedStorage, mergeById } from './syncedStorage';
 
 const MAX_UNDO = 50;
 const EMPTY_ANNOTATIONS = Object.freeze([]);
 
-function clone(value) {
-  return value == null ? value : JSON.parse(JSON.stringify(value));
+// Annotations are replaced as a list, never changed in place, so they need no deep reactivity.
+function snapshot(annotations) {
+  return markRaw(JSON.parse(JSON.stringify(annotations ?? [])));
 }
+
+function stripNoteText(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const cleaned = { ...item };
+    if ('text' in cleaned) cleaned.text = '';
+    if ('spanText' in cleaned) cleaned.spanText = '';
+    delete cleaned.evidence_text;
+    delete cleaned.qualifier_surface_text;
+    delete cleaned.negated_qualifier;
+    if (Array.isArray(cleaned.spans)) {
+      cleaned.spans = cleaned.spans.map((span) =>
+        span && typeof span === 'object' ? { ...span, text: '' } : span
+      );
+    }
+    if (Array.isArray(cleaned.modifiers)) {
+      cleaned.modifiers = cleaned.modifiers.map((mod) => {
+        if (!mod || typeof mod !== 'object') return mod;
+        const cleanedMod = { ...mod };
+        delete cleanedMod.evidence_text;
+        delete cleanedMod.qualifier_surface_text;
+        delete cleanedMod.negated_qualifier;
+        delete cleanedMod.segments;
+        return cleanedMod;
+      });
+    }
+    return cleaned;
+  });
+}
+
+// Stored annotations carry no note text. Where this tab still has it, keep it: marks are
+// only drawn when the text of their span is known.
+function restoreNoteText(list, known) {
+  const byId = new Map(known.map((annotation) => [annotation.id, annotation]));
+  return markRaw(
+    list.map((annotation) => {
+      const mine = byId.get(annotation.id);
+      if (!mine) return annotation;
+      const spans = annotation.spans?.map(
+        (span) =>
+          mine.spans?.find(({ start, end }) => start === span.start && end === span.end) ?? span
+      );
+      return {
+        ...annotation,
+        spans,
+        ...(annotation.modifiers && mine.modifiers ? { modifiers: mine.modifiers } : {}),
+      };
+    })
+  );
+}
+
+function adoptTurn(stored, mine) {
+  const known = mine ? [...mine.annotations, ...mine.seed] : [];
+  return {
+    seeded: Boolean(stored.seeded),
+    seed: restoreNoteText(stored.seed ?? [], known),
+    annotations: restoreNoteText(stored.annotations ?? [], known),
+    undoStack: mine?.undoStack ?? [],
+  };
+}
+
+const curationStorage = createSyncedStorage({
+  key: 'phentrieve-fulltext-curation',
+  delay: 500,
+  // Omits undoStack (session-only, up to 50 deep) and raw note span text, while
+  // preserving `seeded` so hydrated edits are not overwritten on reload.
+  serialize: ({ turns, seq }) =>
+    JSON.stringify({
+      turns: Object.fromEntries(
+        Object.entries(turns).map(([turnId, turn]) => [
+          turnId,
+          {
+            seeded: Boolean(turn.seeded),
+            seed: stripNoteText(turn.seed),
+            annotations: stripNoteText(turn.annotations),
+            undoStack: [],
+          },
+        ])
+      ),
+      seq,
+    }),
+  merge(store, { base, local, remote }) {
+    const edited = (turn) =>
+      JSON.stringify(stripNoteText(turn.annotations)) !== JSON.stringify(stripNoteText(turn.seed));
+    store.seq = Math.max(store.seq, remote.seq ?? 0);
+    store.turns = Object.fromEntries(
+      mergeById({
+        base: Object.entries(base.turns ?? {}),
+        local: Object.entries(local.turns),
+        live: Object.entries(store.turns),
+        remote: Object.entries(remote.turns ?? {}),
+        idOf: ([turnId]) => turnId,
+        adopt: ([turnId, stored], mine) => [turnId, adoptTurn(stored, mine?.[1])],
+        combine: ([turnId, mine], [, stored]) => [
+          turnId,
+          edited(mine) ? mine : adoptTurn(stored, mine),
+        ],
+      })
+    );
+  },
+});
 
 export const useFullTextCurationStore = defineStore(
   'fullTextCuration',
@@ -44,15 +148,15 @@ export const useFullTextCurationStore = defineStore(
     }
 
     function pushUndo(turn) {
-      turn.undoStack.push(clone(turn.annotations));
+      turn.undoStack.push(turn.annotations);
       if (turn.undoStack.length > MAX_UNDO) turn.undoStack.shift();
     }
 
     function seedTurn(turnId, annotations) {
       const turn = ensure(turnId);
       if (turn.seeded) return;
-      turn.seed = clone(annotations) || [];
-      turn.annotations = clone(annotations) || [];
+      turn.seed = snapshot(annotations);
+      turn.annotations = snapshot(annotations);
       turn.seeded = true;
     }
 
@@ -79,45 +183,47 @@ export const useFullTextCurationStore = defineStore(
     function removeAnnotation(turnId, id) {
       const turn = ensure(turnId);
       pushUndo(turn);
-      turn.annotations = turn.annotations.filter((a) => a.id !== id);
+      turn.annotations = markRaw(turn.annotations.filter((a) => a.id !== id));
     }
 
     function replaceTerm(turnId, id, term) {
       const turn = ensure(turnId);
       pushUndo(turn);
-      turn.annotations = turn.annotations.map((a) => {
-        if (a.id !== id) return a;
-        const replacedFrom = a.replacedFrom || { hpoId: a.hpoId, label: a.label };
-        const next = {
-          ...a,
-          hpoId: term.hpoId,
-          label: term.label,
-          status: term.status || a.status,
-          origin: 'manual',
-          replacedFrom,
-        };
-        delete next.modifiers;
-        delete next.warnings;
-        return next;
-      });
+      turn.annotations = markRaw(
+        turn.annotations.map((a) => {
+          if (a.id !== id) return a;
+          const replacedFrom = a.replacedFrom || { hpoId: a.hpoId, label: a.label };
+          const next = {
+            ...a,
+            hpoId: term.hpoId,
+            label: term.label,
+            status: term.status || a.status,
+            origin: 'manual',
+            replacedFrom,
+          };
+          delete next.modifiers;
+          delete next.warnings;
+          return next;
+        })
+      );
     }
 
     function addManual(turnId, span, term) {
       const turn = ensure(turnId);
       pushUndo(turn);
       seq.value += 1;
-      turn.annotations = [
+      turn.annotations = markRaw([
         ...turn.annotations,
         {
           id: `manual-${term.hpoId}-${seq.value}`,
           hpoId: term.hpoId,
           label: term.label,
           status: term.status || 'affirmed',
-          spans: [clone(span)],
+          spans: [{ ...span }],
           origin: 'manual',
           confidence: null,
         },
-      ];
+      ]);
     }
 
     function revert(turnId, id) {
@@ -125,7 +231,7 @@ export const useFullTextCurationStore = defineStore(
       const original = turn.seed.find((a) => a.id === id);
       if (!original) return;
       pushUndo(turn);
-      turn.annotations = turn.annotations.map((a) => (a.id === id ? clone(original) : a));
+      turn.annotations = markRaw(turn.annotations.map((a) => (a.id === id ? original : a)));
     }
 
     function undo(turnId) {
@@ -180,57 +286,15 @@ export const useFullTextCurationStore = defineStore(
   },
   {
     persist: {
-      key: 'phentrieve-fulltext-curation',
-      storage: localStorage,
+      ...curationStorage.options,
       pick: ['turns', 'seq'],
-      serializer: {
-        serialize: (state) => {
-          const sanitizedTurns = {};
-          const rawTurns = state?.turns && typeof state.turns === 'object' ? state.turns : {};
-          for (const [turnId, turn] of Object.entries(rawTurns)) {
-            if (!turn || typeof turn !== 'object') continue;
-            const stripSpanText = (list) =>
-              Array.isArray(list)
-                ? list.map((item) => {
-                    if (!item || typeof item !== 'object') return item;
-                    const cleaned = { ...item };
-                    if ('text' in cleaned) cleaned.text = '';
-                    if ('spanText' in cleaned) cleaned.spanText = '';
-                    delete cleaned.evidence_text;
-                    delete cleaned.qualifier_surface_text;
-                    delete cleaned.negated_qualifier;
-                    if (Array.isArray(cleaned.spans)) {
-                      cleaned.spans = cleaned.spans.map((span) =>
-                        span && typeof span === 'object' ? { ...span, text: '' } : span
-                      );
-                    }
-                    if (Array.isArray(cleaned.modifiers)) {
-                      cleaned.modifiers = cleaned.modifiers.map((mod) => {
-                        if (!mod || typeof mod !== 'object') return mod;
-                        const cleanedMod = { ...mod };
-                        delete cleanedMod.evidence_text;
-                        delete cleanedMod.qualifier_surface_text;
-                        delete cleanedMod.negated_qualifier;
-                        delete cleanedMod.segments;
-                        return cleanedMod;
-                      });
-                    }
-                    return cleaned;
-                  })
-                : [];
-            // Omit undoStack (session-only, up to 50 deep) and raw note span text,
-            // while preserving `seeded` so hydrated edits are not overwritten on reload.
-            // eslint-disable-next-line security/detect-object-injection
-            sanitizedTurns[turnId] = {
-              seeded: Boolean(turn.seeded),
-              seed: stripSpanText(turn.seed),
-              annotations: stripSpanText(turn.annotations),
-              undoStack: [],
-            };
-          }
-          return JSON.stringify({ turns: sanitizedTurns, seq: state?.seq ?? 0 });
-        },
-        deserialize: (raw) => JSON.parse(raw),
+      beforeHydrate: ({ store }) => curationStorage.attach(store),
+      afterHydrate: ({ store }) => {
+        store.turns = Object.fromEntries(
+          Object.entries(store.turns)
+            .filter(([, turn]) => turn && typeof turn === 'object')
+            .map(([turnId, turn]) => [turnId, adoptTurn(turn)])
+        );
       },
     },
   }

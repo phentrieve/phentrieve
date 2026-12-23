@@ -63,7 +63,7 @@
           :key="`${result.hpo_id}-${index}`"
           :result="result"
           :rank="index + 1"
-          :is-collected="collectedPhenotypeIds.has(result.hpo_id)"
+          :is-collected="isCollected(result.hpo_id)"
           @add-to-collection="
             addToCollection($event, responseData.query_assertion_status || 'affirmed')
           "
@@ -137,7 +137,7 @@
 import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
 import { useAuthStore } from '../stores/auth';
-import { normalizeAssertionStatus } from '../composables/usePhenotypeCollection';
+import { coversReports, normalizeAssertionStatus } from '../utils/assertion';
 
 export default {
   name: 'ResultsDisplay',
@@ -169,16 +169,9 @@ export default {
     },
   },
   emits: ['add-to-collection'],
-  data() {
-    return {
-      modelNameCache: new Map(), // Cache for formatted model names (performance optimization)
-    };
-  },
   computed: {
-    // Create a Set of collected phenotype IDs for O(1) lookup performance
-    // This prevents reactive dependency issues when checking collection status in templates
-    collectedPhenotypeIds() {
-      return new Set(this.collectedPhenotypes.map((item) => item.hpo_id));
+    collectedById() {
+      return new Map(this.collectedPhenotypes.map((item) => [item.hpo_id, item]));
     },
     processedChunks() {
       return this.responseData?.processed_chunks ?? [];
@@ -219,6 +212,11 @@ export default {
     },
   },
   methods: {
+    isCollected(hpoId) {
+      return coversReports(this.collectedById.get(hpoId), {
+        assertion_status: this.responseData?.query_assertion_status,
+      });
+    },
     openAuthDialog() {
       window.dispatchEvent(new CustomEvent('phentrieve:open-auth', { detail: { mode: 'login' } }));
     },
@@ -251,35 +249,11 @@ export default {
 
       this.$emit('add-to-collection', normalizedPhenotype);
     },
+    // Called from the template: no logging and no state here, both would re-render it.
     displayModelName(name) {
-      // Check cache first (performance optimization - prevents excessive re-computation)
-      if (this.modelNameCache.has(name)) {
-        return this.modelNameCache.get(name);
-      }
-
-      logService.debug('Formatting model name for display', { originalName: name });
-      // Format model names to be more display-friendly on mobile
-      if (!name) {
-        logService.warn('Empty model name received');
-        return '';
-      }
-
-      let formatted;
-      // For typical model paths like org/model-name
-      if (name.includes('/')) {
-        const parts = name.split('/');
-        formatted = parts[parts.length - 1]; // Return just the model name without organization
-      }
-      // Shorten long model names for mobile display
-      else if (name.length > 25) {
-        formatted = name.substring(0, 22) + '...';
-      } else {
-        formatted = name;
-      }
-
-      // Cache the result
-      this.modelNameCache.set(name, formatted);
-      return formatted;
+      if (!name) return '';
+      if (name.includes('/')) return name.split('/').pop();
+      return name.length > 25 ? `${name.substring(0, 22)}...` : name;
     },
   },
 };

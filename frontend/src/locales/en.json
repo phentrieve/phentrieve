@@ -3,10 +3,8 @@
     "auto": "Auto-detect",
     "cancel": "Cancel",
     "delete": "Delete",
-    "reset": "Reset",
     "close": "Close",
-    "dismiss": "Dismiss",
-    "unknown": "Unknown"
+    "dismiss": "Dismiss"
   },
   "conversationSettings": {
     "tooltip": "Conversation settings",
@@ -20,7 +18,9 @@
     "clearAll": "Clear all",
     "close": "Close",
     "confirmClearTitle": "Clear all data?",
-    "confirmClearMessage": "This will permanently delete all conversation history and collected phenotypes. This action cannot be undone."
+    "confirmClearMessage": "This will permanently delete all conversation history and collected phenotypes. This action cannot be undone.",
+    "confirmTrimTitle": "Delete older entries?",
+    "confirmTrimMessage": "The shorter history permanently deletes the oldest entry and its annotations. Collected phenotypes are kept. | The shorter history permanently deletes the {count} oldest entries and their annotations. Collected phenotypes are kept."
   },
   "home": {
     "logoAlt": "Phentrieve logo - reset the application",
@@ -30,27 +30,18 @@
     "resetConfirm": "Reset",
     "resetTooltip": "Start over: clear the conversation and collected phenotypes"
   },
-  "models": {
-    "biolord": "BioLORD 2023-M"
-  },
   "app": {
     "footer": {
-      "homeTooltip": "Go to home",
       "theme": {
         "system": "Theme: follows system. Click for light",
         "light": "Theme: light. Click for dark",
         "dark": "Theme: dark. Click to follow system"
       },
-      "disclaimer": "Disclaimer",
       "disclaimerTooltip": "View important disclaimer and usage information",
       "disclaimerAcknowledgedTooltip": "Acknowledged on {date}",
-      "tutorial": "Tutorial",
       "tutorialTooltip": "View guided tutorial",
-      "faq": "FAQ",
       "faqTooltip": "View frequently asked questions",
-      "logs": "Logs",
       "logsTooltip": "View application logs and debug information",
-      "copyright": "© {year} Phentrieve",
       "githubTooltip": "View source code on GitHub",
       "docsTooltip": "View project documentation",
       "licenseTooltip": "View project license",
@@ -84,40 +75,10 @@
   },
   "queryInterface": {
     "textNotStored": "The note is not shown again after a reload. Excerpts of it stay in this browser with the results until you reset the conversation.",
-    "title": "Phentrieve",
-    "subtitle": "HPO term mapping for research phenotype text",
     "welcomeText": "Phentrieve is an AI-powered research tool that maps phenotype text to standardized Human Phenotype Ontology (HPO) terms for research annotation and knowledge discovery.",
-    "queryModeLabel": "Query mode",
-    "documentModeLabel": "Full-text mode",
     "modeSwitch": {
       "autoFullTextNotice": "Switched to full-text mode for longer research text"
     },
-    "inputLabel": "Enter research text description",
-    "examples": {
-      "title": "Examples",
-      "loadExample": "Load example",
-      "example1": "The research note describes short stature, recurrent fractures, and blue sclerae.",
-      "example2": "The research summary mentions facial dysmorphism with hypertelorism, downslanting palpebral fissures, low-set ears, congenital heart defects, and developmental delay."
-    },
-    "formLabel": "Research subject metadata (optional)",
-    "idLabel": "Subject ID",
-    "sexLabel": "Sex",
-    "dobLabel": "Date of birth",
-    "sexOptions": {
-      "male": "Male",
-      "female": "Female",
-      "other": "Other",
-      "unknown": "Unknown"
-    },
-    "analyzeButton": "Analyze text",
-    "clearButton": "Clear",
-    "copyButton": "Copy HPO terms",
-    "exportButton": "Export as Phenopacket",
-    "processingMessage": "Processing...",
-    "noInputError": "Enter some text to analyze.",
-    "copySuccess": "HPO terms copied to clipboard",
-    "exportSuccess": "Phenopacket copied to clipboard",
-    "error": "Error: {message}",
     "piiReview": {
       "title": "Possible identifiers detected",
       "description": "Phentrieve found possible personal identifiers in this text. Ticked items are replaced by a placeholder in your browser before the text is sent. Untick anything that is not an identifier.",
@@ -155,11 +116,8 @@
       "exportText": "Export as text",
       "exportError": "Could not export the Phenopacket. Please try again.",
       "clear": "Clear collection",
-      "assertionToggle": "Toggle assertion status",
       "assertionStatus": {
         "affirmed": "Affirmed",
-        "present": "Present",
-        "absent": "Absent",
         "negated": "Negated",
         "uncertain": "Uncertain",
         "unknown": "Unknown"
@@ -211,15 +169,9 @@
       "splitThreshold": "Split threshold",
       "minSegmentLength": "Minimum segment length",
       "numResultsPerChunk": "Results per chunk",
-      "topTermPerChunk": "Keep only the top HPO term per chunk",
-      "strategies": {
-        "sliding_window_punct_cleaned": "Sliding window + punctuation + cleaner",
-        "sliding_window_punct_conj_cleaned": "Sliding window + punctuation + conjunctions + cleaner"
-      }
+      "topTermPerChunk": "Keep only the top HPO term per chunk"
     },
     "tooltips": {
-      "advancedOptions": "Configure advanced search settings",
-      "phenotypeCollection": "View and manage collected phenotypes",
       "embeddingModel": "Select the AI model used for embedding text",
       "similarityThreshold": "Set the minimum similarity score required for results",
       "includeDetails": "Include HPO term definitions and synonyms in search results (limited to 20 results)",
@@ -277,13 +229,17 @@
       "otherFindings": "Other people",
       "relatedFindingsHint": "Not patient findings, and not included in Add all.",
       "relatedFindingAbsent": "Absent"
+    },
+    "turn": {
+      "expand": "Show this entry",
+      "collapse": "Collapse this entry",
+      "failed": "Failed",
+      "results": "{count} terms | {count} term | {count} terms"
     }
   },
   "annotatedDocumentPane": {
     "actions": {
       "title": "Annotation tools",
-      "inspect": "Inspect",
-      "addToCase": "Add to case",
       "changeTerm": "Change term",
       "removeAnnotation": "Remove annotation",
       "annotateSelection": "Annotate selection",
@@ -295,7 +251,6 @@
       "action": "Undo"
     },
     "origin": {
-      "auto": "Auto",
       "manual": "Manual"
     },
     "spanAriaLabel": "Edit annotation: {label}",
@@ -317,18 +272,10 @@
     "cancel": "Cancel",
     "empty": "No matching HPO terms found",
     "loading": "Searching…",
-    "scoreLabel": "Score"
+    "scoreLabel": "Score",
+    "assertionUncertain": "Uncertain"
   },
   "resultsDisplay": {
-    "title": "Extracted HPO terms",
-    "termCountLabel": "{count} terms found",
-    "noResultsMessage": "No HPO terms found. Try rephrasing the text or lowering the similarity threshold.",
-    "termIdHeader": "HPO ID",
-    "termNameHeader": "Term name",
-    "confidenceHeader": "Confidence",
-    "actionsHeader": "Actions",
-    "removeTermTooltip": "Remove this term",
-    "confidenceTooltip": "Confidence score: {score}",
     "viewTermLink": "View on HPO website",
     "similarityLabel": "Similarity score",
     "confidenceLabel": "Confidence score",
@@ -363,37 +310,12 @@
     "modifiersLabel": "Modifiers",
     "warningsLabel": "Extraction warnings",
     "defaultError": "An error occurred while processing your request. Please try again.",
-    "confidenceScoreTooltip": "Confidence score: {score}",
-    "sourceChunksTooltip": "Found in {count} text chunks",
-    "maxScoreTooltip": "Highest confidence: {score}",
-    "topEvidenceTooltip": "Best evidence in chunk #{id}",
     "textProcess": {
-      "title": "Full-text analysis",
-      "chunksTitle": "Processed chunks and per-chunk HPO terms",
-      "aggregatedTitle": "Aggregated document phenotypes",
-      "chunksLabel": "Chunks",
-      "strategyLabel": "Strategy",
-      "chunkLabel": "Chunk",
-      "chunkHPOTerms": "HPO terms identified in this chunk:",
-      "noChunkHPOTerms": "No HPO terms were identified for this chunk.",
-      "hpoInChunkTitle": "HPO terms found in this chunk:",
-      "noChunkHPOTermsMatched": "No HPO terms met the retrieval threshold for this specific chunk.",
-      "avgConfidenceTooltip": "Average confidence score from all evidence chunks",
-      "maxScoreTooltip": "Highest score in a single chunk",
-      "evidenceFromChunksShort": "Chunks:",
-      "hitsText": "hits",
-      "evidenceCountTooltip": "Number of chunks providing evidence",
-      "evidenceTooltip": "Source chunks. Click to see top evidence chunk.",
-      "confidenceTooltip": "Average confidence score from all evidence chunks",
-      "sourceChunks": "Source chunks",
-      "topEvidence": "Top evidence",
-      "llmLimitedNotice": "Limited production demo: {quotaLimit} LLM analyses per day.",
-      "noChunksProcessed": "No text chunks were processed.",
-      "noAggregatedTerms": "No aggregated HPO terms found.",
-      "strategyUnknown": "Unknown strategy",
-      "assertionDetail": "Assertion method:",
-      "finalStatus": "Final status:"
-    }
+      "noChunksProcessed": "No text chunks were processed."
+    },
+    "current": "Current",
+    "historical": "Historical",
+    "conflictingReports": "Conflicting reports. Also reported as: {reports}"
   },
   "errors": {
     "api": {
@@ -402,11 +324,9 @@
       "clientSide": "An error occurred while {context}. Please try again.",
       "badRequest": "The server could not process this request. Check your input and try again. (Status: {status})",
       "validation": "The input was rejected. Check it and note the size limits: 50,000 characters for full text, 10,000 for a single query. (Status: {status})",
-      "badRequestModel": "The selected model is invalid or not supported. Select a different model in Settings and try again. (Status: {status})",
       "unauthorized": "You need to sign in to do this. Sign in and try again. (Status: {status})",
       "forbidden": "You do not have permission to access this resource. (Status: {status})",
       "notFound": "The requested resource could not be found. (Status: {status})",
-      "notFoundModel": "The selected model is not available on the server. Select a different model in Settings and try again. (Status: {status})",
       "serverError": "A server error occurred. Please try again later. (Status: {status})",
       "serviceUnavailable": "The service is temporarily unavailable. Please try again later. (Status: {status})",
       "llmQuotaExceeded": "You have reached today's limit for LLM full-text analysis. Try again tomorrow, or switch the extraction backend to Standard in Settings.",
@@ -422,9 +342,7 @@
     "emptyLogsMessage": "No logs to display",
     "searchPlaceholder": "Search logs",
     "logLevels": "Log levels",
-    "timestamp": "Timestamp",
     "level": "Level",
-    "message": "Message",
     "details": "Details",
     "stats": {
       "received": "Received",
@@ -436,7 +354,8 @@
       "description": "Set the maximum number of log entries to keep in memory. When the limit is reached, the oldest entries are removed first.",
       "cancel": "Cancel",
       "save": "Save"
-    }
+    },
+    "downloadButton": "Download logs"
   },
   "languageSwitcher": {
     "label": "Language"
@@ -479,10 +398,6 @@
       "previous": "Previous",
       "skip": "Skip tour",
       "finish": "Finish tour"
-    },
-    "tooltips": {
-      "startTour": "Start guided tour",
-      "restartTour": "Restart tour"
     }
   },
   "faq": {
@@ -653,5 +568,9 @@
       "summary": "Top {shown} of {total} · HPO {hpo} · MONDO {mondo}",
       "attribution": "Sources: Human Phenotype Ontology · Orphanet (CC BY 4.0, modified: merged with OMIM annotations) · MONDO (CC BY 4.0) · OMIM"
     }
+  },
+  "storageWarning": {
+    "title": "Not saved: the browser storage is full or blocked",
+    "text": "Recent results or collected phenotypes will be lost when you reload or close this page. Export your collection, or delete older entries in the conversation settings."
   }
 }
