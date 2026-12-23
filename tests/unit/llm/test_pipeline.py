@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 import phentrieve.llm.pipeline as pipeline_module
+from phentrieve.llm import finding_guard
 from phentrieve.llm.prompts.loader import (
     PromptTemplate,
     get_batch_mapping_prompt,
@@ -4608,7 +4609,7 @@ def _run_with_fifty_candidates(**pipeline_kwargs):
     )
     # The placeholder IDs collide with real root terms when local HPO data exists.
     with patch.object(
-        pipeline_module, "is_non_phenotypic_abnormality", return_value=False
+        finding_guard, "is_non_phenotypic_abnormality", return_value=False
     ):
         result = pipeline.run(
             text="term-a",
@@ -4736,7 +4737,7 @@ def test_phase2b_cancels_queued_batches_and_preserves_completed_and_phase1_usage
     )
     with (
         patch.object(
-            pipeline_module, "is_non_phenotypic_abnormality", return_value=False
+            finding_guard, "is_non_phenotypic_abnormality", return_value=False
         ),
         pytest.raises(LLMPipelinePhaseError) as exc_info,
     ):

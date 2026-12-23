@@ -12,6 +12,7 @@ import pytest
 
 import phentrieve.llm.ontology_guard as ontology_guard
 from phentrieve.llm.evidence_offsets import EvidenceLocator, carve_modifier_span
+from phentrieve.llm.finding_guard import apply_ontology_guard
 from phentrieve.llm.modifier_spans import (
     attach_converted_modifier_finding,
     reconcile_post_dedup_spans,
@@ -763,7 +764,7 @@ def test_modifier_mapped_as_finding_converted_when_unambiguous_and_dropped_when_
     )
 
     stats: dict[str, int] = {}
-    *guarded_lists, dropped = TwoPhaseLLMPipeline._apply_ontology_guard(
+    *guarded_lists, dropped = apply_ontology_guard(
         [finding, mod_as_finding],
         [],
         [],
@@ -800,7 +801,7 @@ def test_modifier_mapped_as_finding_converted_when_unambiguous_and_dropped_when_
     finding_plain = finding.model_copy(deep=True)
     finding_plain.modifiers = []
     stats_ambig: dict[str, int] = {}
-    *guarded_ambig_lists, dropped_ambig = TwoPhaseLLMPipeline._apply_ontology_guard(
+    *guarded_ambig_lists, dropped_ambig = apply_ontology_guard(
         [finding_plain, second_finding, mod_as_finding],
         [],
         [],
