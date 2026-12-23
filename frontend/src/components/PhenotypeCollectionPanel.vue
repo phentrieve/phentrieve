@@ -62,7 +62,7 @@
       <v-divider />
 
       <!-- On small screens the open panel covers the one of the page -->
-      <StorageWarning />
+      <StorageWarning v-if="$vuetify.display.smAndDown" />
 
       <v-list v-if="phenotypes.length > 0" class="pt-0">
         <v-list-subheader>

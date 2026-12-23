@@ -8,13 +8,25 @@
  * @module stores/syncedStorage
  */
 
-import { computed, reactive } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
 const adapters = [];
 const failedKeys = reactive(new Set());
 
 /** True while some state could not be written, i.e. would be lost on reload. */
 export const storageFailed = computed(() => failedKeys.size > 0);
+
+const failedWrites = ref(0);
+const dismissedAt = ref(0);
+
+/** Whether to warn: a dismissed warning comes back as soon as another write fails. */
+export const storageWarningVisible = computed(
+  () => storageFailed.value && failedWrites.value > dismissedAt.value
+);
+
+export function dismissStorageWarning() {
+  dismissedAt.value = failedWrites.value;
+}
 
 function parse(raw) {
   try {
@@ -32,6 +44,9 @@ function read(key) {
   }
 }
 
+/** The parsed content of an entry, or null. */
+export const readStored = (key) => parse(read(key));
+
 /**
  * @param {Object} options
  * @param {string} options.key localStorage key
@@ -39,9 +54,10 @@ function read(key) {
  * @param {Function} options.serialize (state) => string, called only when writing
  * @param {Function} options.merge (store, { base, local, remote }) applies what another
  *   tab stored. All three are parsed snapshots: `base` is the last one this tab read or
- *   wrote, `local` its present state.
- * @returns {{ attach: Function, flush: Function, options: Object }} `options` belongs in
- *   the `persist` config of the store; call `attach(store)` from `beforeHydrate`
+ *   wrote, `local` its present state. It returns true to have the result written back.
+ * @returns {{ attach: Function, flush: Function, save: Function, isSaved: Function,
+ *   options: Object }} `options` belongs in the `persist` config of the store; call
+ *   `attach(store)` from `beforeHydrate`
  */
 export function createSyncedStorage({ key, delay = 0, serialize, merge }) {
   let store = null;
@@ -52,13 +68,19 @@ export function createSyncedStorage({ key, delay = 0, serialize, merge }) {
 
   function mergeRemote(raw) {
     const remote = parse(raw);
-    if (raw === syncedRaw || !remote) return;
-    merge(store, {
-      base: parse(syncedRaw) ?? {},
-      local: parse(serialize(store.$state)),
-      remote,
-    });
+    if (raw === syncedRaw || !remote) return false;
+    const base = parse(syncedRaw) ?? {};
+    // Before merging, which may save other entries and so get back here
     syncedRaw = raw;
+    const writeBack = merge(store, { base, local: parse(serialize(store.$state)), remote });
+    if (writeBack) syncedText = null;
+    return Boolean(writeBack);
+  }
+
+  function save() {
+    pending = true;
+    if (delay === 0) flush();
+    else if (!timer) timer = setTimeout(flush, delay);
   }
 
   function flush() {
@@ -73,6 +95,7 @@ export function createSyncedStorage({ key, delay = 0, serialize, merge }) {
         localStorage.setItem(key, text);
       } catch {
         failedKeys.add(key); // `pending` stays set, so the next successful write retries
+        failedWrites.value += 1;
         return;
       }
       syncedRaw = text;
@@ -86,14 +109,16 @@ export function createSyncedStorage({ key, delay = 0, serialize, merge }) {
 
   function onRemoteChange() {
     if (!store) return;
-    mergeRemote(read(key));
+    if (mergeRemote(read(key))) save();
     // With unsaved changes the merged state is written with them; otherwise it is in sync.
-    if (!pending) syncedText = serialize(store.$state);
+    else if (!pending) syncedText = serialize(store.$state);
   }
 
   const adapter = {
     key,
     flush,
+    save,
+    isSaved: () => !pending,
     onRemoteChange,
     attach(target) {
       store = target;
@@ -117,11 +142,7 @@ export function createSyncedStorage({ key, delay = 0, serialize, merge }) {
           syncedRaw = read(key);
           return parse(syncedRaw);
         },
-        setItem() {
-          pending = true;
-          if (delay === 0) flush();
-          else if (!timer) timer = setTimeout(flush, delay);
-        },
+        setItem: save,
       },
     },
   };

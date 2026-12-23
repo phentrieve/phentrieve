@@ -316,6 +316,7 @@ function assertionFields(term) {
     assertion_status: term.status,
     ...(term.temporality ? { temporality: term.temporality } : {}),
     ...(term.also_reported ? { also_reported: term.also_reported } : {}),
+    ...(term.origin === 'manual' ? { assertion_set_by_user: true } : {}),
   };
 }
 

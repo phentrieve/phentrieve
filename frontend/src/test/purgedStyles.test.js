@@ -14,7 +14,7 @@ describe('CSS purging in production builds', () => {
     const { default: config } = await import('../../postcss.config.cjs?production');
     const options = config.plugins['@fullhuman/postcss-purgecss'];
     // Without the tests, which spell some of the classes out
-    const content = ['src/utils/markColours.js', 'src/components/FullTextWorkspace.vue'];
+    const content = ['src/utils/markColours.js', 'src/components/query/FullTextWorkspace.vue'];
     const css = readFileSync(resolve(root, 'src/styles/markColours.css'), 'utf8');
 
     const result = await postcss([

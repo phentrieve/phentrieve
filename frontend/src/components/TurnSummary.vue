@@ -26,9 +26,13 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   deriveFindingsFromAnnotations,
+  seedAnnotationsFromResponse,
   summarizeDocumentQuery,
 } from '../composables/useUserNoteAnnotations';
 import { useFullTextCurationStore } from '../stores/fullTextCuration';
+import { normalizeAssertionStatus } from '../utils/assertion';
+
+const SUMMARY_TERMS = 4;
 
 // One line for an older turn, in place of its full (and expensive) rendering.
 const props = defineProps({
@@ -39,24 +43,42 @@ const props = defineProps({
 
 defineEmits(['toggle']);
 
-const { locale } = useI18n();
+const { locale, t } = useI18n();
 const curationStore = useFullTextCurationStore();
 
-const summary = computed(() => summarizeDocumentQuery(props.text));
+// The findings as { name, status }: the curated ones, as in the opened turn, or the query hits
+const findings = computed(() => {
+  const { id, type, response } = props.item;
+  if (type !== 'textProcess') {
+    const status = normalizeAssertionStatus(response?.query_assertion_status);
+    return (response?.results ?? []).map(({ label }) => ({ name: label, status }));
+  }
+  return deriveFindingsFromAnnotations(
+    curationStore.isSeeded(id)
+      ? curationStore.annotationsForTurn(id)
+      : seedAnnotationsFromResponse({ note: '', response })
+  );
+});
+
+// After a reload the text is gone, and the notice in its place is the same for every turn
+const summary = computed(() => {
+  const named = findings.value.slice(0, SUMMARY_TERMS);
+  if (props.text !== t('queryInterface.textNotStored') || named.length === 0) {
+    return summarizeDocumentQuery(props.text);
+  }
+  return named
+    .map(({ name, status }) =>
+      status === 'affirmed' ? name : `${name} (${t(`resultsDisplay.${status}`)})`
+    )
+    .join(', ');
+});
 
 const icon = computed(() => {
   if (props.item.error) return 'mdi-alert-circle-outline';
   return props.item.type === 'textProcess' ? 'mdi-file-document-outline' : 'mdi-magnify';
 });
 
-const resultCount = computed(() => {
-  const { id, type, response } = props.item;
-  if (type !== 'textProcess') return response?.results?.length ?? 0;
-  // The curated findings, as in the opened turn
-  return curationStore.isSeeded(id)
-    ? deriveFindingsFromAnnotations(curationStore.annotationsForTurn(id)).length
-    : new Set(response?.aggregated_hpo_terms?.map(({ hpo_id }) => hpo_id)).size;
-});
+const resultCount = computed(() => findings.value.length);
 
 const time = computed(() =>
   new Date(props.item.timestamp).toLocaleString(locale.value, {

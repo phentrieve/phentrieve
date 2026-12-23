@@ -19,11 +19,14 @@ async function openTab() {
   setActivePinia(pinia);
   const { useConversationStore } = await import('../../stores/conversation');
   const { useFullTextCurationStore } = await import('../../stores/fullTextCuration');
-  const { storageFailed, flushSyncedStorage } = await import('../../stores/syncedStorage');
+  const { storageFailed, storageWarningVisible, dismissStorageWarning, flushSyncedStorage } =
+    await import('../../stores/syncedStorage');
   return {
     store: useConversationStore(),
     curation: useFullTextCurationStore(),
     storageFailed,
+    storageWarningVisible,
+    dismissStorageWarning,
     flushSyncedStorage,
     settle: nextTick,
   };
@@ -165,7 +168,113 @@ describe('data saved by an earlier version', () => {
   });
 });
 
+describe('a tab that still runs an earlier version', () => {
+  // It never reads the storage again, and saves everything it holds on each change
+  const saveEarlier = (collectedPhenotypes) => {
+    const newValue = JSON.stringify({ ...legacyState(), collectedPhenotypes });
+    localStorage.setItem(HISTORY, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key: HISTORY, newValue }));
+  };
+  const scoliosis = { hpo_id: 'HP:0002650', label: 'Scoliosis', assertion_status: 'affirmed' };
+
+  describe.each([
+    ['while the new one is open', false],
+    ['before the new one is opened again', true],
+  ])('%s', (_label, reopen) => {
+    /** The new version after the earlier one has saved `phenotypes`. */
+    async function after(tab, phenotypes) {
+      await tab.settle();
+      if (reopen) closeTabs();
+      saveEarlier(phenotypes);
+      const next = reopen ? await openTab() : tab;
+      await next.settle();
+      vi.advanceTimersByTime(600);
+      return next;
+    }
+
+    it('adds, changes and removes phenotypes without losing those of the new one', async () => {
+      saveEarlier([seizure, ataxia]);
+      let tab = await openTab();
+      tab.store.addPhenotype({ hpo_id: 'HP:0001324', label: 'Weakness' });
+
+      tab = await after(tab, [seizure, ataxia, scoliosis]);
+      expect(ids(tab.store).sort()).toEqual([
+        'HP:0001250',
+        'HP:0001251',
+        'HP:0001324',
+        'HP:0002650',
+      ]);
+
+      tab = await after(tab, [{ ...seizure, assertion_status: 'affirmed' }, scoliosis]);
+      expect(ids(tab.store).sort()).toEqual(['HP:0001250', 'HP:0001324', 'HP:0002650']);
+      const changed = tab.store.collectedPhenotypes.find((p) => p.hpo_id === seizure.hpo_id);
+      expect(changed.assertion_status).toBe('affirmed');
+      expect(ids((await openTab()).store)).toHaveLength(3);
+    });
+
+    it('does not bring back what was deleted in the new one', async () => {
+      saveEarlier([seizure, ataxia]);
+      let tab = await openTab();
+      tab.store.removePhenotype(0);
+      tab = await after(tab, [seizure, ataxia, scoliosis]);
+      expect(ids(tab.store).sort()).toEqual([ataxia.hpo_id, scoliosis.hpo_id].sort());
+    });
+
+    it('clears the collection for good', async () => {
+      saveEarlier([seizure]);
+      const tab = await after(await openTab(), []);
+      expect(ids(tab.store)).toEqual([]);
+      expect(ids((await openTab()).store)).toEqual([]);
+    });
+
+    it('does not clear it by never having had any phenotypes', async () => {
+      const tab = await openTab();
+      tab.store.addPhenotype(ataxia);
+      const next = await after(tab, []);
+      expect(ids(next.store)).toEqual([ataxia.hpo_id]);
+    });
+  });
+
+  it('finds no phenotypes with the history that the new one has cleared', async () => {
+    saveEarlier([seizure]);
+    const { store, settle } = await openTab();
+    store.addPhenotype(ataxia);
+    store.addQuery({ query: 'x', loading: false });
+    await settle();
+    vi.advanceTimersByTime(600);
+    expect(stored(HISTORY)).not.toHaveProperty('collectedPhenotypes');
+
+    store.clearPhenotypes();
+    await settle();
+    vi.advanceTimersByTime(600);
+    expect(localStorage.getItem(HISTORY) + localStorage.getItem(PHENOTYPES)).not.toContain(
+      'Ataxia'
+    );
+    expect(stored(PHENOTYPES)).toEqual({ collectedPhenotypes: [] });
+  });
+});
+
 describe('a full storage', () => {
+  it('warns again after a dismissal as soon as another write fails, but not before', async () => {
+    const { store, storageWarningVisible, dismissStorageWarning, settle } = await openTab();
+    localStorage.accepts = () => false;
+    store.addPhenotype(ataxia);
+    await settle();
+    expect(storageWarningVisible.value).toBe(true);
+    dismissStorageWarning();
+    vi.advanceTimersByTime(600);
+    dismissStorageWarning();
+    vi.advanceTimersByTime(60000);
+    expect(storageWarningVisible.value).toBe(false);
+
+    store.addPhenotype(seizure);
+    await settle();
+    expect(storageWarningVisible.value).toBe(true);
+    localStorage.accepts = () => true;
+    store.$persist();
+    expect(storageWarningVisible.value).toBe(false);
+  });
+
   it('still saves a collected phenotype when the history does not fit', async () => {
     const { store, storageFailed, settle } = await openTab();
     localStorage.limit(2000);

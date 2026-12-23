@@ -211,4 +211,51 @@ describe('a term reported both as present and as negated', () => {
       addButton([{ ...entry, assertion_status: 'negated' }]).attributes('disabled')
     ).toBeDefined();
   });
+
+  describe('and corrected by hand', () => {
+    const correct = (status) => {
+      const curation = useFullTextCurationStore();
+      const [mark] = curation.annotationsForTurn('turn-1');
+      curation.replaceTerm('turn-1', mark.id, { hpoId: mark.hpoId, label: mark.label, status });
+    };
+    const mountNote = (terms) =>
+      mountWith(FullTextNoteCurator, { item: itemWith(terms), noteText: note, expanded: true });
+
+    it('stays negated however often and from wherever it is added', () => {
+      const terms = [historical, { ...historical, text_attributions: [] }];
+      const wrapper = mountNote(terms);
+      correct('negated');
+      const store = useConversationStore();
+      const expected = {
+        assertion_status: 'negated',
+        assertion_set_by_user: true,
+        also_reported: [{ status: 'affirmed', temporality: 'historical' }],
+      };
+
+      collectAll(terms);
+      expect(store.collectedPhenotypes[0]).toMatchObject(expected);
+      const { collection } = collectAll(terms);
+      expect(store.collectedPhenotypes[0]).toMatchObject(expected);
+
+      const [mark] = useFullTextCurationStore().annotationsForTurn('turn-1');
+      wrapper.vm.onSpanActivate({ annotationIds: [mark.id], rect: null, text: 'seizures' });
+      wrapper.vm.onAddToCollection();
+      collection.addPhenotype(wrapper.emitted('add-to-collection')[0][0]);
+      expect(store.collectedPhenotypes).toHaveLength(1);
+      expect(store.collectedPhenotypes[0]).toMatchObject(expected);
+
+      collection.exportAsPhenopacket();
+      expect(downloadJson.mock.calls[0][0].phenotypicFeatures[0].excluded).toBe(true);
+    });
+
+    it('overrides what was collected before the correction', () => {
+      mountNote([historical]);
+      collectAll([historical]);
+      correct('negated');
+      collectAll([historical]);
+      expect(useConversationStore().collectedPhenotypes[0]).toMatchObject({
+        assertion_status: 'negated',
+      });
+    });
+  });
 });
