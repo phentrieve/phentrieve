@@ -14,8 +14,8 @@ import typer
 
 from phentrieve.assertion_vocab import (
     first_assertion_value,
-    has_conflicting_assertions,
     is_proband_experiencer,
+    status_error,
 )
 
 app = typer.Typer(
@@ -70,10 +70,10 @@ def _parse_term_entry(entry: Any) -> tuple[str, str | None] | None:
     tid = entry.get("hpo_id") or entry.get("id") or entry.get("term_id")
     if not isinstance(tid, str) or not tid.strip():
         raise ValueError(f"Term entry has no HPO ID: {json.dumps(entry)[:80]}")
+    if error := status_error(entry):
+        raise ValueError(f"{tid.strip()}: {error[1]}")
     if _is_excluded(entry):
         return tid.strip(), "excluded"
-    if has_conflicting_assertions(entry):
-        raise ValueError(f"{tid.strip()}: the assertion fields contradict each other")
     raw = first_assertion_value(entry)
     return tid.strip(), "affirmed" if raw is None else str(raw)
 
@@ -124,10 +124,10 @@ def _parse_terms_from_payload(
         if "phenotypicFeatures" in payload:
             raw_pfs = payload.get("phenotypicFeatures")
             if raw_pfs is None:
-                return case_id, []
+                raw_pfs = []
             if not isinstance(raw_pfs, list):
                 raise ValueError("phenotypicFeatures must be a JSON list")
-            out: list[tuple[str, str | None]] = []
+            features: list[dict[str, Any]] = []
             for pf in raw_pfs:
                 if not isinstance(pf, dict):
                     raise ValueError("Each phenotypicFeature must be a JSON object")
@@ -136,9 +136,8 @@ def _parse_terms_from_payload(
                     raise ValueError("phenotypicFeature.type must be a JSON object")
                 tid = pf_type.get("id")
                 if isinstance(tid, str) and tid.strip():
-                    assertion = "excluded" if _is_excluded(pf) else "affirmed"
-                    out.append((tid.strip(), assertion))
-            return case_id, out
+                    features.append({**pf, "hpo_id": tid})
+            payload = {"terms": features}
         key = next((name for name in _TERM_KEYS if name in payload), None)
         if key is None:
             raise ValueError(

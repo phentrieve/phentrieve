@@ -54,6 +54,29 @@ These controls reduce risk but do not make the service appropriate for clinical
 decision support. Use the public REST API for research workflows only, and do
 not submit identifiable patient data to public deployments.
 
+## Phenopacket Export
+
+`POST /api/v1/phenopackets/export` turns findings into a GA4GH Phenopacket v2:
+
+```bash
+curl -X POST "http://localhost:8734/api/v1/phenopackets/export" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "case_id": "case-1",
+    "phenotypes": [
+      {"hpo_id": "HP:0001250", "label": "Seizure", "assertion_status": "affirmed"},
+      {"hpo_id": "HP:0001251", "label": "Ataxia", "assertion_status": "negated"}
+    ]
+  }'
+```
+
+Send only the patient's findings: map the `aggregated_hpo_terms` of `/text/process` to
+the fields above and leave the lists about other people out. A phenotype has no field
+for the person, so an entry of `family_history_findings` or `other_person_findings`
+would be exported as a finding of the patient. The request rejects unknown fields such
+as `experiencer`. `dropped_phenotypes` in the response lists findings that were left
+out, e.g. uncertain ones.
+
 ## Production Environment
 
 The FastAPI layer uses these environment variables for production LLM handling:

@@ -15,7 +15,7 @@ the assertion was not determined, so it reads as ``unknown``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 AFFIRMED = "affirmed"
@@ -146,6 +146,32 @@ _EXPERIENCER_LOOKUP = {
     for value, synonyms in _EXPERIENCER_SYNONYMS.items()
     for synonym in synonyms
 }
+# Fields that are read. Any other field about polarity or person is refused by
+# status_error(), because ignoring it would leave a present finding of the patient.
+_STATUS_KEYS = frozenset({*ASSERTION_KEYS, "excluded", "experiencer"})
+
+
+def _key_name(key: object) -> str:
+    """``isNegated``, ``is_negated`` and ``Is negated`` are one name."""
+    return "".join(char for char in str(key).lower() if char.isalnum())
+
+
+# Names that hold the patient's ID in many tables: {"patient": "P1"} is harmless.
+_PATIENT_ID_KEYS = frozenset({"patient", "subject", "individual"})
+_REFUSED_KEYS = (
+    frozenset(
+        {
+            *("polarity", "presence", "absence", "negation", "not", "qualifier"),
+            *("person", "who", "whose", "bearer", "relation", "relationship"),
+            *("affectedperson", "affectedrelative", "affectedindividual"),
+            *("hpostatus", "termstatus", "findingstatus", "phenotypestatus"),
+        }
+    )
+    | {_key_name(key) for key in _STATUS_KEYS}
+    | {_key_name(word) for word in (*_ASSERTION_LOOKUP, *_EXPERIENCER_LOOKUP)}
+    | _PATIENT_ID_KEYS
+    # Common as names of something else, e.g. {"no": 3} for a row number.
+) - {"no", "yes", "true", "false", "other", "self"}
 _TRUE_FLAGS = frozenset({"true", "yes", "1"})
 _FALSE_FLAGS = frozenset({"false", "no", "0"})
 
@@ -264,3 +290,53 @@ def has_conflicting_assertions(record: Mapping[str, Any]) -> bool:
     ]
     # "normal" and "negated" both rule the finding out.
     return len({NEGATED if value == NORMAL else value for value in stated}) > 1
+
+
+def _is_unread_status(key: object, value: object) -> bool:
+    """True for a field that says something about polarity or person but is not read."""
+    if key in _STATUS_KEYS:
+        return False
+    name = _key_name(key)
+    for prefix in ("is", "was"):
+        if name.removeprefix(prefix) in _REFUSED_KEYS:
+            name = name.removeprefix(prefix)
+    if name in _PATIENT_ID_KEYS:
+        return not (
+            is_proband_experiencer(value) or any(char.isdigit() for char in str(value))
+        )
+    return name in _REFUSED_KEYS
+
+
+def status_error(
+    record: Mapping[str, Any], known_keys: Collection[str] | None = None
+) -> tuple[str | None, str] | None:
+    """``(field, message)`` if polarity or person of a record cannot be relied on.
+
+    That is a field which carries either but is not read (``{"negated": true}``,
+    ``{"person": "mother"}``), or fields that contradict each other. Other extra
+    fields, such as notes, are fine unless ``known_keys`` lists all allowed ones.
+    """
+    unread = sorted(
+        str(key)
+        for key, value in record.items()
+        if (
+            _is_unread_status(key, value)
+            if known_keys is None
+            else key not in known_keys
+        )
+    )
+    if unread:
+        return None, (
+            f"unknown keys: {', '.join(unread)[:200]}. State the polarity as "
+            "`assertion` and the person as `experiencer`"
+        )
+    if has_conflicting_assertions(record):
+        return "assertion", (
+            "assertion, assertion_status and status contradict each other; "
+            "keep only `assertion`"
+        )
+    if _normalize(record.get("excluded")) in _FALSE_FLAGS and is_excluded(
+        first_assertion_value(record)
+    ):
+        return "excluded", "excluded is false but the assertion rules the finding out"
+    return None

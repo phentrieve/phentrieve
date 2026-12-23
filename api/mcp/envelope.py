@@ -18,12 +18,10 @@ import json
 import logging
 import threading
 import time
-import traceback
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import anyio
@@ -31,6 +29,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from api.error_logging import describe_exception
 from api.llm_quota import QuotaExceededError, quota_reset_at_iso
 
 logger = logging.getLogger("phentrieve.mcp")
@@ -159,29 +158,6 @@ def _classify(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
     if isinstance(exc, TimeoutError):
         return code, _SAFE_TIMEOUT_MESSAGE, {}
     return code, _SAFE_INTERNAL_MESSAGE, {}
-
-
-def describe_exception(exc: BaseException) -> str:
-    """Exception types and code locations of ``exc`` and its causes, for logs.
-
-    Never the message: it can carry clinical text (a chunk, an LLM answer), so
-    ``logger.exception`` / ``exc_info`` must not be used in its place.
-    """
-    parts: list[str] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(parts) < 5:
-        seen.add(id(current))
-        frames = traceback.extract_tb(current.__traceback__)[-6:]
-        where = " > ".join(
-            f"{'/'.join(Path(f.filename).parts[-2:])}:{f.lineno}:{f.name}"
-            for f in frames
-        )
-        parts.append(f"{type(current).__name__} at [{where}]")
-        current = current.__cause__ or (
-            None if current.__suppress_context__ else current.__context__
-        )
-    return " caused by ".join(parts)
 
 
 def record_error(
