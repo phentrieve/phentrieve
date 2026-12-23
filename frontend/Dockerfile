@@ -64,12 +64,19 @@ LABEL org.opencontainers.image.title="Phentrieve Frontend" \
       org.opencontainers.image.documentation="https://github.com/phentrieve/phentrieve/blob/main/README.md" \
       org.opencontainers.image.authors="Bernt Popp <bernt.popp@gmail.com>"
 
+# CI sets this to a new value on every run, so the package layer below is rebuilt instead
+# of being replayed from the registry build cache. Without it, a CVE fixed in Alpine after
+# the layer was cached fails the image scan on every later build. Local builds keep the
+# default and the cached layer.
+ARG SECURITY_REFRESH=local
+
 # Remove default configs and apply security updates (need root temporarily)
 USER root
-RUN rm -f /etc/nginx/conf.d/*.conf.default && \
+RUN echo "Package refresh: ${SECURITY_REFRESH}" && \
+    rm -f /etc/nginx/conf.d/*.conf.default && \
     # Apply security updates to base image packages (addresses openssl CVE-2026-107494,
     # CVE-2026-124709 fixed in 3.5.10-r0 and busybox CVE-2026-140044 fixed in 1.37.0-r32).
-    # Pin minimum patched versions so warm BuildKit caches are busted and stale mirrors fail fast.
+    # Pin minimum patched versions so stale mirrors fail fast.
     apk update && apk upgrade --no-cache && \
     apk add --no-cache --upgrade \
         "busybox>=1.37.0-r32" \
