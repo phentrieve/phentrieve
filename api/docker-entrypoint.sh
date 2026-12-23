@@ -13,7 +13,9 @@
 # Data Sync Feature (Issue #142):
 # When deployed with volume mounts, the embedded data bundle may be newer than
 # mounted data. This script detects version mismatches via manifest.json and
-# automatically syncs embedded data to the mounted volume.
+# automatically syncs embedded data to the mounted volume. The data it replaces is
+# moved to $DATA_DIR/sync_backups/, never deleted: it may hold indexes the operator
+# built for other models. Remove old backups by hand once they are not needed.
 # =============================================================================
 
 set -e
@@ -23,7 +25,16 @@ PHENTRIEVE_UID="${PHENTRIEVE_UID:-10001}"
 PHENTRIEVE_GID="${PHENTRIEVE_GID:-10001}"
 DATA_DIR="${PHENTRIEVE_DATA_ROOT_DIR:-/phentrieve_data_mount}"
 CACHE_DIR="${HF_HOME:-/app/.cache/huggingface}"
-EMBEDDED_DATA_DIR="/app/embedded_data"
+EMBEDDED_DATA_DIR="${PHENTRIEVE_EMBEDDED_DATA_DIR:-/app/embedded_data}"
+
+# Data sync state on the volume
+SYNC_ITEMS=(manifest.json hpo_data.db hpo_data.db-wal hpo_data.db-shm hpo_data.db-journal hp.json indexes)
+SYNC_STAGING_DIR="$DATA_DIR/.sync_staging"
+SYNC_BACKUP_ROOT="$DATA_DIR/sync_backups"
+# Names the backup directory while files are being swapped; left behind by an interruption
+SYNC_JOURNAL="$DATA_DIR/.sync_in_progress"
+# Identity of the embedded bundle that was last applied to this volume
+SYNC_MARKER="$DATA_DIR/.embedded_bundle_id"
 
 # Data sync behavior configuration
 # Set PHENTRIEVE_DATA_SYNC=false to disable automatic data sync
@@ -54,22 +65,23 @@ log_debug() {
     echo -e "${BLUE}[entrypoint]${NC} $1"
 }
 
-# Function to extract version from manifest.json
+# Print an identity for the data a manifest describes: HPO version, model and checksums.
+# hpo_version alone is not enough: a bundle can be re-released for the same HPO version
+# (the -rN tag suffix) or hold another model. Build metadata (created_at, ...) is left out.
 # Uses Python's json module for reliable parsing (no jq dependency)
-get_manifest_version() {
+get_bundle_id() {
     local manifest_path="$1"
     if [ -f "$manifest_path" ]; then
         python3 - "$manifest_path" <<'PY' 2>/dev/null || echo "unknown"
+import hashlib
 import json
 import sys
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
-        data = json.load(f)
-    # Prefer hpo_version, fallback to phentrieve_version
-    print(data.get("hpo_version", data.get("phentrieve_version", "unknown")))
-except Exception:
-    print("unknown", file=sys.stderr)
-    sys.exit(1)
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+identity = {key: data.get(key) for key in ("hpo_version", "model", "checksums")}
+canonical = json.dumps(identity, sort_keys=True).encode("utf-8")
+print(hashlib.sha256(canonical).hexdigest())
 PY
     else
         echo "missing"
@@ -89,12 +101,99 @@ try:
     hpo_ver = data.get("hpo_version", "unknown")
     phentrieve_ver = data.get("phentrieve_version", "unknown")
     created = data.get("created_at", "unknown")
-    print(f"HPO: {hpo_ver}, Phentrieve: {phentrieve_ver}, Created: {created}")
+    model = (data.get("model") or {}).get("name", "none")
+    print(f"HPO: {hpo_ver}, Model: {model}, Phentrieve: {phentrieve_ver}, Created: {created}")
 except Exception:
     print("Unable to parse manifest")
 PY
     else
         echo "Manifest not found"
+    fi
+}
+
+# Put the data named by the sync journal back, after a failed or interrupted swap.
+# While the journal exists the API has not started, so a live file that also has a
+# backup can only be a copy of the embedded data; it is moved aside to the staging
+# directory, which holds nothing but such copies.
+restore_interrupted_sync() {
+    [ -f "$SYNC_JOURNAL" ] || return 0
+    local backup_name backup_dir item
+    backup_name="$(cat "$SYNC_JOURNAL")" || return 1
+    backup_dir="$SYNC_BACKUP_ROOT/$backup_name"
+
+    if [ -n "$backup_name" ] && [ -d "$backup_dir" ]; then
+        log_warn "Data sync was interrupted - restoring previous data from $backup_dir"
+        rm -rf "$SYNC_STAGING_DIR" || return 1
+        mkdir -p "$SYNC_STAGING_DIR" || return 1
+        for item in "${SYNC_ITEMS[@]}"; do
+            if [ -e "$backup_dir/$item" ]; then
+                if [ -e "$DATA_DIR/$item" ]; then
+                    mv "$DATA_DIR/$item" "$SYNC_STAGING_DIR/$item" || return 1
+                fi
+                mv "$backup_dir/$item" "$DATA_DIR/$item" || return 1
+            fi
+        done
+        rmdir "$backup_dir" 2>/dev/null || true
+    fi
+    rm -rf "$SYNC_STAGING_DIR" || return 1
+    rm -f "$SYNC_JOURNAL" || return 1
+}
+
+# True if a forced sync replaced nothing but an earlier copy of the same bundle. Without
+# this, PHENTRIEVE_DATA_FORCE_SYNC=true would add a full backup on every restart.
+# Anything unexpected (unreadable index, extra collection) means the backup is kept.
+backup_is_redundant() {
+    local backup_dir="$1"
+    [ "$DATA_FORCE_SYNC" = "true" ] || return 1
+    [ "$(get_bundle_id "$backup_dir/manifest.json")" = \
+        "$(get_bundle_id "$EMBEDDED_DATA_DIR/manifest.json")" ] || return 1
+    python3 - "$backup_dir/indexes/chroma.sqlite3" "$EMBEDDED_DATA_DIR/indexes/chroma.sqlite3" <<'PY' 2>/dev/null
+import sqlite3
+import sys
+
+
+def collections(path):
+    connection = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    return {row[0] for row in connection.execute("SELECT name FROM collections")}
+
+
+sys.exit(0 if collections(sys.argv[1]) <= collections(sys.argv[2]) else 1)
+PY
+}
+
+# Replace the live data with the staged copy, moving the live data to a backup directory.
+# Only renames within the volume, so it is quick and needs no extra space.
+swap_in_staged_data() {
+    local backup_name backup_dir item
+    backup_name="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    backup_dir="$SYNC_BACKUP_ROOT/$backup_name"
+    mkdir -p "$backup_dir" || return 1
+    echo "$backup_name" > "$SYNC_JOURNAL" || return 1
+
+    for item in "${SYNC_ITEMS[@]}"; do
+        # A bundle without this item (e.g. a minimal one without indexes) must not
+        # take the operator's copy away. SQLite sidecars belong to the old database.
+        case "$item" in
+            hpo_data.db-*) [ -e "$SYNC_STAGING_DIR/hpo_data.db" ] || continue ;;
+            *) [ -e "$SYNC_STAGING_DIR/$item" ] || continue ;;
+        esac
+        if [ -e "$DATA_DIR/$item" ]; then
+            mv "$DATA_DIR/$item" "$backup_dir/$item" || return 1
+        fi
+    done
+    for item in "${SYNC_ITEMS[@]}"; do
+        if [ -e "$SYNC_STAGING_DIR/$item" ]; then
+            mv "$SYNC_STAGING_DIR/$item" "$DATA_DIR/$item" || return 1
+        fi
+    done
+    rm -f "$SYNC_JOURNAL" || return 1
+
+    if backup_is_redundant "$backup_dir"; then
+        rm -rf "$backup_dir" || return 1
+    elif ! rmdir "$backup_dir" 2>/dev/null; then
+        log_warn "Previous data moved to $backup_dir"
+        log_warn "It may contain indexes built for other models. Delete it when no longer needed:"
+        log_warn "  $(find "$SYNC_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l) backup(s) use $(du -sh "$SYNC_BACKUP_ROOT" 2>/dev/null | cut -f1)"
     fi
 }
 
@@ -113,38 +212,34 @@ sync_embedded_data() {
     # Create target directory if needed
     mkdir -p "$DATA_DIR" || return 1
 
+    # Copy everything first: a full disk or a kill here leaves the live data untouched.
     log_info "Copying data files..."
+    rm -rf "$SYNC_STAGING_DIR" || return 1
+    mkdir -p "$SYNC_STAGING_DIR" || return 1
+    local item
+    for item in manifest.json hpo_data.db hp.json indexes; do
+        if [ -e "$EMBEDDED_DATA_DIR/$item" ]; then
+            log_info "  - Copying $item..."
+            if ! cp -r --no-preserve=ownership "$EMBEDDED_DATA_DIR/$item" "$SYNC_STAGING_DIR/$item"; then
+                rm -rf "$SYNC_STAGING_DIR"
+                return 1
+            fi
+        fi
+    done
 
-    # Remove old manifest first so a mid-sync crash always retries on next boot.
-    rm -f "$DATA_DIR/manifest.json" || return 1
-
-    # Stage HPO database and clear stale SQLite WAL/SHM sidecars before swapping.
-    if [ -f "$EMBEDDED_DATA_DIR/hpo_data.db" ]; then
-        log_info "  - Copying hpo_data.db..."
-        cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/hpo_data.db" "$DATA_DIR/.hpo_data.db.tmp" || return 1
-        rm -f "$DATA_DIR/hpo_data.db-wal" "$DATA_DIR/hpo_data.db-shm" "$DATA_DIR/hpo_data.db-journal" || return 1
-        mv -f "$DATA_DIR/.hpo_data.db.tmp" "$DATA_DIR/hpo_data.db" || return 1
+    if ! swap_in_staged_data; then
+        log_error "Could not replace the mounted data"
+        restore_interrupted_sync || log_error "Could not restore the previous data"
+        return 1
     fi
+    rm -rf "$SYNC_STAGING_DIR" || return 1
 
-    # Stage hp.json if exists
-    if [ -f "$EMBEDDED_DATA_DIR/hp.json" ]; then
-        log_info "  - Copying hp.json..."
-        cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/hp.json" "$DATA_DIR/.hp.json.tmp" || return 1
-        mv -f "$DATA_DIR/.hp.json.tmp" "$DATA_DIR/hp.json" || return 1
+    # Last step: an interruption before this only causes another comparison next boot.
+    get_bundle_id "$EMBEDDED_DATA_DIR/manifest.json" > "$SYNC_MARKER" || return 1
+    if [ "$(id -u)" = "0" ]; then
+        chown -R "${PHENTRIEVE_UID}:${PHENTRIEVE_GID}" "$DATA_DIR/hpo_data.db" \
+            "$DATA_DIR/manifest.json" "$SYNC_MARKER" "$SYNC_BACKUP_ROOT" 2>/dev/null || true
     fi
-
-    # Stage indexes directory before replacing existing indexes/
-    if [ -d "$EMBEDDED_DATA_DIR/indexes" ]; then
-        log_info "  - Copying indexes/..."
-        rm -rf "$DATA_DIR/.indexes.tmp" || return 1
-        cp -r --no-preserve=ownership "$EMBEDDED_DATA_DIR/indexes" "$DATA_DIR/.indexes.tmp" || return 1
-        rm -rf "$DATA_DIR/indexes" || return 1
-        mv "$DATA_DIR/.indexes.tmp" "$DATA_DIR/indexes" || return 1
-    fi
-
-    # Commit manifest.json LAST so partial syncs never look complete.
-    cp --no-preserve=ownership "$EMBEDDED_DATA_DIR/manifest.json" "$DATA_DIR/.manifest.json.tmp" || return 1
-    mv -f "$DATA_DIR/.manifest.json.tmp" "$DATA_DIR/manifest.json" || return 1
 
     log_info "Data sync completed successfully!"
     return 0
@@ -173,22 +268,25 @@ check_data_sync() {
         return 1
     fi
 
-    # Get versions
-    local embedded_version
-    local mounted_version
-    embedded_version=$(get_manifest_version "$embedded_manifest")
-    mounted_version=$(get_manifest_version "$mounted_manifest")
+    local embedded_id mounted_id
+    embedded_id=$(get_bundle_id "$embedded_manifest")
+    mounted_id=$(get_bundle_id "$mounted_manifest")
 
     log_info "Checking data versions:"
     log_info "  Embedded: $(get_manifest_info "$embedded_manifest")"
     log_info "  Mounted:  $(get_manifest_info "$mounted_manifest")"
 
+    if [ "$embedded_id" = "unknown" ]; then
+        log_warn "Embedded data manifest is unreadable - not syncing"
+        return 1
+    fi
+
     # Sync needed if:
     # 1. Mounted data is missing (no manifest)
-    # 2. Mounted data version is different from embedded
-    # 3. Mounted data has no HPO database
+    # 2. Mounted data has no HPO database
+    # 3. The embedded bundle differs from the mounted data and was not applied before
 
-    if [ "$mounted_version" = "missing" ]; then
+    if [ "$mounted_id" = "missing" ]; then
         log_info "Mounted data not found - sync needed"
         return 0
     fi
@@ -198,13 +296,23 @@ check_data_sync() {
         return 0
     fi
 
-    if [ "$embedded_version" != "$mounted_version" ]; then
-        log_info "Version mismatch detected (embedded: $embedded_version, mounted: $mounted_version) - sync needed"
-        return 0
+    if [ "$embedded_id" = "$mounted_id" ]; then
+        log_info "Data versions match - no sync needed"
+        # Volumes synced by an older image have no marker yet
+        { echo "$embedded_id" > "$SYNC_MARKER"; } 2>/dev/null || true
+        return 1
     fi
 
-    log_info "Data versions match - no sync needed"
-    return 1
+    # Already applied once: the operator changed the data afterwards (own index, another
+    # bundle, a restored backup), so leave it alone until the image brings a new bundle.
+    if [ -f "$SYNC_MARKER" ] && [ "$(cat "$SYNC_MARKER")" = "$embedded_id" ]; then
+        log_info "Mounted data was changed after the last sync - keeping it"
+        log_info "Set PHENTRIEVE_DATA_FORCE_SYNC=true to replace it with the embedded data"
+        return 1
+    fi
+
+    log_info "Embedded data differs from mounted data - sync needed"
+    return 0
 }
 
 # Function to fix permissions on a directory
@@ -286,10 +394,25 @@ prepare_disease_index() {
     fi
 }
 
+# Continue with the existing data after a failed sync, unless it could not be restored
+sync_failed() {
+    if [ -f "$SYNC_JOURNAL" ]; then
+        log_error "Data sync failed and the previous data is still in $SYNC_BACKUP_ROOT - exiting"
+        exit 1
+    fi
+    log_warn "Data sync failed - continuing with existing data"
+}
+
 # Main entrypoint logic
 main() {
     log_info "Starting Phentrieve API entrypoint..."
     log_info "Running as: $(id)"
+
+    # Must come first: half-swapped data must never be compared, verified or served
+    if ! restore_interrupted_sync; then
+        log_error "Could not restore the data of an interrupted sync - see $SYNC_BACKUP_ROOT"
+        exit 1
+    fi
 
     # If running as root, handle data sync, fix permissions, and switch to phentrieve user
     if [ "$(id -u)" = "0" ]; then
@@ -298,7 +421,7 @@ main() {
         # Check if data sync is needed and perform sync
         if check_data_sync; then
             if ! sync_embedded_data; then
-                log_warn "Data sync failed - continuing with existing data"
+                sync_failed
             fi
         fi
 
@@ -339,7 +462,7 @@ main() {
         if check_data_sync; then
             if [ -w "$DATA_DIR" ]; then
                 if ! sync_embedded_data; then
-                    log_warn "Data sync failed - continuing with existing data"
+                    sync_failed
                 fi
             else
                 log_warn "Data sync needed, but $DATA_DIR is not writable by the current user"
