@@ -27,11 +27,13 @@ DATA_DIR="${PHENTRIEVE_DATA_ROOT_DIR:-/phentrieve_data_mount}"
 CACHE_DIR="${HF_HOME:-/app/.cache/huggingface}"
 EMBEDDED_DATA_DIR="${PHENTRIEVE_EMBEDDED_DATA_DIR:-/app/embedded_data}"
 
-# Data sync state on the volume
-SYNC_ITEMS=(manifest.json hpo_data.db hpo_data.db-wal hpo_data.db-shm hpo_data.db-journal hp.json indexes)
+# Data sync state on the volume. The manifest comes last: new data must be complete
+# before the manifest that describes it appears.
+SYNC_ITEMS=(hpo_data.db hpo_data.db-wal hpo_data.db-shm hpo_data.db-journal hp.json indexes manifest.json)
 SYNC_STAGING_DIR="$DATA_DIR/.sync_staging"
 SYNC_BACKUP_ROOT="$DATA_DIR/sync_backups"
-# Names the backup directory while files are being swapped; left behind by an interruption
+# Exists while files are being swapped; left behind by an interruption. First line: name of
+# the backup directory. Other lines: items the volume did not have before.
 SYNC_JOURNAL="$DATA_DIR/.sync_in_progress"
 # Identity of the embedded bundle that was last applied to this volume
 SYNC_MARKER="$DATA_DIR/.embedded_bundle_id"
@@ -88,10 +90,11 @@ PY
     fi
 }
 
-# True if the mounted index was built on this volume for the HPO version of the image.
-# `phentrieve index build` names itself in the manifest. A manifest equal to the last
-# applied bundle came from an image that was itself built with BUILD_INDEXES=true.
-is_current_local_build() {
+# True if the operator put this index on the volume and it fits the HPO version of the image.
+# Either `phentrieve index build` made it here (it names itself in the manifest), or it is a
+# bundle for another model, which the API may be configured to use. A manifest equal to the
+# last applied bundle came from an image, whatever it says.
+is_current_operator_data() {
     [ "$2" != "$(cat "$SYNC_MARKER" 2>/dev/null)" ] || return 1
     python3 - "$1" "$EMBEDDED_DATA_DIR/manifest.json" <<'PY' 2>/dev/null
 import json
@@ -99,7 +102,10 @@ import sys
 
 mounted, embedded = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:])
 local = mounted.get("created_by") == "phentrieve index build"
-sys.exit(0 if local and mounted["hpo_version"] == embedded["hpo_version"] else 1)
+model, embedded_model = ((m.get("model") or {}).get("name") for m in (mounted, embedded))
+other_model = bool(model) and model != embedded_model
+same_hpo = mounted["hpo_version"] == embedded["hpo_version"]
+sys.exit(0 if same_hpo and (local or other_model) else 1)
 PY
 }
 
@@ -126,26 +132,45 @@ PY
     fi
 }
 
-# Put the data named by the sync journal back, after a failed or interrupted swap.
-# While the journal exists the API has not started, so a live file that also has a
-# backup can only be a copy of the embedded data; it is moved aside to the staging
-# directory, which holds nothing but such copies.
+# Also true for a symlink whose target is missing: a relative one dangles in the backup
+path_exists() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
+# Rename atomically or fail. `mv` would copy between filesystems and between bind mounts,
+# and an interrupted copy looks like valid data.
+rename_path() {
+    python3 -c '
+import os, sys
+try:
+    os.rename(*sys.argv[1:])
+except OSError as error:
+    sys.exit(f"[entrypoint] {error}")
+' "$1" "$2"
+}
+
+# Put the volume back into the state before a failed or interrupted swap.
+# While the journal exists the API has not started, so a live item that has a backup, or
+# that the volume did not have before, can only be a copy of the embedded data; it is moved
+# aside to the staging directory, which holds nothing but such copies.
 restore_interrupted_sync() {
     [ -f "$SYNC_JOURNAL" ] || return 0
     local backup_name backup_dir item
-    backup_name="$(cat "$SYNC_JOURNAL")" || return 1
+    backup_name="$(head -n 1 "$SYNC_JOURNAL")" || return 1
     backup_dir="$SYNC_BACKUP_ROOT/$backup_name"
 
-    if [ -n "$backup_name" ] && [ -d "$backup_dir" ]; then
+    if [ -n "$backup_name" ]; then
         log_warn "Data sync was interrupted - restoring previous data from $backup_dir"
         rm -rf "$SYNC_STAGING_DIR" || return 1
         mkdir -p "$SYNC_STAGING_DIR" || return 1
         for item in "${SYNC_ITEMS[@]}"; do
-            if [ -e "$backup_dir/$item" ]; then
-                if [ -e "$DATA_DIR/$item" ]; then
-                    mv "$DATA_DIR/$item" "$SYNC_STAGING_DIR/$item" || return 1
-                fi
-                mv "$backup_dir/$item" "$DATA_DIR/$item" || return 1
+            if path_exists "$DATA_DIR/$item" && {
+                path_exists "$backup_dir/$item" || grep -qxF "$item" "$SYNC_JOURNAL"
+            }; then
+                rename_path "$DATA_DIR/$item" "$SYNC_STAGING_DIR/$item" || return 1
+            fi
+            if path_exists "$backup_dir/$item"; then
+                rename_path "$backup_dir/$item" "$DATA_DIR/$item" || return 1
             fi
         done
         rmdir "$backup_dir" 2>/dev/null || true
@@ -158,10 +183,13 @@ restore_interrupted_sync() {
 # this, PHENTRIEVE_DATA_FORCE_SYNC=true would add a full backup on every restart.
 # Anything unexpected (unreadable index, extra collection) means the backup is kept.
 backup_is_redundant() {
-    local backup_dir="$1"
+    local backup_dir="$1" embedded_id
     [ "$DATA_FORCE_SYNC" = "true" ] || return 1
-    [ "$(get_bundle_id "$backup_dir/manifest.json")" = \
-        "$(get_bundle_id "$EMBEDDED_DATA_DIR/manifest.json")" ] || return 1
+    embedded_id="$(get_bundle_id "$EMBEDDED_DATA_DIR/manifest.json")"
+    [ "$embedded_id" != "unknown" ] || return 1
+    [ "$(get_bundle_id "$backup_dir/manifest.json")" = "$embedded_id" ] || return 1
+    # A bundle without indexes leaves the live ones in place, so none were moved here
+    path_exists "$backup_dir/indexes" || return 0
     python3 - "$backup_dir/indexes/chroma.sqlite3" "$EMBEDDED_DATA_DIR/indexes/chroma.sqlite3" <<'PY' 2>/dev/null
 import sqlite3
 import sys
@@ -176,14 +204,35 @@ sys.exit(0 if collections(sys.argv[1]) <= collections(sys.argv[2]) else 1)
 PY
 }
 
+# True if existing data can be renamed into the backup directory. It cannot if that is
+# a mount of its own. Checked first, so that the embedded data is not copied in vain.
+can_back_up() {
+    local item probe="$DATA_DIR/.sync_probe"
+    for item in "${SYNC_ITEMS[@]}"; do
+        path_exists "$DATA_DIR/$item" || continue
+        mkdir -p "$SYNC_BACKUP_ROOT" && : > "$probe" || return 1
+        if rename_path "$probe" "$SYNC_BACKUP_ROOT/.sync_probe"; then
+            rm -f "$SYNC_BACKUP_ROOT/.sync_probe"
+            return 0
+        fi
+        rm -f "$probe"
+        return 1
+    done
+}
+
 # Replace the live data with the staged copy, moving the live data to a backup directory.
-# Only renames within the volume, so it is quick and needs no extra space.
+# Only renames, so it is quick and needs no extra space.
 swap_in_staged_data() {
     local backup_name backup_dir item
     backup_name="$(date -u +%Y%m%dT%H%M%SZ)-$$"
     backup_dir="$SYNC_BACKUP_ROOT/$backup_name"
     mkdir -p "$backup_dir" || return 1
-    echo "$backup_name" > "$SYNC_JOURNAL" || return 1
+    {
+        echo "$backup_name"
+        for item in "${SYNC_ITEMS[@]}"; do
+            path_exists "$DATA_DIR/$item" || echo "$item"
+        done
+    } > "$SYNC_JOURNAL" || return 1
 
     for item in "${SYNC_ITEMS[@]}"; do
         # A bundle without this item (e.g. a minimal one without indexes) must not
@@ -192,13 +241,13 @@ swap_in_staged_data() {
             hpo_data.db-*) [ -e "$SYNC_STAGING_DIR/hpo_data.db" ] || continue ;;
             *) [ -e "$SYNC_STAGING_DIR/$item" ] || continue ;;
         esac
-        if [ -e "$DATA_DIR/$item" ]; then
-            mv "$DATA_DIR/$item" "$backup_dir/$item" || return 1
+        if path_exists "$DATA_DIR/$item"; then
+            rename_path "$DATA_DIR/$item" "$backup_dir/$item" || return 1
         fi
     done
     for item in "${SYNC_ITEMS[@]}"; do
         if [ -e "$SYNC_STAGING_DIR/$item" ]; then
-            mv "$SYNC_STAGING_DIR/$item" "$DATA_DIR/$item" || return 1
+            rename_path "$SYNC_STAGING_DIR/$item" "$DATA_DIR/$item" || return 1
         fi
     done
     rm -f "$SYNC_JOURNAL" || return 1
@@ -226,6 +275,12 @@ sync_embedded_data() {
 
     # Create target directory if needed
     mkdir -p "$DATA_DIR" || return 1
+
+    if ! can_back_up; then
+        log_error "Cannot move data to $SYNC_BACKUP_ROOT: it must be a writable directory"
+        log_error "on the same mount as $DATA_DIR"
+        return 1
+    fi
 
     # Copy everything first: a full disk or a kill here leaves the live data untouched.
     log_info "Copying data files..."
@@ -326,9 +381,10 @@ check_data_sync() {
         return 1
     fi
 
-    if is_current_local_build "$mounted_manifest" "$mounted_id"; then
-        log_info "Mounted index was built here for the same HPO version - keeping it"
-        log_info "Set PHENTRIEVE_DATA_FORCE_SYNC=true to replace it with the embedded data"
+    if is_current_operator_data "$mounted_manifest" "$mounted_id"; then
+        log_warn "Mounted index was built here or is for another model than the embedded one;"
+        log_warn "it has the same HPO version - keeping it"
+        log_warn "Set PHENTRIEVE_DATA_FORCE_SYNC=true to replace it with the embedded data"
         return 1
     fi
 
@@ -444,7 +500,14 @@ main() {
     # One sync at a time: `docker compose run` may start next to a booting API, and must
     # not take that container's running swap for an interrupted one.
     if command -v flock >/dev/null && { exec 9> "$DATA_DIR/.sync.lock"; } 2>/dev/null; then
-        flock -w 600 9 || { log_error "Another container is still syncing $DATA_DIR"; exit 1; }
+        local lock_status=0
+        flock -E 75 -w 600 9 || lock_status=$?
+        if [ "$lock_status" -eq 75 ]; then
+            log_error "Another container is still syncing $DATA_DIR"
+            exit 1
+        elif [ "$lock_status" -ne 0 ]; then
+            log_warn "$DATA_DIR does not support file locks - continuing without one"
+        fi
     fi
 
     # Must come first: half-swapped data must never be compared, verified or served
