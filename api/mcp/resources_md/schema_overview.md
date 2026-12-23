@@ -13,7 +13,9 @@ embedding retrieval, optional LLM-assisted extraction, ontology similarity).
   and `next_commands`.
 - **Verbosity:** pass `response_mode` (`minimal | compact | standard | full`,
   default `compact`) to control token cost. Over-budget list results are
-  truncated and report `_meta.truncated`.
+  truncated and report `_meta.truncated`. An extract trims `processed_chunks`
+  first, then `other_person_findings`, `family_history_findings` and, last,
+  `aggregated_hpo_terms`; each cut has its own `_meta.<list>_truncated` entry.
 - **Discovery:** call `get_capabilities` for tools, limits, response
   modes, error codes, and the citation contract. Compare the returned
   `capabilities_version` to the value echoed in `_meta`; skip re-fetching when
@@ -22,7 +24,7 @@ embedding retrieval, optional LLM-assisted extraction, ontology similarity).
 ## Citation contract
 
 Factual HPO content should be cited using the `recommended_citation` string
-returned at `standard`/`full` verbosity. Paste it verbatim; do not paraphrase.
+returned in `_meta`. Paste it verbatim; do not paraphrase.
 
 ## Safety
 

@@ -10,7 +10,20 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from phentrieve.assertion_vocab import UNCERTAIN, canonicalize_assertion, is_excluded
+from phentrieve.assertion_vocab import (
+    AFFIRMED,
+    FAMILY_HISTORY,
+    NEGATED,
+    NORMAL,
+    OTHER_PERSON,
+    PROBAND,
+    UNCERTAIN,
+    UNKNOWN,
+    canonicalize_assertion,
+    is_family_history_assertion,
+    parse_excluded_flag,
+    parse_experiencer,
+)
 from phentrieve.config import PHENOTYPE_ROOT
 from phentrieve.llm.evidence_offsets import (
     _QUOTED_LINE_BREAK_HYPHEN,
@@ -25,22 +38,18 @@ ONTOSPAN_ARTIFACT_TYPE = "annotated_document"
 _UTF8_BOM = "\ufeff"
 
 _ASSERTION_MAP: dict[str, str] = {
-    "present": "present",
-    "affirmed": "present",
-    "negated": "absent",
-    "absent": "absent",
-    "normal": "absent",
-    "uncertain": "uncertain",
-    "suspected": "uncertain",
+    AFFIRMED: "present",
+    NEGATED: "absent",
+    NORMAL: "absent",
+    UNCERTAIN: "uncertain",
+    # An unreadable assertion must not be published as a present finding.
+    UNKNOWN: "uncertain",
 }
 
 _EXPERIENCER_MAP: dict[str, str] = {
-    "proband": "patient",
-    "patient": "patient",
-    "family_history": "family_member",
-    "family_member": "family_member",
-    "family history": "family_member",
-    "other": "other",
+    PROBAND: "patient",
+    FAMILY_HISTORY: "family_member",
+    OTHER_PERSON: "other",
 }
 
 _TEMPORALITY_VALUES = frozenset({"current", "historical", "unknown"})
@@ -183,38 +192,29 @@ def _get_field(item: Any, *names: str, default: Any = None) -> Any:
 
 
 def _map_assertion(finding: Any) -> str:
-    if _get_field(finding, "excluded") is True:
-        return "absent"
-    raw = _get_field(finding, "assertion", "assertion_status", "status")
-    normalized = str(raw).strip().lower() if raw is not None else "present"
-    if normalized in _ASSERTION_MAP:
-        return _ASSERTION_MAP[normalized]
-    if is_excluded(normalized):
-        return "absent"
-    if canonicalize_assertion(normalized) == UNCERTAIN:
+    try:
+        if parse_excluded_flag(_get_field(finding, "excluded")):
+            return "absent"
+    except ValueError:
         return "uncertain"
-    return "present"
+    raw = _get_field(finding, "assertion", "assertion_status", "status")
+    # Legacy "family_history" names whose finding it is, not a polarity.
+    if is_family_history_assertion(raw):
+        return "present"
+    return _ASSERTION_MAP[canonicalize_assertion(raw)]
 
 
 def _map_experiencer(finding: Any, default_experiencer: str = "proband") -> str:
     raw = _get_field(finding, "experiencer")
-    raw_norm = str(raw).strip().lower() if raw is not None else None
-    default_norm = default_experiencer.strip().lower()
-    if default_norm != "proband" and (raw_norm is None or raw_norm == "proband"):
-        normalized = default_norm
-    elif raw_norm is not None:
-        normalized = raw_norm
-    else:
-        legacy_assertion = _get_field(
-            finding, "assertion", "assertion_status", "status"
-        )
-        if (
-            legacy_assertion is not None
-            and str(legacy_assertion).strip().lower() == "family_history"
-        ):
-            return "family_member"
-        normalized = default_norm
-    return _EXPERIENCER_MAP.get(normalized, "unknown")
+    default = parse_experiencer(default_experiencer)
+    value = default if raw is None else parse_experiencer(raw)
+    if value == PROBAND and default != PROBAND:
+        value = default
+    if value == PROBAND and is_family_history_assertion(
+        _get_field(finding, "assertion", "assertion_status", "status")
+    ):
+        value = FAMILY_HISTORY
+    return _EXPERIENCER_MAP.get(value or UNKNOWN, "unknown")
 
 
 def _map_temporality(finding: Any) -> str:

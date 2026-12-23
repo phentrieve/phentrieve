@@ -9,10 +9,15 @@ adapters hold only the domain logic (including the LLM quota / fallback policy).
 from __future__ import annotations
 
 import json
-from contextlib import suppress
+import logging
+import re
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
+from types import MappingProxyType
 from typing import Any
 
 from fastmcp.server.dependencies import get_http_request
+from pydantic import ValidationError as PydanticValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import api.config as api_config
@@ -26,9 +31,20 @@ from api.llm_quota import (
     release_llm_quota,
     reserve_llm_quota,
 )
-from api.mcp.envelope import McpToolError
+from api.mcp.envelope import McpToolError, describe_exception
 from api.mcp.projection import cap_response_synonyms
-from phentrieve.assertion_vocab import canonicalize_assertion, is_excluded
+from phentrieve.assertion_vocab import (
+    ASSERTION_VALUES,
+    EXPERIENCER_VALUES,
+    FAMILY_HISTORY,
+    NEGATED,
+    UNKNOWN,
+    is_excluded,
+    is_family_history_assertion,
+    parse_assertion,
+    parse_excluded_flag,
+    parse_experiencer,
+)
 from phentrieve.config import (
     DEFAULT_ASSERTION_CONFIG,
     DEFAULT_LANGUAGE,
@@ -42,11 +58,14 @@ from phentrieve.evaluation.term_similarity import (
     HPOTermNotFoundError,
     TermSimilarityResult,
     compute_term_similarity,
+    load_hpo_labels,
 )
 from phentrieve.llm.security_policy import (
     public_llm_configured,
     resolve_public_llm_target,
 )
+from phentrieve.phenopackets.export_models import first_assertion_value
+from phentrieve.phenopackets.utils import drop_reason
 from phentrieve.retrieval.api_helpers import execute_hpo_retrieval_for_api
 from phentrieve.text_processing.config_resolver import resolve_chunking_config
 from phentrieve.text_processing.full_text_service import (
@@ -56,7 +75,12 @@ from phentrieve.text_processing.full_text_service import (
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
 from phentrieve.utils import normalize_id, resolve_language
 
+logger = logging.getLogger("phentrieve.mcp")
+
 McpResult = dict[str, Any]
+
+# Raised by phentrieve.llm.preprocessing.build_extraction_groups.
+_TEXT_TOO_LONG_MARKER = "chunk exceeds max_prompt_tokens"
 
 
 # --------------------------------------------------------------------------- #
@@ -108,11 +132,15 @@ async def search_hpo_terms_service(
             num_results=num_results,
             similarity_threshold=similarity_threshold,
             include_details=include_details,
-            detect_query_assertion=False,
+            detect_query_assertion=True,
+            # The raw request language, as on REST: "auto" lets assertion
+            # detection try every language, because language detection is
+            # unreliable on short queries.
+            query_assertion_language=language or "auto",
             debug=False,
             multi_vector=DEFAULT_MULTI_VECTOR,
         ),
-        timeout_seconds=30.0,
+        timeout_seconds=30.0 if len(text) < 500 else 60.0,
     )
     results = result.get("results", [])
     # R3: cap each result's synonym list in the response (the attribution layer
@@ -120,7 +148,12 @@ async def search_hpo_terms_service(
     for record in results:
         if isinstance(record, dict):
             cap_response_synonyms(record)
-    return {"results": results}
+    # "unknown" when detection failed: never let that read as an affirmed query.
+    return {
+        "query_assertion_status": result.get("original_query_assertion_status")
+        or UNKNOWN,
+        "results": results,
+    }
 
 
 def _retriever_kwargs(retriever: Any | None) -> dict[str, Any]:
@@ -163,11 +196,14 @@ def extract_hpo_terms_service(
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
     retriever: Any = None,
+    cancel_event: LLMCancelToken | None = None,
     service: Any = run_full_text_service,
 ) -> McpResult:
     extra_kwargs = (
         _retriever_kwargs(retriever) if service is run_full_text_service else {}
     )
+    if cancel_event is not None:
+        extra_kwargs["cancel_event"] = cancel_event
     result: McpResult = service(
         text=text,
         extraction_backend="standard",
@@ -204,6 +240,8 @@ def _standard_fallback_result(
     extra_kwargs = (
         _resolve_retriever_from_thread() if service is run_full_text_service else {}
     )
+    if cancel_event is not None:
+        extra_kwargs["cancel_event"] = cancel_event
     if cancel_event is not None and cancel_event.is_set():
         raise TimeoutError("MCP fallback cancelled before inference")
 
@@ -340,12 +378,21 @@ def extract_hpo_terms_llm_service(
         if quota_status is not None and active_cancel_event.llm_calls_started == 0:
             release_llm_quota(quota_status)
         raise
-    except Exception:
+    except Exception as exc:
         # Only refund if no paid provider call started; after spend, keep the reservation.
         if quota_status is not None and active_cancel_event.llm_calls_started == 0:
             release_llm_quota(quota_status)
         if not allow_standard_fallback or active_cancel_event.is_set():
+            # The one library ValueError here that the caller can fix.
+            if isinstance(exc, ValueError) and _TEXT_TOO_LONG_MARKER in str(exc):
+                raise McpToolError(
+                    "invalid_input",
+                    "The text has a passage without sentence breaks that is too long "
+                    "for LLM extraction; split it into shorter sentences or texts.",
+                    details={"field": "text"},
+                ) from exc
             raise
+        logger.warning("mcp_llm_fallback_to_standard cause=%s", describe_exception(exc))
         return _standard_fallback_result(
             fallback_meta={
                 "fallback_reason": "llm_backend_error",
@@ -476,15 +523,60 @@ def compare_hpo_terms_service(
 # --------------------------------------------------------------------------- #
 # Phenopacket export (reuses the REST router's mapping + bundle logic)
 # --------------------------------------------------------------------------- #
-def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> Any:
+def _unrecognized_value(idx: int, key: str, allowed: tuple[str, ...]) -> McpToolError:
+    # The value itself is not echoed: it is free text written by the caller.
+    return McpToolError(
+        "invalid_input",
+        f"phenotypes[{idx}].{key} is not a recognized value; use one of: "
+        f"{', '.join(allowed)}. Nothing was exported.",
+        details={"field": f"phenotypes[{idx}].{key}", "allowed_values": list(allowed)},
+    )
+
+
+def _resolve_export_status(p: dict[str, Any], idx: int) -> tuple[str, str]:
+    """Return the canonical ``(assertion, experiencer)`` of a phenotype dict.
+
+    Callers write these dicts by hand, so an unrecognized assertion, experiencer
+    or ``excluded`` flag is rejected instead of being read as an observed finding
+    of the patient. ``excluded: true`` is authoritative over the assertion (#407).
+    """
+    raw_assertion = first_assertion_value(p)
+    experiencer = parse_experiencer(p.get("experiencer"))
+    if experiencer is None:
+        raise _unrecognized_value(idx, "experiencer", EXPERIENCER_VALUES)
+    # Legacy extractor output carries family-ness in the assertion (B1/B2).
+    if is_family_history_assertion(raw_assertion):
+        return UNKNOWN, FAMILY_HISTORY
+    assertion = parse_assertion(raw_assertion)
+    if assertion is None:
+        raise _unrecognized_value(idx, "assertion", ASSERTION_VALUES)
+    try:
+        excluded = parse_excluded_flag(p.get("excluded"))
+    except ValueError as exc:
+        raise _unrecognized_value(idx, "excluded", ("true", "false")) from exc
+    # A normalcy verdict is a ruled-out abnormality; uncertain stays uncertain so
+    # the exporter can leave it out rather than export it as observed (#399).
+    if excluded or is_excluded(assertion):
+        assertion = NEGATED
+    return assertion, experiencer
+
+
+def _coerce_export_phenotype(
+    request_cls: Any,
+    p: dict[str, Any],
+    idx: int,
+    labels: Mapping[str, str] = MappingProxyType({}),
+) -> Any:
     """Map a phenotype dict onto ExportPhenotypeRequest, accepting both the
     canonical {hpo_id, label, assertion} shape and the extractor's
     {id, name, assertion_status} shape, and carrying score -> confidence.
+    ``labels`` supplies the HPO label when the dict has none. Returns None for a
+    finding that is not the subject's (see :func:`_resolve_export_status`).
 
     Raises a typed invalid_input error (not a raw KeyError) when the id is
     missing, with a did-you-mean mapping hint (defects M2, H3, M3).
     """
-    hpo_id = p.get("hpo_id") or p.get("id")
+    hpo_id = _phenotype_id(p)
     if not hpo_id:
         raise McpToolError(
             "invalid_input",
@@ -493,18 +585,20 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
             "aggregated_hpo_terms from an extract call directly.",
             details={"field": f"phenotypes[{idx}].hpo_id"},
         )
-    assertion = p.get("assertion") or p.get("status") or p.get("assertion_status")
-    # A family-history mention is not a proband phenotypic feature; never fold it
-    # into an affirmed feature on the subject (LLM-1). Drop it from the packet.
-    # Experiencer (not assertion) now carries family-ness (B1 split them into
-    # separate axes); key the guard on experiencer, keeping the legacy
-    # assertion check as a defensive OR fallback (B2). A finding of another
-    # person who is not a relative (experiencer "other") is dropped likewise.
-    experiencer = str(p.get("experiencer") or "").strip().lower()
-    if (
-        experiencer in {"family_history", "other"}
-        or str(assertion).strip().lower() == "family_history"
-    ):
+    # Checked here, not only by the schema, so a dropped item is reported by a
+    # real term id rather than by arbitrary caller text.
+    if not re.fullmatch(r"HP:\d{7}", str(hpo_id)):
+        raise McpToolError(
+            "invalid_input",
+            f"phenotypes[{idx}].hpo_id must be an HPO id such as HP:0001250.",
+            details={"field": f"phenotypes[{idx}].hpo_id"},
+        )
+    assertion, experiencer = _resolve_export_status(p, idx)
+    # A finding of a relative or another person, or one without a readable
+    # assertion, is not a phenotypic feature of the subject. The request schema
+    # carries no experiencer, so it has to be left out here.
+    reason = drop_reason(assertion, experiencer)
+    if reason is not None and reason != "uncertain":
         return None
     confidence = p.get("score")
     if confidence is None:
@@ -563,16 +657,8 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
         extra_kwargs["text_attributions"] = normalized_attrs
     return request_cls(
         hpo_id=hpo_id,
-        label=p.get("label") or p.get("name") or hpo_id,
-        # The extractor's ``excluded`` flag is authoritative; the assertion
-        # string is checked too so negation synonyms are never exported as
-        # present (#407). Uncertain stays uncertain so the exporter can leave it
-        # out rather than exporting it as observed (#399).
-        assertion_status=(
-            "negated"
-            if p.get("excluded") is True or is_excluded(assertion)
-            else canonicalize_assertion(assertion)
-        ),
+        label=p.get("label") or p.get("name") or labels.get(hpo_id) or hpo_id,
+        assertion_status=assertion,
         temporality=p.get("temporality"),
         certainty=p.get("certainty"),
         confidence=confidence,
@@ -584,7 +670,29 @@ def _coerce_export_phenotype(request_cls: Any, p: dict[str, Any], idx: int) -> A
     )
 
 
-# --------------------------------------------------------------------------- #
+@contextmanager
+def _request_errors_as_invalid_input(prefix: str = "") -> Iterator[None]:
+    """Report a request-schema violation as the caller's error, naming the field.
+
+    Only the request models are built under this: a ``ValueError`` from anywhere
+    else in the server is a server fault and stays ``internal``.
+    """
+    try:
+        yield
+    except PydanticValidationError as exc:
+        first = exc.errors(include_input=False, include_url=False)[0]
+        loc = prefix + ".".join(str(part) for part in first.get("loc", ()))
+        raise McpToolError(
+            "invalid_input",
+            f"Invalid input -- `{loc}`: {first['msg']}",
+            details={"field": loc},
+        ) from exc
+
+
+def _phenotype_id(p: dict[str, Any]) -> Any:
+    return p.get("hpo_id") or p.get("id")
+
+
 def export_phenopacket_service(
     *,
     case_id: str,
@@ -606,26 +714,42 @@ def export_phenopacket_service(
         PhenopacketExportResponse,
     )
 
-    export_phenotypes = [
-        coerced
-        for idx, p in enumerate(phenotypes)
-        if (coerced := _coerce_export_phenotype(ExportPhenotypeRequest, p, idx))
-        is not None
-    ]
-    export_request = PhenopacketExportRequest(
-        case_id=case_id,
-        case_label=case_label,
-        input_text=input_text,
-        subject=ExportSubjectRequest(**subject) if subject else None,
-        include_annotation_sidecar=include_annotation_sidecar,
-        phenotypes=export_phenotypes,
+    # The lean extract hints and hand-written items may omit the label.
+    labels = load_hpo_labels(
+        str(_phenotype_id(p))
+        for p in phenotypes
+        if _phenotype_id(p) and not (p.get("label") or p.get("name"))
     )
+    export_phenotypes = []
+    dropped: list[dict[str, Any]] = []
+    for idx, p in enumerate(phenotypes):
+        with _request_errors_as_invalid_input(f"phenotypes[{idx}]."):
+            coerced = _coerce_export_phenotype(ExportPhenotypeRequest, p, idx, labels)
+        if coerced is None:
+            reason = drop_reason(*_resolve_export_status(p, idx))
+            dropped.append({"hpo_id": _phenotype_id(p), "reason": reason})
+        else:
+            export_phenotypes.append(coerced)
+    with _request_errors_as_invalid_input("subject."):
+        export_subject = ExportSubjectRequest(**subject) if subject else None
+    with _request_errors_as_invalid_input():
+        export_request = PhenopacketExportRequest(
+            case_id=case_id,
+            case_label=case_label,
+            input_text=input_text,
+            subject=export_subject,
+            include_annotation_sidecar=include_annotation_sidecar,
+            phenotypes=export_phenotypes,
+        )
     aggregated = [_map_phenotype_for_export(p) for p in export_request.phenotypes]
     bundle = export_phenopacket_bundle(
         aggregated_results=aggregated,
         input_text=export_request.input_text,
         include_annotation_sidecar=export_request.include_annotation_sidecar,
     )
+    # Findings that are not in the packet, so a caller never takes an empty or
+    # shorter packet for "nothing was found".
+    dropped.extend(bundle.get("dropped_phenotypes") or [])
     bundle = _apply_request_metadata_to_bundle(bundle, export_request)
     result = PhenopacketExportResponse.model_validate(bundle).model_dump(
         exclude_none=True
@@ -643,6 +767,7 @@ def export_phenopacket_service(
             # ``phenopacket_json`` string (backward compat) and skip the parsed
             # ``phenopacket`` field rather than failing the whole response.
             pass
+    result["dropped_phenotypes"] = dropped
     return result
 
 

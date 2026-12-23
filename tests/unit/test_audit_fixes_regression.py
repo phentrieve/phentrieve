@@ -702,16 +702,22 @@ async def test_mcp_run_inference_in_thread_timeout_returns_promptly_and_sets_can
 
 @pytest.mark.asyncio
 async def test_mcp_diagnostics_does_not_leak_cross_user_value_error_text() -> None:
-    from api.mcp.envelope import get_recent_errors, run_mcp_tool
+    from api.mcp.envelope import McpToolError, get_recent_errors, run_mcp_tool
 
-    async def _bad_input():
-        raise ValueError("Invalid language for Patient John SecretDoe")
+    text = "Invalid language for Patient John SecretDoe"
+    for exc, code in (
+        (McpToolError("invalid_input", text), "invalid_input"),
+        (ValueError(text), "internal"),  # not raised as an input error
+    ):
 
-    result = await run_mcp_tool("extract_hpo_terms", _bad_input)
-    assert result.structured_content["error_code"] == "invalid_input"
-    recent = get_recent_errors()
-    assert recent
-    assert "SecretDoe" not in recent[-1]["message"]
+        async def _fails(exc: Exception = exc) -> None:
+            raise exc
+
+        result = await run_mcp_tool("extract_hpo_terms", _fails)
+        assert result.structured_content["error_code"] == code
+        recent = get_recent_errors()
+        assert recent
+        assert "SecretDoe" not in str(recent[-1])
 
 
 def test_mcp_lca_details_never_returns_zero_for_distinct_terms() -> None:

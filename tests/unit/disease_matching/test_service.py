@@ -79,6 +79,18 @@ def test_include_uncertain_scores_them_as_present(mini_index: DiseaseIndex) -> N
     assert [d.score for d in off.diseases] != [d.score for d in on.diseases]
 
 
+def test_unreadable_assertion_is_never_scored_as_present(
+    mini_index: DiseaseIndex,
+) -> None:
+    profile = _p(("HP:0000003", "affirmed"), ("HP:0000004", "see letter"))
+    for include_uncertain in (False, True):
+        result = rank(mini_index, profile, include_uncertain=include_uncertain)
+        assert result.scored == ["HP:0000003"]
+        assert {n.hpo_id: n.reason for n in result.not_scored} == {
+            "HP:0000004": "uncertain"
+        }
+
+
 def test_aliases_resolve_to_current_terms(mini_index: DiseaseIndex) -> None:
     by_alias = rank(mini_index, _p(("HP:0000099", "affirmed")))
     current = rank(mini_index, _p(("HP:0000003", "affirmed")))
