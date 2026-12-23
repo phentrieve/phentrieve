@@ -72,3 +72,34 @@ def test_dependabot_updates_the_uv_lock() -> None:
     root = {u["package-ecosystem"] for u in config["updates"] if u["directory"] == "/"}
     assert "uv" in root
     assert "pip" not in root
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "docker-publish.yml"])
+def test_image_builds_do_not_replay_cached_package_layers(name: str) -> None:
+    """A registry-cached `apt-get upgrade` layer kept failing the scan before the push
+    that would have refreshed the cache, so no image was published for weeks."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    )
+    refresh = "${{ github.run_id }}-${{ github.run_attempt }}"
+    env = workflow.get("env", {})
+    builds = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "docker/build-push-action" in step.get("uses", "")
+    ]
+
+    assert builds
+    for step in builds:
+        args = step["with"]["build-args"].replace(
+            "${{ env.SECURITY_REFRESH }}", env.get("SECURITY_REFRESH", "")
+        )
+        assert f"SECURITY_REFRESH={refresh}" in args, step["name"]
+
+
+def test_published_images_are_rebuilt_on_a_schedule() -> None:
+    text = (REPO_ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r"^  schedule:\n    - cron: ", text, re.MULTILINE)

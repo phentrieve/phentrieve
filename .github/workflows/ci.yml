@@ -295,7 +295,8 @@ jobs:
           VITE_API_URL: /api/v1
 
   # Runs only after the code it packages has passed tests; reuses the public
-  # registry build cache that docker-publish.yml writes on main.
+  # registry build cache that docker-publish.yml writes on main, except for the OS package
+  # layers (SECURITY_REFRESH): the scan must see current Debian and Alpine packages.
   docker-build-test:
     name: Docker Build & Scan (${{ matrix.service }})
     needs: [changes, python-lint, python-test, frontend-ci]
@@ -327,6 +328,7 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/${{ matrix.service }}:buildcache
           build-args: |
             ${{ matrix.service == 'frontend' && 'VITE_API_URL=/api/v1' || '' }}
+            SECURITY_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Scan image (fail on fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

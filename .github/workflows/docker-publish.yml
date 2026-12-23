@@ -14,6 +14,10 @@ on:
       - 'tests/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
+  # Weekly rebuild and rescan, so :latest picks up Debian and Alpine security fixes even
+  # when nothing is merged.
+  schedule:
+    - cron: '0 3 * * 2'
   workflow_dispatch:
 
 # Prevent concurrent builds - API image takes 20+ minutes
@@ -29,6 +33,11 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME_API: ${{ github.repository }}/api
   IMAGE_NAME_FRONTEND: ${{ github.repository }}/frontend
+  # Rebuilds the OS package layers instead of replaying them from the registry cache. That
+  # cache is only rewritten after a passing scan, so a stale layer with a fixable CVE would
+  # block publishing for good. The scanned and the pushed build share the value (and the
+  # local builder cache), so the pushed layers are the scanned ones.
+  SECURITY_REFRESH: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   # Security: Lint Dockerfiles
@@ -127,7 +136,9 @@ jobs:
           # This embeds HPO data + vector indexes for instant cold starts
           build-args: |
             BUNDLE_URL=https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz
+            BUNDLE_SHA256=3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8
             BUILD_INDEXES=false
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       - name: Scan API image with Trivy
         id: trivy-api
@@ -229,7 +240,9 @@ jobs:
           platforms: linux/amd64
           build-args: |
             BUNDLE_URL=https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz
+            BUNDLE_SHA256=3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8
             BUILD_INDEXES=false
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on API image
@@ -315,6 +328,7 @@ jobs:
           platforms: linux/amd64
           build-args: |
             VITE_API_URL=/api/v1
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       - name: Scan Frontend image with Trivy
         id: trivy-frontend
@@ -386,6 +400,7 @@ jobs:
           platforms: linux/amd64
           build-args: |
             VITE_API_URL=/api/v1
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on Frontend image
