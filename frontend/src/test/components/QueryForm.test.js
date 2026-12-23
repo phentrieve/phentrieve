@@ -131,6 +131,8 @@ describe('QueryForm submit shortcut (#572)', () => {
     };
     expect(press({ shiftKey: true })).toBe(false);
     expect(press({ isComposing: true })).toBe(false);
+    // Safari, for the Enter that confirms a composition
+    expect(press({ keyCode: 229 })).toBe(false);
     expect(wrapper.emitted('submit')).toBeUndefined();
 
     expect(press()).toBe(true);

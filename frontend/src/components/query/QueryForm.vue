@@ -186,7 +186,8 @@ export default {
   methods: {
     // A query submits on Enter (Shift+Enter breaks the line); a note only on Ctrl/Cmd+Enter.
     onEnter(event) {
-      if (event.isComposing) return;
+      // Safari ends a composition before the Enter that confirms it, but still marks it with 229
+      if (event.isComposing || event.keyCode === 229) return;
       const submits = this.isTextProcessModeActive
         ? event.ctrlKey !== event.metaKey && !event.shiftKey && !event.altKey
         : !event.shiftKey;
