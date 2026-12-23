@@ -1662,7 +1662,7 @@ def test_pipeline_skips_single_group_grouped_large_after_output_truncation(
         "ungrouped",
         "grouped_small",
     ]
-    assert [group["chunk_ids"] for group in phase1_trace["groups"]] == [[1], [2, 3]]
+    assert [group["chunk_ids"] for group in phase1_trace["groups"]] == [[1, 2], [2, 3]]
     assert phase1_trace["final_mode"] == "grouped_small"
     assert phase1_trace["failure_class"] == "structured_json_invalid"
     assert result.meta.phase_counts["phase1_fallbacks"] == 1
@@ -1822,7 +1822,14 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
     monkeypatch,
 ) -> None:
     result, provider = _run_truncation_scenario(
-        monkeypatch, [_truncated_response(), _truncated_response()]
+        monkeypatch,
+        [
+            _truncated_response(),
+            _truncated_response(),
+            # Only its unanswered chunk is then asked alone, and fails again.
+            _truncated_response(),
+            _truncated_response(),
+        ],
     )
 
     # The request still succeeds with the findings of the other groups ...
@@ -1832,16 +1839,19 @@ def test_group_still_truncated_after_retry_is_reported_unrecovered(
         2048,
         2048,
         65536,
+        2048,
+        65536,
     ]
+    assert provider.responses == []
     # ... but the lost group is counted, so callers can flag the result.
     counts = result.meta.phase_counts
     assert counts["phase1_unrecovered_groups"] == 1
-    assert counts["phase1_truncation_retries"] == 1
-    assert counts["phase1_failed_groups"] == 1
-    failed_group = result.meta.trace["phase1"]["groups"][1]
+    assert counts["phase1_truncation_retries"] == 2
+    assert counts["phase1_failed_groups"] == 2
+    failed_group = result.meta.trace["phase1"]["groups"][-1]
     assert failed_group["status"] == "failed"
     assert failed_group["truncation_retry"] is True
-    assert failed_group["chunk_ids"] == [3, 4]
+    assert failed_group["chunk_ids"] == [4]
 
 
 def test_truncation_retries_stop_when_the_request_budget_is_spent(
