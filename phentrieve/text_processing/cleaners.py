@@ -123,12 +123,18 @@ def normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def same_length_lower(text: str) -> str:
-    """Lowercase ``text`` while preserving 1:1 character offsets.
+# Word processors and PDFs write "d\u2019ataxie"; the cue lists write "d'".
+_TYPOGRAPHIC_APOSTROPHES = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc", "'"))
 
-    Characters such as Turkish dotted capital 'İ' (U+0130) expand to two code
-    points under ``str.lower()``, shifting every subsequent character index.
+
+def same_length_lower(text: str) -> str:
+    """Lowercase ``text`` for cue matching while preserving 1:1 character offsets.
+
+    Typographic apostrophes become ASCII ones. Characters such as Turkish dotted
+    capital 'İ' (U+0130) expand to two code points under ``str.lower()``,
+    shifting every subsequent character index.
     """
+    text = text.translate(_TYPOGRAPHIC_APOSTROPHES)
     lowered = text.lower()
     if len(lowered) == len(text):
         return lowered

@@ -11,6 +11,7 @@ the module name). Tests exercise them via the public function.
 import logging
 import re
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from typing import Any
 
 from phentrieve.config import DEFAULT_HPO_DB_FILENAME
@@ -23,9 +24,12 @@ from phentrieve.retrieval.text_attribution import (
     _compile_phrase_pattern,
     get_text_attributions,
 )
+from phentrieve.text_processing.cleaners import same_length_lower
 from phentrieve.utils import get_default_data_dir, resolve_data_path
 
 logger = logging.getLogger(__name__)
+
+_EDGE_PUNCTUATION = ".,;:!?()[]\"'"
 
 _STATUS_PRIORITY: dict[str, int] = {
     "affirmed": 3,
@@ -187,28 +191,69 @@ def _find_negated_scope_spans(
 ) -> list[tuple[int, int]]:
     """Locate each negated scope concept inside the chunk text.
 
-    The detector reports the negated concept text (e.g. "regression"); we
-    re-find all word-bounded occurrences directly on ``chunk_text`` (avoiding
-    ``.lower()`` offset shifts on characters like Turkish ``İ``). Falls back
-    to the scope's longest content word (len > 1) when punctuation differs.
+    The detector reports the negated concept text (e.g. "regression"), lowered
+    without changing offsets; we re-find all word-bounded occurrences. The final
+    cleaner strips words from both ends of a chunk, so a scope that is not found
+    as a whole is located by the longest run of words it shares with the chunk.
     """
+    chunk_text = same_length_lower(chunk_text)
+    chunk_words = [
+        (m.group().strip(_EDGE_PUNCTUATION), m.start(), m.end())
+        for m in re.finditer(r"\S+", chunk_text)
+    ]
     spans: list[tuple[int, int]] = []
     for raw in scope_texts:
-        scope = " ".join((raw or "").split())
+        scope = " ".join((raw or "").split()).strip(_EDGE_PUNCTUATION)
         if not scope:
             continue
         matches = list(_compile_phrase_pattern(scope).finditer(chunk_text))
         if matches:
             spans.extend((m.start(), m.end()) for m in matches)
             continue
-        words = [w for w in re.findall(r"\w+", scope) if len(w) > 1]
-        if words:
-            longest = max(words, key=len)
-            spans.extend(
-                (m.start(), m.end())
-                for m in _compile_phrase_pattern(longest).finditer(chunk_text)
-            )
+        scope_words = [word.strip(_EDGE_PUNCTUATION) for word in scope.split()]
+        run = SequenceMatcher(
+            None, scope_words, [word for word, _, _ in chunk_words], autojunk=False
+        ).find_longest_match()
+        if any(len(word) > 3 for word in scope_words[run.a : run.a + run.size]):
+            spans.append((chunk_words[run.b][1], chunk_words[run.b + run.size - 1][2]))
     return spans
+
+
+# "Absent speech", "Lack of sweating", "Inability to walk", "Aplasia/Agenesis of
+# the corpus callosum": the term itself says that something is missing.
+_ABSENCE = (
+    r"absent|absence of|lack of|lacking|no|missing|inability to|unable to|"
+    r"cannot|aplasia/agenesis of|agenesis of|aplasia of"
+)
+_ABSENCE_NAME = re.compile(
+    rf"(?:(?:complete|total|congenital)\s+)?(?:{_ABSENCE})\s+(?:the\s+)?(\w.*)"
+)
+
+
+def _absence_verdict(names: list[str], scope_texts: list[str]) -> str | None:
+    """Status of a phenotype defined by absence, given what the text negates.
+
+    "No speech at age 4" negates "speech" and thereby affirms "Absent speech";
+    "no lack of speech" excludes it, and "no speech delay" says nothing about
+    it (None). Only a scope that starts with the missing thing counts.
+    """
+    lowered = (" ".join(same_length_lower(name).split()) for name in names)
+    cores = {m.group(1) for name in lowered if (m := _ABSENCE_NAME.fullmatch(name))}
+    if not cores:
+        return None
+    core = "|".join(re.escape(core) for core in sorted(cores, key=len, reverse=True))
+    excluded = re.compile(rf"\b(?:{_ABSENCE})\s+(?:the\s+)?(?:{core})\b")
+    affirmed = re.compile(
+        rf"(?:(?:the|any|a|an|his|her)\s+)?(?:{core})(?:s|ed|ing)?"
+        # "until"/"at night" limit the absence: that is a different finding.
+        r"\s*(?:$|[.,;:!?)]|(?:at|by)\s+(?:the\s+)?(?:age|\d))"
+    )
+    scopes = [" ".join(scope.split()) for scope in scope_texts if scope]
+    if any(excluded.search(scope) for scope in scopes):
+        return "negated"
+    if any(affirmed.match(scope) for scope in scopes):
+        return "affirmed"
+    return None
 
 
 def _resolve_match_assertion(
@@ -216,6 +261,7 @@ def _resolve_match_assertion(
     chunk_text: str,
     scope_texts: list[str],
     attributions: list[dict[str, Any]],
+    names: list[str] | None = None,
 ) -> str | None:
     """Refine a chunk-level negation to the matches it actually scopes.
 
@@ -224,9 +270,14 @@ def _resolve_match_assertion(
     localized in the chunk, or the match has no attribution span, fall back to
     the chunk-level status so cue-stripped single-concept chunks stay negated
     (preserves the C1 behaviour).
+
+    ``names`` are the label and synonyms of the matched term. A term that is
+    defined by absence is affirmed by the negation of what is missing.
     """
     if chunk_status != "negated" or not scope_texts:
         return chunk_status
+    if verdict := _absence_verdict(names or [], scope_texts):
+        return verdict
     neg_spans = _find_negated_scope_spans(chunk_text, scope_texts)
     if not neg_spans or not attributions:
         return chunk_status
@@ -271,6 +322,7 @@ def build_evidence_map(
                 chunk_text,
                 scope_texts,
                 attributions_in_chunk,
+                [term["name"], *synonyms],
             )
             evidence_map[hpo_id].append(
                 {
