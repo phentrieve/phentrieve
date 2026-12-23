@@ -128,8 +128,9 @@ def test_transformers_uses_the_patched_5x_major() -> None:
     assert any(
         "transformers>=5.5.0,<6.0.0" in dependency for dependency in dependencies
     )
-    # GHSA-29pf-2h5f-8g72 is fixed in 5.3.0 and GHSA-fgcw-684q-jj6r in 5.5.0.
-    assert Version("5.5.0") <= packages["transformers"] < Version("6.0.0")
+    # GHSA-29pf-2h5f-8g72 is fixed in 5.3.0, GHSA-fgcw-684q-jj6r in 5.5.0 and
+    # GHSA-p9cj-vqc4-6qf6 (CVE-2026-145808) in 5.25.0.
+    assert Version("5.25.0") <= packages["transformers"] < Version("6.0.0")
 
     for advisory in (
         "PYSEC-2025-217",
@@ -177,6 +178,7 @@ def test_transitive_security_floors_are_pinned_in_constraints() -> None:
     packages = _uv_packages()
 
     expected = {
+        "transformers": Version("5.25.0"),  # GHSA-p9cj-vqc4-6qf6, CVE-2026-145808
         "cryptography": Version("50.0.0"),  # GHSA-g6cj-pr64-35w5
         "pyasn1": Version("0.6.4"),  # GHSA-m4p7-r5rc-7g4j and friends
         "pymdown-extensions": Version("11.0.1"),  # GHSA-gm37-52c6-37mw
