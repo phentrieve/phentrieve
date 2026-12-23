@@ -58,13 +58,28 @@ export function resolveChunkOffsetsInNote(noteText, chunks) {
   return offsets;
 }
 
+/** Whether text[start, end) is not part of a longer word (\b only knows ASCII letters). */
+function isWholeWord(text, start, end) {
+  return (
+    !/[\p{L}\p{M}\p{N}_]$/u.test(text.slice(Math.max(0, start - 2), start)) &&
+    !/^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end, end + 2))
+  );
+}
+
 /**
  * First case-insensitive match of matchedText within noteText[from, to). The
  * search runs on the original note, because lowering it first can change its
  * length ("İ" lowers to two code points) and shift the offsets (#411). Any
  * whitespace run matches any other, since chunk text has its whitespace collapsed.
+ * With wholeWord, "Pain" matches "pain" or "pains" but not "painting".
  */
-export function resolveMatchedTextRange(noteText, matchedText, from = 0, to = noteText.length) {
+export function resolveMatchedTextRange(
+  noteText,
+  matchedText,
+  from = 0,
+  to = noteText.length,
+  { wholeWord = false } = {}
+) {
   if (typeof matchedText !== 'string' || matchedText.trim() === '') {
     return null;
   }
@@ -76,15 +91,13 @@ export function resolveMatchedTextRange(noteText, matchedText, from = 0, to = no
     .join('\\s+');
   // Every word is escaped; only literal words joined by \s+ reach the RegExp.
   // eslint-disable-next-line security/detect-non-literal-regexp
-  const match = new RegExp(pattern, 'iu').exec(noteText.slice(from, to));
-  if (!match) {
-    return null;
+  const expression = new RegExp(wholeWord ? `${pattern}(?:e?s)?` : pattern, 'giu');
+  for (const match of noteText.slice(from, to).matchAll(expression)) {
+    const start = from + match.index;
+    const end = start + match[0].length;
+    if (!wholeWord || isWholeWord(noteText, start, end)) return { start, end };
   }
-
-  return {
-    start: from + match.index,
-    end: from + match.index + match[0].length,
-  };
+  return null;
 }
 
 function parseConfidence(value) {
@@ -168,11 +181,13 @@ export function seedAnnotationsFromResponse({ note, response }) {
   // Text searched within the given chunks, or within the whole note only when
   // none of them has a note position: a whole-note search takes the first
   // occurrence, which may be another sentence (#411).
-  function findInChunks(text, chunkIds) {
+  function findInChunks(text, chunkIds, options) {
     const ranges = chunkIds.map(chunkRange).filter(Boolean);
-    if (ranges.length === 0) return resolveMatchedTextRange(noteText, text);
+    if (ranges.length === 0) {
+      return resolveMatchedTextRange(noteText, text, 0, noteText.length, options);
+    }
     for (const { start, end } of ranges) {
-      const found = resolveMatchedTextRange(noteText, text, start, end);
+      const found = resolveMatchedTextRange(noteText, text, start, end, options);
       if (found) return found;
     }
     return null;
@@ -266,7 +281,7 @@ export function seedAnnotationsFromResponse({ note, response }) {
         term.top_evidence_chunk_id,
         ...(Array.isArray(term.source_chunk_ids) ? term.source_chunk_ids : []),
       ].filter((id) => id != null);
-      const byLabel = findInChunks(term.name, sourceIds);
+      const byLabel = findInChunks(term.name, sourceIds, { wholeWord: true });
       if (byLabel) {
         spans.push({
           start: byLabel.start,
