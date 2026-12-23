@@ -12,6 +12,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -50,6 +51,8 @@ StableBackendResponse = dict[str, Any]
 BackendCallable = Callable[..., StableBackendResponse | Mapping[str, Any] | None]
 logger = logging.getLogger(__name__)
 MAX_GROUNDED_PHASE1_INPUT_TOKENS = 30000
+# Chunks queried between two cancellation checks.
+CANCEL_CHECK_CHUNKS = 64
 
 
 def _coerce_list(value: Any) -> list[Any]:
@@ -763,17 +766,110 @@ def adapt_standard_response(
     )
 
 
-def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
-    """Run the existing pipeline and extraction orchestrator for standard mode."""
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise LLMRequestCancelledError("Text processing cancelled by caller")
+
+
+class _CancellableRetriever:
+    """Retriever view that checks for cancellation between batches of chunks."""
+
+    _BATCHED_METHODS = frozenset({"query_batch", "query_batch_multi_vector"})
+
+    def __init__(self, retriever: Any, cancel_event: threading.Event) -> None:
+        self._retriever = retriever
+        self._cancel_event = cancel_event
+
+    def __getattr__(self, name: str) -> Any:
+        attribute = getattr(self._retriever, name)
+        if name not in self._BATCHED_METHODS:
+            return attribute
+
+        def query_in_batches(texts: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+            results: list[dict[str, Any]] = []
+            for start in range(0, len(texts), CANCEL_CHECK_CHUNKS):
+                _raise_if_cancelled(self._cancel_event)
+                batch = texts[start : start + CANCEL_CHECK_CHUNKS]
+                results.extend(attribute(texts=batch, **kwargs))
+            return results
+
+        return query_in_batches
+
+
+def _family_chunk_indices(processed_chunks: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Indices of the chunks that are about a relative, not the patient."""
+    from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+    return {
+        idx
+        for idx, chunk in enumerate(processed_chunks)
+        if (chunk.get("assertion_details") or {}).get("experiencer")
+        == FAMILY_EXPERIENCER
+    }
+
+
+def _aggregate_by_experiencer(
+    processed_chunks: Sequence[Mapping[str, Any]],
+    chunk_results: list[dict[str, Any]],
+    *,
+    min_confidence_for_aggregated: float,
+    include_details: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Aggregate matches into separate patient and family term lists."""
+    from phentrieve.text_processing._hpo_extraction_helpers import (
+        aggregate_and_rank,
+        build_evidence_map,
+        load_term_details,
+    )
+    from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+    synonyms_cache, definitions_cache = load_term_details(
+        all_hpo_ids={
+            match["id"]
+            for chunk_result in chunk_results
+            for match in chunk_result.get("matches", [])
+        },
+        include_details=include_details,
+    )
+
+    def aggregate(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return aggregate_and_rank(
+            evidence_map=build_evidence_map(
+                chunk_results=results,
+                hpo_synonyms_cache=synonyms_cache,
+            ),
+            min_confidence_for_aggregated=min_confidence_for_aggregated,
+            hpo_synonyms_cache=synonyms_cache,
+            hpo_definitions_cache=definitions_cache,
+            include_details=include_details,
+        )
+
+    family_idx = _family_chunk_indices(processed_chunks)
+    patient_terms = aggregate(
+        [c for c in chunk_results if c["chunk_idx"] not in family_idx]
+    )
+    family_terms = aggregate([c for c in chunk_results if c["chunk_idx"] in family_idx])
+    for term in family_terms:
+        term["experiencer"] = FAMILY_EXPERIENCER
+    return patient_terms, family_terms
+
+
+def run_standard_backend(
+    *, text: str, cancel_event: threading.Event | None = None, **kwargs: Any
+) -> StableBackendResponse:
+    """Run the existing pipeline and extraction orchestrator for standard mode.
+
+    Raises:
+        LLMRequestCancelledError: If ``cancel_event`` is set before the work is
+            done. It is checked between stages and between batches of chunks.
+    """
+    _raise_if_cancelled(cancel_event)
     from phentrieve.embeddings import load_embedding_model
     from phentrieve.retrieval.dense_retriever import DenseRetriever
     from phentrieve.text_processing.hpo_extraction_orchestrator import (
         orchestrate_hpo_extraction,
     )
-    from phentrieve.text_processing.pipeline import (
-        FAMILY_EXPERIENCER,
-        TextProcessingPipeline,
-    )
+    from phentrieve.text_processing.pipeline import TextProcessingPipeline
 
     text_pipeline = kwargs.pop("text_pipeline", None)
     retriever = kwargs.pop("retriever", None)
@@ -835,6 +931,7 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
                 f"Failed to initialize dense retriever for model '{retrieval_model_name}'"
             )
 
+    _raise_if_cancelled(cancel_event)
     processed_chunks = text_pipeline.process(text, include_positions=include_positions)
     if not processed_chunks:
         return adapt_standard_response([], ([], []))
@@ -861,20 +958,21 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
     )
     include_details = kwargs.pop("include_details", False)
 
-    # Findings of relatives leave the patient's aggregate (#400). Compute
-    # family_idx first so notes with family findings skip the initial
-    # aggregation pass and avoid double load_term_details/build_evidence_map.
-    family_results: list[dict[str, Any]] = []
-    family_idx = {
-        idx
-        for idx, chunk in enumerate(processed_chunks)
-        if (chunk.get("assertion_details") or {}).get("experiencer")
-        == FAMILY_EXPERIENCER
-    }
+    adaptive_cfg = kwargs.pop("adaptive_rechunking", None)
+    adaptive_enabled = adaptive_cfg is not None and getattr(
+        adaptive_cfg, "enabled", False
+    )
+    # Findings of relatives leave the patient's aggregate (#400), and adaptive
+    # rechunking changes the matches. Both aggregate once afterwards, which
+    # avoids double load_term_details/build_evidence_map.
+    aggregate_later = adaptive_enabled or bool(_family_chunk_indices(processed_chunks))
     orchestrate_kwargs: dict[str, Any] = {}
-    if family_idx:
+    if aggregate_later:
         orchestrate_kwargs["skip_aggregation"] = True
 
+    if cancel_event is not None:
+        _raise_if_cancelled(cancel_event)
+        retriever = _CancellableRetriever(retriever, cancel_event)
     extraction_result = orchestrate_hpo_extraction(
         text_chunks=text_chunks,
         retriever=retriever,
@@ -890,81 +988,38 @@ def run_standard_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
     )
     aggregated_results = extraction_result.aggregated_results
     chunk_results = extraction_result.chunk_results
-    raw_query_results = extraction_result.raw_query_results
-
-    if family_idx:
-        from phentrieve.text_processing._hpo_extraction_helpers import (
-            aggregate_and_rank,
-            build_evidence_map,
-            load_term_details,
-        )
-
-        proband_chunks = [c for c in chunk_results if c["chunk_idx"] not in family_idx]
-        family_chunks = [c for c in chunk_results if c["chunk_idx"] in family_idx]
-        all_hpo_ids = {
-            match["id"]
-            for chunk_result in chunk_results
-            for match in chunk_result.get("matches", [])
-        }
-        synonyms_cache, definitions_cache = load_term_details(
-            all_hpo_ids=all_hpo_ids,
-            include_details=include_details,
-        )
-        aggregated_results = aggregate_and_rank(
-            evidence_map=build_evidence_map(
-                chunk_results=proband_chunks,
-                hpo_synonyms_cache=synonyms_cache,
-            ),
-            min_confidence_for_aggregated=min_confidence_for_aggregated,
-            hpo_synonyms_cache=synonyms_cache,
-            hpo_definitions_cache=definitions_cache,
-            include_details=include_details,
-        )
-        family_results = aggregate_and_rank(
-            evidence_map=build_evidence_map(
-                chunk_results=family_chunks,
-                hpo_synonyms_cache=synonyms_cache,
-            ),
-            min_confidence_for_aggregated=min_confidence_for_aggregated,
-            hpo_synonyms_cache=synonyms_cache,
-            hpo_definitions_cache=definitions_cache,
-            include_details=include_details,
-        )
-        for term in family_results:
-            term["experiencer"] = FAMILY_EXPERIENCER
 
     # Adaptive rechunking - opt-in. No behavior change when config is absent
     # or disabled.
     adaptive_meta: dict[str, Any] | None = None
-    adaptive_cfg = kwargs.pop("adaptive_rechunking", None)
-    if adaptive_cfg is not None and getattr(adaptive_cfg, "enabled", False):
+    if adaptive_enabled:
         from phentrieve.retrieval.adaptive_rechunker import run_adaptive_rechunking
 
         rechunk = run_adaptive_rechunking(
             processed_chunks=processed_chunks,
             chunk_results=chunk_results,
-            raw_query_results=raw_query_results,
+            raw_query_results=extraction_result.raw_query_results,
             retriever=retriever,
             language=language,
             config=adaptive_cfg,
             num_results_per_chunk=num_results_per_chunk,
             chunk_retrieval_threshold=chunk_retrieval_threshold,
-            min_confidence_for_aggregated=min_confidence_for_aggregated,
-            include_details=include_details,
             assertion_statuses=assertion_statuses,
             top_term_per_chunk=top_term_per_chunk,
         )
         processed_chunks = rechunk.processed_chunks
-        # When the rechunker reports no kept subdivisions it returns an empty
-        # ``aggregated_results`` and expects the caller to keep the initial
-        # aggregate. Only swap in the rechunker's aggregate when it actually
-        # re-ran aggregation.
-        # shortcut: this aggregate covers family chunks too; split it like the
-        # initial one if adaptive rechunking becomes a default.
-        if rechunk.aggregated_results:
-            aggregated_results = rechunk.aggregated_results
         chunk_results = rechunk.chunk_results
         adaptive_meta = rechunk.meta
+
+    _raise_if_cancelled(cancel_event)
+    family_results: list[dict[str, Any]] = []
+    if aggregate_later:
+        aggregated_results, family_results = _aggregate_by_experiencer(
+            processed_chunks,
+            chunk_results,
+            min_confidence_for_aggregated=min_confidence_for_aggregated,
+            include_details=include_details,
+        )
 
     return adapt_standard_response(
         processed_chunks,
@@ -1026,6 +1081,10 @@ def run_llm_backend(*, text: str, **kwargs: Any) -> StableBackendResponse:
     try:
         cancel_event = kwargs.get("cancel_event")
         if cancel_event is not None:
+            # Lets the provider also stop while it waits between its own retries.
+            cancellable: Any = provider
+            with suppress(AttributeError):
+                cancellable.cancel_event = cancel_event
             provider.run_structured_prompt = _stop_when_cancelled(  # type: ignore[method-assign]
                 provider.run_structured_prompt, cancel_event
             )

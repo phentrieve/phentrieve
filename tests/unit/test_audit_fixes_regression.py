@@ -370,8 +370,8 @@ def test_adaptive_rechunker_skips_reverted_parent_on_depth_2(monkeypatch) -> Non
         ],
     )
     monkeypatch.setattr(
-        "phentrieve.retrieval.adaptive_rechunker._aggregate",
-        lambda *a, **kw: SimpleNamespace(aggregated_results=[], chunk_results=[]),
+        "phentrieve.retrieval.adaptive_rechunker._match_chunks",
+        lambda *a, **kw: [],
     )
 
     chunks = [
@@ -402,8 +402,6 @@ def test_adaptive_rechunker_skips_reverted_parent_on_depth_2(monkeypatch) -> Non
         num_results_per_chunk=5,
         chunk_retrieval_threshold=0.5,
         language="en",
-        min_confidence_for_aggregated=0.5,
-        include_details=False,
         config=AdaptiveRechunkingConfig(
             enabled=True, max_depth=2, score_improvement_gate=0.1
         ),

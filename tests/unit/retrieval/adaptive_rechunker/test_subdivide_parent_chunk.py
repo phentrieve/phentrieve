@@ -106,18 +106,62 @@ class TestSubdivideParentChunk:
             assert child["start_char"] >= 100
             assert child["end_char"] <= 100 + len(text)
 
-    def test_short_subchunks_below_min_chunk_chars_dropped(self):
+    def test_short_sentences_are_merged_and_not_dropped(self):
         config = AdaptiveRechunkingConfig(
             min_chunk_chars=80, max_sentences_per_subchunk=1, overlap_sentences=0
         )
-        text = "Short. Tiny. Brief sentence. " + "x" * 100 + "."
+        text = "Short. Tiny. " + "x" * 100 + ". " + "y" * 100 + ". Brief."
         parent = make_parent(text)
         children = subdivide_parent_chunk(
             parent_chunk=parent, language="en", config=config, depth=1
         )
-        # Sentences shorter than min_chunk_chars (80) should be dropped.
+        # Sentences shorter than min_chunk_chars (80) join a neighbour.
+        assert [child["text"] for child in children] == [
+            "Short. Tiny. " + "x" * 100 + ".",
+            "y" * 100 + ". Brief.",
+        ]
         for child in children:
-            assert len(child["text"]) >= 80
+            assert text[child["start_char"] : child["end_char"]] == child["text"]
+
+    def test_parent_is_kept_when_only_one_sentence_is_long_enough(self):
+        config = AdaptiveRechunkingConfig(
+            min_chunk_chars=80, max_sentences_per_subchunk=1, overlap_sentences=0
+        )
+        parent = make_parent("Short. " + "x" * 100 + ". Tiny.")
+        assert (
+            subdivide_parent_chunk(
+                parent_chunk=parent, language="en", config=config, depth=1
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("n_sentences", [2, 3, 5, 8])
+    @pytest.mark.parametrize("max_sentences", [1, 2, 3])
+    @pytest.mark.parametrize("overlap", [0, 1])
+    @pytest.mark.parametrize("min_chars", [1, 30, 60])
+    def test_children_cover_every_sentence(
+        self, n_sentences, max_sentences, overlap, min_chars
+    ):
+        sentences = [
+            f"Finding {i} " + "word " * (i * 5 % 9) + "seen."
+            for i in range(n_sentences)
+        ]
+        config = AdaptiveRechunkingConfig(
+            min_chunk_chars=min_chars,
+            max_sentences_per_subchunk=max_sentences,
+            overlap_sentences=overlap,
+        )
+        children = subdivide_parent_chunk(
+            parent_chunk=make_parent(" ".join(sentences)),
+            language="en",
+            config=config,
+            depth=1,
+        )
+        if children:
+            assert len(children) > 1
+            joined = " | ".join(child["text"] for child in children)
+            assert all(sentence in joined for sentence in sentences)
+            assert all(len(child["text"]) >= min_chars for child in children)
 
     def test_empty_parent_text_returns_empty(self, config):
         parent = make_parent("")
