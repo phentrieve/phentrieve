@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from random import SystemRandom
-from threading import local
+from threading import Event, local
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -22,6 +22,7 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
+from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
 from phentrieve.llm.types import LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,9 @@ class LLMProvider(ABC):
     provider_name: str = ""
     model_name: str = ""
     temperature: float = DEFAULT_PROVIDER_TEMPERATURE
+    # Set by the caller to abandon the work: no new attempt starts and a running
+    # backoff ends with ``LLMRequestCancelledError`` once the event is set.
+    cancel_event: Event | None = None
 
     def __init__(self) -> None:
         self._thread_state = local()
@@ -320,8 +324,14 @@ class LLMProvider(ABC):
             return status_code
 
         extract_status = status_code_fn or _default_extract_status
-        do_sleep = sleep_fn or time.sleep
+        cancel_event = self.cancel_event
+        # Waiting on the event ends the backoff as soon as the caller cancels.
+        do_sleep = (
+            cancel_event.wait if cancel_event is not None else sleep_fn or time.sleep
+        )
         for attempt in range(1, self.transient_retries + 2):
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMRequestCancelledError("LLM request cancelled by caller")
             try:
                 request_count += 1
                 return call(), request_count
