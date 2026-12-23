@@ -393,7 +393,10 @@
       "strategyUnknown": "Stratégie inconnue",
       "assertionDetail": "Méthode d'assertion :",
       "finalStatus": "Statut final :"
-    }
+    },
+    "current": "Actuel",
+    "historical": "Antécédent",
+    "conflictingReports": "Mentions contradictoires. Aussi mentionné comme : {reports}"
   },
   "logViewer": {
     "title": "Journaux de l'application",

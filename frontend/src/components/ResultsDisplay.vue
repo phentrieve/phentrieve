@@ -63,7 +63,7 @@
           :key="`${result.hpo_id}-${index}`"
           :result="result"
           :rank="index + 1"
-          :is-collected="collectedPhenotypeIds.has(result.hpo_id)"
+          :is-collected="isCollected(result.hpo_id)"
           @add-to-collection="
             addToCollection($event, responseData.query_assertion_status || 'affirmed')
           "
@@ -137,7 +137,7 @@
 import { logService } from '../services/logService';
 import ResultItem from './ResultItem.vue';
 import { useAuthStore } from '../stores/auth';
-import { normalizeAssertionStatus } from '../utils/assertion';
+import { coversReports, normalizeAssertionStatus } from '../utils/assertion';
 
 export default {
   name: 'ResultsDisplay',
@@ -175,10 +175,8 @@ export default {
     };
   },
   computed: {
-    // Create a Set of collected phenotype IDs for O(1) lookup performance
-    // This prevents reactive dependency issues when checking collection status in templates
-    collectedPhenotypeIds() {
-      return new Set(this.collectedPhenotypes.map((item) => item.hpo_id));
+    collectedById() {
+      return new Map(this.collectedPhenotypes.map((item) => [item.hpo_id, item]));
     },
     processedChunks() {
       return this.responseData?.processed_chunks ?? [];
@@ -219,6 +217,11 @@ export default {
     },
   },
   methods: {
+    isCollected(hpoId) {
+      return coversReports(this.collectedById.get(hpoId), {
+        assertion_status: this.responseData?.query_assertion_status,
+      });
+    },
     openAuthDialog() {
       window.dispatchEvent(new CustomEvent('phentrieve:open-auth', { detail: { mode: 'login' } }));
     },

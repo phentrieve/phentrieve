@@ -12,7 +12,13 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useFullTextCurationStore } from './fullTextCuration';
 import { useDiseaseRankingStore } from './diseaseRanking';
-import { isExcluded } from '../utils/assertion';
+import {
+  disagreeingReports,
+  isExcluded,
+  normalizeTemporality,
+  reportsOf,
+  selectReport,
+} from '../utils/assertion';
 
 /**
  * Storage key for persistence - must match persist.key config
@@ -356,17 +362,10 @@ export const useConversationStore = defineStore(
      * @param {string} phenotype.hpo_id - HPO term ID
      * @param {string} phenotype.label - HPO term label
      * @param {string} [queryAssertionStatus] - Assertion status from query context
-     * @returns {boolean} True if added, false if duplicate
+     * @returns {boolean} True if added, false if duplicate (a report that disagrees
+     *   with the collected one is merged into it)
      */
     function addPhenotype(phenotype, queryAssertionStatus = null) {
-      const isDuplicate = collectedPhenotypes.value.some(
-        (item) => item.hpo_id === phenotype.hpo_id
-      );
-
-      if (isDuplicate) {
-        return false;
-      }
-
       // Determine assertion status with priority:
       // 1. From phenotype object directly
       // 2. From queryAssertionStatus parameter
@@ -378,6 +377,12 @@ export const useConversationStore = defineStore(
         const latestQuery = getLatestQuery();
         const responseAssertionStatus = latestQuery?.response?.query_assertion_status || null;
         assertionStatus = queryAssertionStatus || responseAssertionStatus || 'affirmed';
+      }
+
+      const existing = collectedPhenotypes.value.find((item) => item.hpo_id === phenotype.hpo_id);
+      if (existing) {
+        mergeReports(existing, { ...phenotype, assertion_status: assertionStatus });
+        return false;
       }
 
       collectedPhenotypes.value.push({
@@ -392,6 +397,22 @@ export const useConversationStore = defineStore(
       }
 
       return true;
+    }
+
+    /**
+     * Merge another report of an already collected term into its entry: observed wins
+     * over excluded, and the report that loses stays visible in `also_reported`.
+     */
+    function mergeReports(entry, incoming) {
+      const reports = [...reportsOf(entry), ...reportsOf(incoming)];
+      const leadIndex = entry.assertion_set_by_user ? 0 : selectReport(reports).index;
+      const lead = reports.at(leadIndex);
+      if (leadIndex > 0) {
+        entry.assertion_status = lead.status;
+        entry.temporality = lead.temporality;
+      }
+      const alsoReported = disagreeingReports(lead.status, reports);
+      if (alsoReported.length > 0) entry.also_reported = alsoReported;
     }
 
     /**
@@ -420,9 +441,16 @@ export const useConversationStore = defineStore(
         phenotype = collectedPhenotypes.value[index];
       }
       if (phenotype) {
-        phenotype.assertion_status = isExcluded(phenotype.assertion_status)
-          ? 'affirmed'
-          : 'negated';
+        const reports = reportsOf(phenotype);
+        const next = isExcluded(phenotype.assertion_status) ? 'affirmed' : 'negated';
+        phenotype.assertion_status = next;
+        phenotype.assertion_set_by_user = true;
+        // Choosing the other side of a conflict swaps the two reports
+        const chosen = reports.find((report) => report.status === next);
+        if (chosen) {
+          phenotype.temporality = normalizeTemporality(chosen.temporality);
+          phenotype.also_reported = disagreeingReports(next, reports);
+        }
       }
     }
 

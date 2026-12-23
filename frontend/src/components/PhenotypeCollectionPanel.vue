@@ -87,6 +87,15 @@
             >
               {{ assertionStatusLabel(phenotype.assertion_status) }}
             </v-chip>
+            <v-chip
+              v-if="phenotype.temporality === 'historical'"
+              size="x-small"
+              class="ml-1"
+              label
+              variant="outlined"
+            >
+              {{ $t('resultsDisplay.historical') }}
+            </v-chip>
           </v-list-item-title>
           <v-list-item-subtitle class="wrap-text">
             {{ phenotype.label }}
@@ -96,6 +105,7 @@
             :modifiers="phenotype.modifiers"
             class="mt-1"
           />
+          <ConflictNote :reports="phenotype.also_reported" class="mt-1" />
 
           <template #append>
             <v-tooltip
@@ -335,6 +345,7 @@
 import { getActivePinia } from 'pinia';
 import DiseaseRankingPanel from './DiseaseRankingPanel.vue';
 import ModifierChips from './ModifierChips.vue';
+import ConflictNote from './ConflictNote.vue';
 import {
   isAffirmed,
   isExcluded,
@@ -347,6 +358,7 @@ export default {
   components: {
     DiseaseRankingPanel,
     ModifierChips,
+    ConflictNote,
   },
   props: {
     phenotypes: { type: Array, default: () => [] },

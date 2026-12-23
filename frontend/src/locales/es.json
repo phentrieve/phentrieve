@@ -393,7 +393,10 @@
       "strategyUnknown": "Estrategia desconocida",
       "assertionDetail": "Método de aserción:",
       "finalStatus": "Estado final:"
-    }
+    },
+    "current": "Actual",
+    "historical": "Antecedente",
+    "conflictingReports": "Datos contradictorios. También consta como: {reports}"
   },
   "logViewer": {
     "title": "Registros de la aplicación",

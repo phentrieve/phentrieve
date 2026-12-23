@@ -54,7 +54,7 @@
         <ResultItem
           :result="mapTextProcessPhenotypeToResult(phenotype)"
           :rank="index + 1"
-          :is-collected="isCollected(phenotype.hpo_id)"
+          :is-collected="isCollected(phenotype)"
           :mark-slot="markSlotFor(phenotype.hpo_id)"
           compact
           @add-to-collection="emit('add-to-collection', normalizeTextProcessPhenotype(phenotype))"
@@ -119,7 +119,7 @@ import {
   deriveFindingsFromAnnotations,
   seedAnnotationsFromResponse,
 } from '../composables/useUserNoteAnnotations';
-import { normalizeFindingStatus } from '../utils/assertion';
+import { coversReports, normalizeFindingStatus } from '../utils/assertion';
 import { hashSlot, markColourClass } from '../utils/markColours';
 
 defineOptions({
@@ -195,14 +195,17 @@ const colourSlots = computed(
 );
 
 // HPO term details (definition/synonyms) are only on the original response, not
-// in the lightweight annotation model — look them up by id for display.
+// in the lightweight annotation model — look them up by id for display. A term
+// reported with different assertions is listed more than once.
 const detailsByHpoId = computed(() => {
   const map = new Map();
   const terms = Array.isArray(props.item?.response?.aggregated_hpo_terms)
     ? props.item.response.aggregated_hpo_terms
     : [];
   terms.forEach((term) => {
-    if (term && typeof term.hpo_id === 'string') map.set(term.hpo_id, term);
+    if (!term || typeof term.hpo_id !== 'string') return;
+    if (!map.has(term.hpo_id)) map.set(term.hpo_id, []);
+    map.get(term.hpo_id).push(term);
   });
   return map;
 });
@@ -263,13 +266,9 @@ function matchingResponseDetails(term) {
   if (term?.origin === 'manual') {
     return null;
   }
-  const details = detailsByHpoId.value.get(term.hpo_id);
-  if (!details) {
-    return null;
-  }
-  const termStatus = normalizeFindingStatus(term.status, term.excluded);
-  const detailStatus = normalizeFindingStatus(details.status, details.excluded);
-  return termStatus === detailStatus ? details : null;
+  return (detailsByHpoId.value.get(term.hpo_id) ?? []).find(
+    (details) => normalizeFindingStatus(details.status, details.excluded) === term.status
+  );
 }
 
 function resolveTermModifiers(term) {
@@ -291,7 +290,7 @@ function resolveTermWarnings(term) {
 function mapTextProcessPhenotypeToResult(term) {
   const confidence = parseScoreValue(term.confidence);
   const similarity = parseScoreValue(term.similarity);
-  const details = detailsByHpoId.value.get(term.hpo_id) || {};
+  const details = detailsByHpoId.value.get(term.hpo_id)?.[0] || {};
   const modifiers = resolveTermModifiers(term);
   const warnings = resolveTermWarnings(term);
 
@@ -305,9 +304,17 @@ function mapTextProcessPhenotypeToResult(term) {
     similarity: confidence ?? similarity ?? null,
     definition: details.definition || '',
     synonyms: Array.isArray(details.synonyms) ? details.synonyms : [],
-    assertion_status: normalizeFindingStatus(term.status, term.excluded),
+    ...assertionFields(term),
     ...(modifiers.length > 0 ? { modifiers } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+function assertionFields(term) {
+  return {
+    assertion_status: term.status,
+    ...(term.temporality ? { temporality: term.temporality } : {}),
+    ...(term.also_reported ? { also_reported: term.also_reported } : {}),
   };
 }
 
@@ -316,7 +323,7 @@ function normalizeTextProcessPhenotype(term) {
   return {
     hpo_id: term.hpo_id,
     label: term.name,
-    assertion_status: normalizeFindingStatus(term.status, term.excluded),
+    ...assertionFields(term),
     ...(modifiers.length > 0 ? { modifiers } : {}),
   };
 }
@@ -328,8 +335,9 @@ function markSlotFor(hpoId) {
   return slots.has(hpoId) ? slots.get(hpoId) : hashSlot(hpoId);
 }
 
-function isCollected(hpoId) {
-  return props.collectedPhenotypes.some((entry) => entry.hpo_id === hpoId);
+function isCollected(term) {
+  const entry = props.collectedPhenotypes.find(({ hpo_id }) => hpo_id === term.hpo_id);
+  return coversReports(entry, assertionFields(term));
 }
 
 // Two-step add (mirrors the collection's clear): first click arms, a second within 4s adds

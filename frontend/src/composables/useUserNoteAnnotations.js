@@ -1,4 +1,9 @@
-import { normalizeFindingStatus } from '../utils/assertion';
+import {
+  disagreeingReports,
+  normalizeFindingStatus,
+  normalizeTemporality,
+  selectReport,
+} from '../utils/assertion';
 
 export function summarizeDocumentQuery(query) {
   if (typeof query !== 'string') {
@@ -202,6 +207,7 @@ export function seedAnnotationsFromResponse({ note, response }) {
     // findings list (e.g. inferred terms without offsets). Such annotations
     // simply produce no highlight in the note.
     const confidence = parseConfidence(term.confidence);
+    const temporality = normalizeTemporality(term.temporality);
     return {
       id: `auto-${term.hpo_id}-${index}`,
       hpoId: term.hpo_id,
@@ -210,6 +216,7 @@ export function seedAnnotationsFromResponse({ note, response }) {
       spans,
       origin: 'auto',
       confidence,
+      ...(temporality ? { temporality } : {}),
       ...(Array.isArray(term.modifiers) && term.modifiers.length > 0
         ? { modifiers: term.modifiers }
         : {}),
@@ -459,67 +466,57 @@ function collectModifierRanges(text, annotations, findingRanges) {
   return merged;
 }
 
+function uniqueBy(items, keyOf) {
+  const byKey = new Map();
+  items.forEach((item) => {
+    const key = keyOf(item);
+    if (key && !byKey.has(key)) byKey.set(key, item);
+  });
+  return [...byKey.values()];
+}
+
 /**
  * Collapse the annotation model into a deduped, term-level findings list for the
- * response receipt. A term is marked 'manual' if any of its annotations is
- * manual. Annotations with no spans are excluded.
+ * response receipt. A term reported with different assertions becomes one finding
+ * by the export rule (see selectReport), with the other reports in `also_reported`.
+ * A manual annotation overrides the automatic ones, and marks the term 'manual'.
  */
 export function deriveFindingsFromAnnotations(annotations) {
   const byTerm = new Map();
-
   (Array.isArray(annotations) ? annotations : []).forEach((ann) => {
     if (!ann || typeof ann.hpoId !== 'string') return;
-    const existing = byTerm.get(ann.hpoId);
-    if (!existing) {
-      byTerm.set(ann.hpoId, {
-        hpo_id: ann.hpoId,
-        name: ann.label,
-        label: ann.label,
-        status: ann.status,
-        confidence: ann.confidence ?? null,
-        origin: ann.origin,
-        ...(Array.isArray(ann.modifiers) && ann.modifiers.length > 0
-          ? { modifiers: [...ann.modifiers] }
-          : {}),
-        ...(Array.isArray(ann.warnings) && ann.warnings.length > 0
-          ? { warnings: [...ann.warnings] }
-          : {}),
-      });
-    } else {
-      if (ann.origin === 'manual') {
-        existing.origin = 'manual';
-        existing.status = ann.status;
-      }
-      if (Array.isArray(ann.modifiers) && ann.modifiers.length > 0) {
-        const current = Array.isArray(existing.modifiers) ? existing.modifiers : [];
-        const seenModIds = new Set(current.map((m) => m?.term_id).filter(Boolean));
-        const merged = [...current];
-        ann.modifiers.forEach((mod) => {
-          if (mod?.term_id && !seenModIds.has(mod.term_id)) {
-            seenModIds.add(mod.term_id);
-            merged.push(mod);
-          }
-        });
-        existing.modifiers = merged;
-      }
-      if (Array.isArray(ann.warnings) && ann.warnings.length > 0) {
-        const current = Array.isArray(existing.warnings) ? existing.warnings : [];
-        const warnKey = (w) => `${w?.code || ''}|${w?.term_id || ''}|${w?.message || ''}`;
-        const seenWarnKeys = new Set(current.map(warnKey));
-        const merged = [...current];
-        ann.warnings.forEach((warning) => {
-          const key = warnKey(warning);
-          if (!seenWarnKeys.has(key)) {
-            seenWarnKeys.add(key);
-            merged.push(warning);
-          }
-        });
-        existing.warnings = merged;
-      }
-    }
+    if (!byTerm.has(ann.hpoId)) byTerm.set(ann.hpoId, []);
+    byTerm.get(ann.hpoId).push(ann);
   });
 
-  return [...byTerm.values()];
+  return [...byTerm.values()].map((group) => {
+    const manual = group.filter((ann) => ann.origin === 'manual');
+    const candidates = manual.length > 0 ? manual : group;
+    const lead = candidates.at(selectReport(candidates).index);
+    const alsoReported = disagreeingReports(lead.status, group);
+    // Modifiers qualify the reported polarity, so an excluded twin does not lend its own.
+    const modifiers = uniqueBy(
+      group.filter((ann) => ann.status === lead.status).flatMap((ann) => ann.modifiers ?? []),
+      (modifier) => modifier?.term_id
+    );
+    const warnings = uniqueBy(
+      group.flatMap((ann) => ann.warnings ?? []),
+      (warning) =>
+        warning && `${warning.code || ''}|${warning.term_id || ''}|${warning.message || ''}`
+    );
+    return {
+      hpo_id: lead.hpoId,
+      name: lead.label,
+      label: lead.label,
+      status: lead.status,
+      confidence: lead.confidence ?? null,
+      origin: manual.length > 0 ? 'manual' : lead.origin,
+      ...(lead.temporality ? { temporality: lead.temporality } : {}),
+      ...(alsoReported.length > 0 ? { also_reported: alsoReported } : {}),
+      ...(modifiers.length > 0 ? { modifiers } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  });
 }
 
 /**

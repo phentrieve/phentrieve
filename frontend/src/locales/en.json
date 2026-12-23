@@ -393,7 +393,10 @@
       "strategyUnknown": "Unknown strategy",
       "assertionDetail": "Assertion method:",
       "finalStatus": "Final status:"
-    }
+    },
+    "current": "Current",
+    "historical": "Historical",
+    "conflictingReports": "Conflicting reports. Also reported as: {reports}"
   },
   "errors": {
     "api": {

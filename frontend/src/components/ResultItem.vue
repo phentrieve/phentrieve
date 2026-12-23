@@ -31,6 +31,16 @@
       >
         {{ assertionBadge.label }}
       </v-chip>
+      <v-chip
+        v-if="result.temporality === 'historical'"
+        size="x-small"
+        variant="outlined"
+        label
+        :class="{ 'ml-1': !compact }"
+        data-testid="historical-badge"
+      >
+        {{ $t('resultsDisplay.historical') }}
+      </v-chip>
       <slot name="badges" />
       <v-btn
         v-if="hasDetails"
@@ -116,6 +126,7 @@
     </template>
 
     <template #details>
+      <ConflictNote :reports="result.also_reported" class="mb-1" />
       <v-expand-transition>
         <div
           v-if="detailsExpanded && hasDetails"
@@ -164,6 +175,7 @@ import { useI18n } from 'vue-i18n';
 import SimilarityScore from './SimilarityScore.vue';
 import PhenotypeCardRow from './PhenotypeCardRow.vue';
 import ModifierChips from './ModifierChips.vue';
+import ConflictNote from './ConflictNote.vue';
 import { markColourClass } from '../utils/markColours';
 
 const props = defineProps({

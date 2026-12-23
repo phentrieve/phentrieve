@@ -393,7 +393,10 @@
       "strategyUnknown": "Unbekannte Strategie",
       "assertionDetail": "Methode der Aussageerkennung:",
       "finalStatus": "Endgültiger Status:"
-    }
+    },
+    "current": "Aktuell",
+    "historical": "Anamnestisch",
+    "conflictingReports": "Widersprüchliche Angaben. Auch angegeben als: {reports}"
   },
   "logViewer": {
     "title": "Anwendungsprotokolle",

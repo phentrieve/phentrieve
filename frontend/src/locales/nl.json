@@ -393,7 +393,10 @@
       "strategyUnknown": "Onbekende strategie",
       "assertionDetail": "Assertiemethode:",
       "finalStatus": "Uiteindelijke status:"
-    }
+    },
+    "current": "Actueel",
+    "historical": "Voorgeschiedenis",
+    "conflictingReports": "Tegenstrijdige vermeldingen. Ook vermeld als: {reports}"
   },
   "logViewer": {
     "title": "Applicatielogboeken",

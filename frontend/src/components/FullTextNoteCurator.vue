@@ -283,13 +283,15 @@ function onAddToCollection() {
   closePopover();
   const ann = activeAnnotationId.value ? curation.annotationById(activeAnnotationId.value) : null;
   if (!ann) return;
+  // The finding, not the clicked mark: the note may report the term both ways.
+  const finding = curation.findings.value.find(({ hpo_id }) => hpo_id === ann.hpoId);
   emit('add-to-collection', {
-    hpo_id: ann.hpoId,
-    label: ann.label,
-    assertion_status: ann.status,
-    ...(Array.isArray(ann.modifiers) && ann.modifiers.length > 0
-      ? { modifiers: ann.modifiers }
-      : {}),
+    hpo_id: finding.hpo_id,
+    label: finding.label,
+    assertion_status: finding.status,
+    ...(finding.temporality ? { temporality: finding.temporality } : {}),
+    ...(finding.also_reported ? { also_reported: finding.also_reported } : {}),
+    ...(finding.modifiers ? { modifiers: finding.modifiers } : {}),
   });
 }
 
