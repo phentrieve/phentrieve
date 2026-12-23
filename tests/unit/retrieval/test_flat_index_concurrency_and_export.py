@@ -39,7 +39,7 @@ def _rows(n: int, dim: int = 24, *, sort: bool = False):
         {"hpo_id": f"HP:{i:07d}", "component": c, "label": f"Term {i}"}
         for i, c in enumerate(components)
     ]
-    return vectors, ids, metadatas, [f"Doc {i} é" for i in range(n)]
+    return vectors, ids, metadatas, [f"Doc {i} \u00e9" for i in range(n)]
 
 
 class _FakeChroma:
