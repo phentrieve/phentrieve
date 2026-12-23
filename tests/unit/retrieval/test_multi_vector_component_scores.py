@@ -64,7 +64,14 @@ class _Encoder:
     def __init__(self) -> None:
         self.calls = 0
 
-    def encode(self, texts: list[str], device: str | None = None) -> np.ndarray:
+    def encode(
+        self,
+        texts: list[str],
+        device: str | None = None,
+        show_progress_bar: bool = True,
+    ) -> np.ndarray:
+        # At INFO, SentenceTransformer shows a progress bar unless told not to.
+        assert not show_progress_bar
         self.calls += 1
         out = np.zeros((len(texts), DIM), dtype=np.float32)
         out[:, 0] = 2.0  # not normalized on purpose

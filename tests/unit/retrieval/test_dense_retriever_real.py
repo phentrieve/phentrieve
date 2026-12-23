@@ -419,7 +419,9 @@ class TestDenseRetrieverQueryBatch:
         assert "ids" in results[0]
         assert "documents" in results[0]
         assert "similarities" in results[0]
-        mock_model.encode.assert_called_once_with(["test query"], device="cpu")
+        mock_model.encode.assert_called_once_with(
+            ["test query"], device="cpu", show_progress_bar=False
+        )
         mock_collection.query.assert_called_once()
 
     def test_batch_query_multiple_texts(self):
@@ -465,7 +467,9 @@ class TestDenseRetrieverQueryBatch:
             assert "similarities" in result
 
         # CRITICAL: Verify batch processing - encode called ONCE, not 3 times!
-        mock_model.encode.assert_called_once_with(texts, device="cpu")
+        mock_model.encode.assert_called_once_with(
+            texts, device="cpu", show_progress_bar=False
+        )
         # ChromaDB query called ONCE, not 3 times!
         mock_collection.query.assert_called_once()
 

@@ -1034,7 +1034,9 @@ class DenseRetriever:
                     return [_empty_result() for _ in texts]
 
                 device_name = _resolve_model_device(self.model)
-                query_embeddings = self.model.encode(texts, device=device_name)
+                query_embeddings = self.model.encode(
+                    texts, device=device_name, show_progress_bar=False
+                )
                 query_matrix = np.asarray(query_embeddings, dtype=np.float32)
                 if query_matrix.ndim == 1:
                     query_matrix = query_matrix.reshape(1, -1)
@@ -1181,7 +1183,9 @@ class DenseRetriever:
                 return [_empty_result() for _ in texts]
 
             device_name = _resolve_model_device(self.model)
-            query_embeddings = self.model.encode(texts, device=device_name)
+            query_embeddings = self.model.encode(
+                texts, device=device_name, show_progress_bar=False
+            )
             query_matrix = np.asarray(query_embeddings, dtype=np.float32)
             if query_matrix.ndim == 1:
                 query_matrix = query_matrix.reshape(1, -1)
@@ -1316,7 +1320,11 @@ class DenseRetriever:
         try:
             # Encode all texts in one batch - this is much faster than encoding one at a time
             query_embeddings = (
-                self.model.encode(texts, device=_resolve_model_device(self.model))
+                self.model.encode(
+                    texts,
+                    device=_resolve_model_device(self.model),
+                    show_progress_bar=False,
+                )
                 if _query_embeddings is None
                 else _query_embeddings
             )
@@ -1586,7 +1594,7 @@ class DenseRetriever:
 
         try:
             embeddings = self.model.encode(
-                texts, device=_resolve_model_device(self.model)
+                texts, device=_resolve_model_device(self.model), show_progress_bar=False
             )
             matrix = np.asarray(embeddings, dtype=np.float32)
             return matrix.reshape(len(texts), -1)
