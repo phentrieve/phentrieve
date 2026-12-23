@@ -161,9 +161,10 @@ class LLMExtractedPhenotype(BaseModel):
     )
 
 
+# The top-level lists of the response models are required, so a response of the
+# wrong shape fails validation instead of reading as "no phenotypes found".
 class LLMExtractedPhenotypes(BaseModel):
     phenotypes: list[LLMExtractedPhenotype] = Field(
-        default_factory=list,
         description="Distinct phenotype phrases extracted from the clinical text.",
     )
 
@@ -199,7 +200,7 @@ class LLMGroundedExtractedPhenotype(BaseModel):
 
 
 class LLMGroundedExtractedPhenotypes(BaseModel):
-    phenotypes: list[LLMGroundedExtractedPhenotype] = Field(default_factory=list)
+    phenotypes: list[LLMGroundedExtractedPhenotype]
 
 
 _MODIFIERS_DESCRIPTION = (
@@ -234,7 +235,6 @@ class LLMExtractedPhenotypeWithModifiers(LLMExtractedPhenotype):
 
 class LLMExtractedPhenotypesWithModifiers(BaseModel):
     phenotypes: list[LLMExtractedPhenotypeWithModifiers] = Field(
-        default_factory=list,
         description="Distinct phenotype phrases with optional clinical modifiers.",
     )
 
@@ -261,9 +261,7 @@ class LLMGroundedExtractedPhenotypeWithModifiers(LLMGroundedExtractedPhenotype):
 
 
 class LLMGroundedExtractedPhenotypesWithModifiers(BaseModel):
-    phenotypes: list[LLMGroundedExtractedPhenotypeWithModifiers] = Field(
-        default_factory=list
-    )
+    phenotypes: list[LLMGroundedExtractedPhenotypeWithModifiers]
 
 
 class LLMPhenotypeEvidence(BaseModel):
@@ -291,7 +289,7 @@ class LLMBatchMappingSelection(BaseModel):
 
 
 class LLMBatchMappingSelections(BaseModel):
-    mappings: list[LLMBatchMappingSelection] = Field(default_factory=list)
+    mappings: list[LLMBatchMappingSelection]
 
 
 class LLMMeta(BaseModel):
