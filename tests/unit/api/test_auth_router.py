@@ -475,3 +475,79 @@ def test_login_succeeds_on_final_attempt_and_leaves_account_unlocked(
     # Account remains unlocked with a fresh attempt budget.
     assert _login(auth_client, password="wrongpass1").status_code == 401
     assert _login(auth_client, password=_PASSWORD).status_code == 200
+
+
+def _request_reset(client, caplog, email="a@ex.com") -> str:
+    caplog.clear()
+    client.post("/api/v1/auth/password-reset/request", json={"email": email})
+    return _link_token(caplog, "reset-password")
+
+
+def _confirm_reset(client, token, new_password="Br4ndNewPass"):
+    return client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": new_password},
+    )
+
+
+def test_stale_device_after_password_reset_does_not_sign_out_the_new_session(
+    auth_client, caplog, monkeypatch
+):
+    monkeypatch.setattr(api_config, "PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS", 0)
+    _register(auth_client, caplog)
+    _login(auth_client)
+    stale_device = auth_client.cookies.get("refresh_token")
+    assert _confirm_reset(auth_client, _request_reset(auth_client, caplog)).is_success
+
+    r = auth_client.post(
+        "/api/v1/auth/login", json={"email": "a@ex.com", "password": "Br4ndNewPass"}
+    )
+    assert r.status_code == 200
+    new_session = auth_client.cookies.get("refresh_token")
+
+    _use_refresh_cookie(auth_client, stale_device)
+    assert _refresh(auth_client).status_code == 401
+    _use_refresh_cookie(auth_client, new_session)
+    assert _refresh(auth_client).status_code == 200
+
+
+def test_password_reset_during_refresh_leaves_no_live_session(
+    auth_client, caplog, monkeypatch
+):
+    """A session must not survive a reset that commits while it is refreshing."""
+    from api.auth import tokens
+    from api.auth.store import UserStore
+
+    _register(auth_client, caplog)
+    _login(auth_client)
+    reset_token = _request_reset(auth_client, caplog)
+    real_generate = tokens.generate_refresh_token
+
+    def generate_after_reset():
+        assert UserStore(api_config.PHENTRIEVE_AUTH_DB_PATH).reset_password_with_token(
+            tokens.hash_token(reset_token), "new-hash"
+        )
+        return real_generate()
+
+    monkeypatch.setattr(tokens, "generate_refresh_token", generate_after_reset)
+    _refresh(auth_client)
+    monkeypatch.setattr(tokens, "generate_refresh_token", real_generate)
+
+    assert _refresh(auth_client).status_code == 401
+
+
+def test_non_ascii_csrf_token_is_a_403_not_a_500(auth_client):
+    client = TestClient(auth_client.app, raise_server_exceptions=False)
+    mismatch = client.post(
+        "/api/v1/auth/logout",
+        headers={"Cookie": "csrf_token=\u00e9".encode(), "X-CSRF-Token": b"x"},
+    )
+    assert mismatch.status_code == 403
+    match = client.post(
+        "/api/v1/auth/logout",
+        headers={
+            "Cookie": "csrf_token=\u00e9".encode("latin-1"),
+            "X-CSRF-Token": "\u00e9".encode("latin-1"),
+        },
+    )
+    assert match.status_code == 200
