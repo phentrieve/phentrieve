@@ -61,7 +61,8 @@ _ADJECTIVES = {
     "en": r"known|clear|obvious|apparent|definite|definitive|specific|underlying|"
     r"identifiable|genetic|further|other|significant|relevant|major|additional|"
     r"current|previous|prior|regular|medical|surgical|pathogenic|anti\w+|"
-    r"long-term|causative|substantial|convincing",
+    r"long-term|causative|substantial|convincing|"
+    r"[\w-]+(?:al|ic|ar|ous|ive|able|ible|ary)(?:\s+(?:or|and))?",
     "de": r"(?:bekannt|klar|eindeutig|sicher|genetisch|weiter|ander|relevant|"
     r"wesentlich|deutlich|spezifisch|aktuell|medikament\u00f6s|operativ|pathogen|"
     r"regelm\u00e4\u00dfig)e[nrs]?",
@@ -75,6 +76,16 @@ _NO = {
     "fr": r"aucune?|pas\s+de|pas\s+d'|sans",
     "es": r"sin|no\s+hay|no\s+hubo|ning\u00fan|ninguna",
     "nl": r"geen|zonder",
+}
+# "no treatment or seizures", "no drug allergies" do exclude a finding.
+_LIST_GOES_ON = {
+    "en": r"\s*,|\s+(?!(?:of|for|in|on|to|with|under|over|after|since|from|by|at|"
+    r"during|because|despite|that|which|is|are|was|were|has|have|could|known|"
+    r"found|identified|needed|required|given)\b)\w",
+    "de": r"\s*,|\s+(?:und|oder|sowie|noch)\b",
+    "fr": r"\s*,|\s+(?:et|ou|ni)\b",
+    "es": r"\s*,|\s+(?:y|e|o|u|ni)\b",
+    "nl": r"\s*,|\s+(?:en|of|noch)\b",
 }
 # "neither", "nor", and the determiners of something that is known to exist.
 _NEITHER_THE = {
@@ -103,6 +114,10 @@ _HEDGES = {
     r"presunt[oa]s?|quiz\u00e1s?|tal\s+vez",
     "nl": r"mogelijke?|waarschijnlijke?|vermoedelijke?|(?:een\s+)?verdenking\s+op|"
     r"(?:een\s+)?vermoeden\s+van|verdacht\s+voor|misschien",
+}
+_HEDGES_BEHIND = {
+    "fr": r"possibles?|probables?|suspect\u00e9e?s?|\u00e9ventuel(?:le)?s?",
+    "es": r"posibles?|probables?|sospechad[oa]s?",
 }
 _AND_WORDS = {
     "en": r"and|with|but", "de": r"und|sowie|mit", "fr": r"et|avec", "es": r"y|e|con",
@@ -189,6 +204,17 @@ _SYMPTOM = re.compile(
     r"ataxia)\Z"
 )
 _MAX_SUBJECT_WORDS = 12
+_CLAUSE_END = re.compile(r"[;:!?](?=\s)|(?<=[^\W\d_]{3})\.(?=\s)")
+_PLURAL_VERB = {
+    "en": r"were|are|have", "de": r"wurden|waren|sind|konnten|haben|lagen",
+    "nl": r"werden|waren|zijn|konden|hebben",
+}  # fmt: skip
+
+
+def has_plural_verb(text: str, language: str) -> bool:
+    """True if ``text``, a subject's predicate, is plural: "... were not seen"."""
+    verbs = _PLURAL_VERB.get(normalize_language_code(language), "(?!)")
+    return re.search(_whole(verbs), text) is not None
 
 
 def _whole(alternatives: str) -> str:
@@ -205,8 +231,8 @@ def about_finding_pattern(language: str) -> re.Pattern[str]:
 def _no_treatment_pattern(language: str) -> re.Pattern[str]:
     language = language if language in _NO else "en"
     return re.compile(
-        rf"(?<![\w-])(?:{_NO[language]})\s*(?:(?:{_ADJECTIVES[language]})\s+){{0,2}}"
-        rf"{_whole(_ABOUT_A_FINDING[language])}"
+        rf"(?<![\w-])(?:{_NO[language]})\s*(?:(?:{_ADJECTIVES[language]})\s+){{0,3}}"
+        rf"{_whole(_ABOUT_A_FINDING[language])}(?!{_LIST_GOES_ON[language]})"
     )
 
 
@@ -249,6 +275,13 @@ def _new_item_pattern(language: str, with_article: bool) -> re.Pattern[str]:
     joined = rf"(?:,\s*(?:(?:{_AND_WORDS[language]})\s+)?|(?<!\w)(?:{_AND_WORDS[language]})\s+)"
     article = rf"(?:(?:{_INDEFINITE[language]})\s+)"
     pattern = rf"{joined}{article}?(?:{_HEDGES[language]})(?!\w)"
+    if language in _HEDGES_BEHIND:
+        # "pas d'ataxie, epilepsie probable"
+        disjunctive = "ou|ni|o|u"
+        pattern += (
+            rf"|{joined}(?:(?!(?:{disjunctive}|{_AND_WORDS[language]})\s)[\w'\u2019-]+\s+)"
+            rf"{{1,3}}(?:{_HEDGES_BEHIND[language]})(?!\w)"
+        )
     if with_article:
         additive = _AND_WORDS[language].split("|")[0]
         pattern += rf"|(?<!\w)(?:{additive})\s+{article}"
@@ -266,6 +299,13 @@ def find_new_item(
     """
     pattern = _new_item_pattern(normalize_language_code(language), with_article)
     return pattern.search(text, start, end)
+
+
+def opens_with_hedge(text: str, language: str) -> bool:
+    """True if ``text`` (lowered) starts with "possible", "suspected", ..."""
+    language = normalize_language_code(language)
+    hedges = _HEDGES.get(language, _HEDGES["en"])
+    return re.match(rf"\s*(?:{hedges})(?!\w)", text) is not None
 
 
 class _SubjectPatterns(NamedTuple):
@@ -312,9 +352,8 @@ def _open_bracket(text: str) -> int:
 def _clause_start(clause: str, patterns: _SubjectPatterns, language: str) -> int:
     """Start of the clause that runs up to the end of ``clause``."""
     start = _open_bracket(clause) + 1
-    marks = [r"[;:!?](?=\s)|(?<=[^\W\d_]{3})\.(?=\s)", patterns.subordinator]
-    for mark in marks:
-        for match in re.compile(mark).finditer(clause, start):
+    for mark in (_CLAUSE_END, patterns.subordinator):
+        for match in mark.finditer(clause, start):
             start = match.end()
     # "She has ataxia and fever was not seen", "Ataxia persisted and ...".
     verb = patterns.finite.search(clause, start)

@@ -213,6 +213,7 @@ _DETERMINER_NEGATIONS = frozenset(
 )
 # "no epilepsy in this patient, who has a nystagmus"
 RELATIVE_CLAUSE = re.compile(r",\s*(?:who|which|whose|qui|quien|que|die|dat)\b")
+_AFTER_ACTIVITY = re.compile(r",|\s(?:due|owing|because|secondary|from|with|and)\b")
 # "neither ... nor": the second word closes the list that the first one opens.
 _LIST_CLOSERS = {"neither": "nor", "weder": "noch", "ni": "ni", "noch": "noch"}
 _CLAUSE_PUNCTUATION = re.compile(r"[.;:!?](?=\s|$)")
@@ -620,6 +621,35 @@ def opens_clause(text_lower: str, start: int, end: int, language: str) -> bool:
     )
 
 
+def goes_on_with_or(text_lower: str, start: int, end: int, language: str) -> bool:
+    """True if [start, end) holds an "or"."""
+    disjunctive = _word_pattern(_DISJUNCTIVE_CONJUNCTIONS.get(language, ("or",)))
+    return disjunctive.search(text_lower, start, end) is not None
+
+
+def subject_exclusions(text: str, language: str) -> list[tuple[int, int, int]]:
+    """Start, end and cue end of every subject that "... was not seen" excludes."""
+    norm_lang = normalize_language_code(language)
+    compiled = _load_compiled_context_rules(norm_lang)
+    text_lower = _same_length_lower(text)
+    found = []
+    for rule, cue in compiled.multi_word_negation_cues if compiled else ():
+        if not _has_flag(rule, "subject_only"):
+            continue
+        for start, end in _iter_rule_spans(text_lower, rule, cue):
+            subject = excluded_subject(
+                text_lower,
+                max(0, start - _MAX_SCOPE_CHARS),
+                start,
+                end,
+                norm_lang,
+                symptom=_has_flag(rule, "symptom_only"),
+            )
+            if subject:
+                found.append((*subject, end))
+    return sorted(found)
+
+
 def closed_list_end(
     text_lower: str, cue_lower: str, start: int, end: int, language: str
 ) -> int:
@@ -629,10 +659,15 @@ def closed_list_end(
     Husten, Muedigkeit"), and neither is a verb ("nor diet controlled the ...").
     Cues that open no list ("nie Krampfanfaelle, Migraene") end at the comma too.
     """
+    if cue_lower == "cannot":
+        # "cannot climb stairs due to weakness": only the activity is negated.
+        cause = _AFTER_ACTIVITY.search(text_lower, start, end)
+        return cause.start() if cause else 0
     if cue_lower in load_single_object_cues(language):
         comma = text_lower.find(",", start, end)
-        disjunctive = _word_pattern(_DISJUNCTIVE_CONJUNCTIONS.get(language, ("or",)))
-        return 0 if disjunctive.search(text_lower, comma, end) else max(comma, 0)
+        if comma < 0 or goes_on_with_or(text_lower, comma, end, language):
+            return 0
+        return comma
     if cue_lower not in _LIST_CLOSERS and cue_lower not in _LIST_CLOSERS.values():
         return 0
     closer = _LIST_CLOSERS.get(cue_lower, cue_lower)

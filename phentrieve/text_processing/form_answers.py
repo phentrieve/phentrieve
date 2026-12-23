@@ -4,7 +4,7 @@ The chunkers split such a line at its separator, so the finding loses its answer
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -94,6 +94,23 @@ _QUALIFIERS = {
 _DETERMINERS = frozenset("kein keine keiner aucun aucune ninguno ninguna geen".split())
 
 
+# "Negative for:", "The patient denies:" with the findings on the lines below.
+_NEGATIVE_HEADINGS = {
+    "en": r"negative\s+for|den(?:ies|ied)(?:\s+any)?|no\s+(?:evidence|signs?|history)\s+of",
+    "de": r"negativ\s+f\u00fcr|verneint(?:\s+(?:wird|werden|wurden?))?|"
+    r"keine?\s+(?:hinweise?|anhalt)\s+(?:auf|f\u00fcr)",
+    "fr": r"n\u00e9gati(?:f|ve)\s+pour|(?:nie|pas\s+de\s+signes?\s+de)",
+    "es": r"negativ[oa]\s+para|niega|sin\s+(?:signos|evidencia)\s+de",
+    "nl": r"negatief\s+voor|ontken(?:t|de)|geen\s+(?:tekenen|aanwijzingen)\s+(?:van|voor)",
+}
+_BULLET = re.compile(
+    r"\s*(?:[-*+\u2022\u2023\u25aa\u25cf\u00b7\u2013\u2014]|\d{1,2}[.)](?=\s))\s*"
+)
+# "Epilepsy", "Breast cancer (aunt)": no sentence, no date.
+_PLAIN_ITEM = re.compile(r"[^\d:.!?]+")
+_MAX_PLAIN_ITEM_WORDS = 4
+
+
 # An open bracket with text in front of it, up to the end of the searched text.
 _BRACKETED = re.compile(r"\w[^\S\r\n]*\([^()\r\n]*\Z")
 
@@ -180,6 +197,59 @@ def _asks_for_a_finding(label: str, language: str) -> bool:
     return qualifier.fullmatch(last.lower()) is None
 
 
+@lru_cache(maxsize=8)
+def _heading_pattern(language: str, histories: tuple[str, ...]) -> re.Pattern[str]:
+    if language not in _NEGATIVE_HEADINGS:
+        language = "en"
+    names = "|".join(map(re.escape, histories)) or "(?!)"
+    return re.compile(
+        rf"^[^\S\n]*(?:(?P<family>{names})|(?:[^\n:.;]{{0,40}}\s)?"
+        rf"(?:{_NEGATIVE_HEADINGS[language]}))[^\S\n]*:[^\S\n]*$",
+        re.MULTILINE,
+    )
+
+
+def find_heading_items(
+    text: str,
+    language: str,
+    histories: Sequence[str],
+    ends_list: Callable[[str], bool],
+) -> Iterator[tuple[int, int, bool]]:
+    """Lines listed under "Family history:" or "Negative for:".
+
+    Yields the start and end of each line and whether the heading is about the
+    family (``histories`` holds its names). The list goes on until a blank line,
+    another heading, a sentence, or a line for which ``ends_list`` is true.
+    """
+    lowered = same_length_lower(text).replace("\r", "\n")
+    pattern = _heading_pattern(normalize_language_code(language), tuple(histories))
+    for heading in pattern.finditer(lowered):
+        position = heading.end() + (2 if text.startswith("\r\n", heading.end()) else 1)
+        bulleted = None
+        while position < len(text):
+            end = lowered.find("\n", position)
+            end = end if end >= 0 else len(text)
+            line = lowered[position:end]
+            bullet = _BULLET.match(line)
+            item = line[bullet.end() :] if bullet else line
+            if bulleted is None:
+                bulleted = bullet is not None
+            if (
+                not item.strip()
+                or bulleted != (bullet is not None)
+                or ":" in item
+                or ends_list(item)
+                or not bulleted
+                and (
+                    not _PLAIN_ITEM.fullmatch(item)
+                    or len(item.split()) > _MAX_PLAIN_ITEM_WORDS
+                )
+            ):
+                break
+            yield position, end, heading.group("family") is not None
+            position = end + (2 if text.startswith("\r\n", end) else 1)
+
+
 def find_form_answers(text: str, language: str) -> Iterator[FormAnswer]:
     """Yield every "label: yes/no" pair of ``text``."""
     language = normalize_language_code(language)
@@ -199,5 +269,7 @@ def find_form_answers(text: str, language: str) -> Iterator[FormAnswer]:
                 text[match.start("label") : match.end("label")], language
             )
             # "Deafness (cochlear implant: no)" is an answer inside a remark.
-            and not _BRACKETED.search(text, 0, match.start("label")),
+            and not _BRACKETED.search(
+                text, max(0, match.start("label") - 200), match.start("label")
+            ),
         )

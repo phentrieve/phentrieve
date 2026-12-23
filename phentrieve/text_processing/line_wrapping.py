@@ -140,6 +140,9 @@ def _wrapped_breaks(
             breaks.append(False)
             continue
         words = same_length_lower(text).split()
+        if len(words) == 1 and i and breaks[i - 1]:
+            # "with<newline>no<newline>tremor": the line goes on from the one before.
+            words = same_length_lower(texts[i - 1]).split()[-1:] + words
         next_word = following.split(maxsplit=1)[0]
         if (
             (

@@ -102,6 +102,8 @@ _WORDS: dict[str, dict[str, str]] = {
         r"sagte|aufgefallen|auffiel\w*",
         # "Der Mutter fiel eine Ptosis auf"
         "separated_report": r"(?:fiel\w*|f\u00e4llt|fallen)\s.*\sauf\b",
+        "draws_attention": r"(?:fiel\w*|aufgefallen|auffiel\w*)\s.*(?:durch|mit|wegen)|"
+        r"(?:durch|mit|wegen)\s.*aufgefallen",
         "parent": r"mutter|vater|eltern|kindsmutter|kindsvater",
         "parents_report": r"(?:sorgen|machen) sich",
         "passive": r"wird|wurde|wurden|worden",
@@ -214,6 +216,10 @@ HISTORY_CUES = frozenset(
         "fhx",
     }
 )
+_FAMILY_SIDES = (
+    r"(?:m\u00fctter|v\u00e4ter)licherseits|[mp]aternel(?:le)?s?|[mp]atern[oa]s?|"
+    r"van (?:moeders|vaders)(?:zijde|kant)"
+)
 _CLAUSE_SPLIT = re.compile(r"[,()\[\]:\u2013\u2014]")
 # French elisions ("l'enfant") are two words, English possessives one.
 _WORD = re.compile(r"(?:[cdjlmnst]|qu)'(?=\w)|[\w'-]+")
@@ -283,6 +289,11 @@ def opens_with_person(text: str, language: str, relatives: Sequence[str]) -> boo
             clause,
         )
     )
+
+
+def is_empty_history(text: str, language: str) -> bool:
+    """True if ``text`` (lowered) opens like an empty family history: "none"."""
+    return _leading(_words(language)["empty_history"]).match(text) is not None
 
 
 def is_generic_person(word: str, language: str) -> bool:
@@ -359,6 +370,8 @@ def classify_family_cue(
         )
         return FamilyRole.BYSTANDER if re.match(empty, right) else FamilyRole.ATTACHED
 
+    # "Der Onkel muetterlicherseits hatte ..."
+    right = re.sub(rf"\A\s*(?:{_FAMILY_SIDES})(?!\w)", "", right)
     of_patient = _leading(words["possessor"]).match(right)
     if of_patient:
         right = right[of_patient.end() :]
@@ -498,6 +511,8 @@ def _is_reporting(right: str, words: dict[str, str]) -> bool:
     if any(_whole(words["passive"]).match(word) for word in following[:4]):
         return False
     reports = _whole(words["reports"])
+    if _inside(words.get("draws_attention", "")).search(clause):
+        return False  # "Der Vater fiel durch eine Ataxie auf"
     if any(reports.match(word) for word in following[:4]):
         return True
     if separated := words.get("separated_report"):

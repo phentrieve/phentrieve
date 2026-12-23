@@ -22,11 +22,13 @@ from phentrieve.text_processing.assertion_detection import (
     _same_length_lower,
     closed_list_end,
     get_spacy_model,
+    goes_on_with_or,
     is_determiner_negation,
     load_context_cues,
     load_single_object_cues,
     opens_clause,
     pseudo_cue_spans,
+    subject_exclusions,
     unmatched_closing_bracket,
 )
 from phentrieve.text_processing.chunkers import (
@@ -45,12 +47,21 @@ from phentrieve.text_processing.family_context import (
     HISTORY_CUES,
     FamilyRole,
     classify_family_cue,
+    is_empty_history,
     mentions_patient,
     opens_with_person,
 )
-from phentrieve.text_processing.form_answers import FormAnswer, find_form_answers
+from phentrieve.text_processing.form_answers import (
+    FormAnswer,
+    find_form_answers,
+    find_heading_items,
+)
 from phentrieve.text_processing.line_wrapping import join_wrapped_lines
-from phentrieve.text_processing.negation_scope import find_new_item
+from phentrieve.text_processing.negation_scope import (
+    find_new_item,
+    has_plural_verb,
+    opens_with_hedge,
+)
 from phentrieve.text_processing.normality_scope import (
     load_normality_cues,
     split_normality_contrast,
@@ -129,6 +140,9 @@ class _SentenceContext:
         self.nlp = get_spacy_model(language)
         self.forward_negation = load_context_cues(
             language, "NEGATED_EXISTENCE", "FORWARD"
+        )
+        self.backward_negation = load_context_cues(
+            language, "NEGATED_EXISTENCE", "BACKWARD"
         )
         self.single_object_negation = load_single_object_cues(language)
         self.terminate = load_context_cues(language, "TERMINATE")
@@ -249,6 +263,19 @@ class _SentenceContext:
         """
         cue = self._cue_text(cue_span)
         if cue in self.single_object_negation:
+            # "nie eine Ataxie, einen Tremor oder eine Spastik" is a list after all.
+            return cue == "cannot" or not goes_on_with_or(
+                self.lower, end, self._sentence_end(end), self.language
+            )
+        # The "nicht" of "Ptosis nicht vorhanden" negates what stands before it.
+        if any(
+            start <= cue_span[0] and cue_span[1] <= stop
+            for start, stop in self.cues_backwards(
+                self.backward_negation,
+                self.sentence_start(cue_span[0]),
+                self._sentence_end(cue_span[0]),
+            )
+        ):
             return True
         # One character more: the comma that ends the list stands behind ``end``.
         return (
@@ -373,7 +400,8 @@ def _propagate_list_negation(
             ):
                 continue
         if (
-            sentence_start > prev_end
+            # A chunk can include its period, so the next sentence may start at its end.
+            sentence_start >= prev_end
             or unmatched_closing_bracket(context.lower[prev_end:start]) >= 0
             or context.last_cue(context.terminate, prev_end, end)
             or context.opens_new_item(cue_span, prev_end, end)
@@ -400,6 +428,37 @@ def _propagate_list_negation(
             "negated_scope_texts": [],
             "propagated_negation": True,
         }
+
+
+def _exclude_coordinated_subjects(
+    context: _SentenceContext,
+    chunks: list[dict[str, Any]],
+    spans: list[tuple[int, int]],
+) -> None:
+    """Exclude every item of "A, B and C were not observed", not only the last.
+
+    The list has to open the sentence and the verb to be plural; otherwise "A" can
+    be a finding of its own.
+    """
+    subjects = [
+        (start, end)
+        for start, end, cue_end in subject_exclusions(context.lower, context.language)
+        if has_plural_verb(context.lower[end:cue_end], context.language)
+        and not context.lower[context.sentence_start(end) : start].strip()
+    ]
+    for start, end in subjects:
+        for chunk, (chunk_start, chunk_end) in zip(chunks, spans, strict=True):
+            if (
+                start <= chunk_start
+                and chunk_end <= end
+                and chunk["status"] is AssertionStatus.AFFIRMED
+            ):
+                chunk["status"] = AssertionStatus.NEGATED
+                chunk["assertion_details"] = {
+                    **chunk["assertion_details"],
+                    "final_status": AssertionStatus.NEGATED.value,
+                    "negated_scope_texts": [],
+                }
 
 
 def _is_about_relative(context: _SentenceContext, start: int, end: int) -> bool:
@@ -462,6 +521,42 @@ def _mark_family_experiencer(
             chunk["assertion_details"] = {
                 **chunk["assertion_details"],
                 "experiencer": FAMILY_EXPERIENCER,
+            }
+
+
+def _apply_headings(
+    context: _SentenceContext,
+    chunks: list[dict[str, Any]],
+    spans: list[tuple[int, int]],
+) -> None:
+    """Carry "Family history:" and "Negative for:" to the lines listed below."""
+
+    def ends_list(item: str) -> bool:
+        return (
+            is_empty_history(item, context.language)
+            or mentions_patient(item, context.language)
+            or opens_with_hedge(item, context.language)
+        )
+
+    items = list(
+        find_heading_items(
+            context.text, context.language, tuple(HISTORY_CUES), ends_list
+        )
+    )
+    starts = [start for start, _, _ in items]
+    for chunk, (start, end) in zip(chunks, spans, strict=True):
+        index = bisect_right(starts, start) - 1
+        if start < 0 or index < 0 or end > items[index][1]:
+            continue
+        details = chunk["assertion_details"]
+        if items[index][2]:
+            chunk["assertion_details"] = {**details, "experiencer": FAMILY_EXPERIENCER}
+        elif chunk["status"] is AssertionStatus.AFFIRMED:
+            chunk["status"] = AssertionStatus.NEGATED
+            chunk["assertion_details"] = {
+                **details,
+                "final_status": AssertionStatus.NEGATED.value,
+                "negated_scope_texts": [],
             }
 
 
@@ -944,7 +1039,13 @@ class TextProcessingPipeline:
             _propagate_list_negation(
                 context, processed_chunks_with_assertion, chunk_document_spans
             )
+            _exclude_coordinated_subjects(
+                context, processed_chunks_with_assertion, chunk_document_spans
+            )
             _mark_family_experiencer(
+                context, processed_chunks_with_assertion, chunk_document_spans
+            )
+            _apply_headings(
                 context, processed_chunks_with_assertion, chunk_document_spans
             )
             _apply_form_answers(
