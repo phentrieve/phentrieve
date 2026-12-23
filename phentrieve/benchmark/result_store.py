@@ -559,7 +559,11 @@ def active_checkpoint_path(layout: RunLayout) -> Path:
 
 def _legacy_summary_type(path: Path) -> str | None:
     """Infer the benchmark type of a flat ``*_summary.json`` from its content."""
-    summary = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("Ignoring unreadable benchmark summary %s: %s", path, exc)
+        return None
     if not isinstance(summary, dict):
         return None
     if "benchmark_type" in summary:

@@ -97,6 +97,7 @@ def test_legacy_fallback_ignores_summaries_of_other_benchmarks(tmp_path) -> None
         tmp_path / "a" / "extraction_summary.json", {"model": "a", "micro_f1": 1}
     )
     write_json(tmp_path / "b_summary.json", {"model": "b", "mrr_dense": 0.5})
+    (tmp_path / "broken_summary.json").write_text("{", encoding="utf-8")
 
     summaries = load_benchmark_summaries(str(tmp_path))
 
