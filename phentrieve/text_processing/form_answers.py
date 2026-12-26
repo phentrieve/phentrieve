@@ -42,7 +42,9 @@ _NOT_A_FINDING = re.compile(
 _OPENERS = {
     "en": r"(?:(?:is|are|was|were)\s+there|(?:does|did|has|have|had|do)\s+(?:he|she|you|"
     r"they|the\s+(?:patient|child|boy|girl|infant|baby))(?:\s+ever)?"
-    r"(?:\s+(?:have|had|got|suffer(?:ed)?\s+from|experienced?|been))?|any|an?|ever|"
+    r"(?:\s+(?:have|had|got|suffer(?:ed)?\s+from|experienced?|been))?|"
+    r"(?:is|are|was|were)\s+(?:he|she|you|they|the\s+(?:patient|child|boy|girl|infant|"
+    r"baby))\s+(?:having|experiencing|suffering\s+from)|any|an?|ever|"
     r"(?:family|past|personal|known|prior|previous)\s+history\s+of|history\s+of|"
     r"hx\s+of|(?:signs?|symptoms?|evidence|episodes?)\s+of|known|current|recent|"
     r"previous|associated)",
@@ -109,10 +111,6 @@ _BULLET = re.compile(
 # "Epilepsy", "Breast cancer (aunt)": no sentence, no date.
 _PLAIN_ITEM = re.compile(r"[^\d:.!?]+")
 _MAX_PLAIN_ITEM_WORDS = 4
-
-
-# An open bracket with text in front of it, up to the end of the searched text.
-_BRACKETED = re.compile(r"\w[^\S\r\n]*\([^()\r\n]*\Z")
 
 
 class FormAnswer(NamedTuple):
@@ -267,9 +265,5 @@ def find_form_answers(text: str, language: str) -> Iterator[FormAnswer]:
             match.group("no") is not None,
             _asks_for_a_finding(
                 text[match.start("label") : match.end("label")], language
-            )
-            # "Deafness (cochlear implant: no)" is an answer inside a remark.
-            and not _BRACKETED.search(
-                text, max(0, match.start("label") - 200), match.start("label")
             ),
         )

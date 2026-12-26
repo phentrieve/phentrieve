@@ -1089,4 +1089,77 @@ REVIEW_CASES: list[Case] = [
             ("Geen behandeling voor epilepsie.", {"epilepsie": PRESENT}),
         ],
     ),
+    # Rules without another guard, and denied findings that were read as present
+    *_cases(
+        "rule_guards",
+        "en",
+        [
+            (
+                "Ataxia, tremor, dystonia, chorea, myoclonus, seizures, ptosis, "
+                "nystagmus, strabismus, cataract, deafness, scoliosis and kyphosis "
+                "were not observed.",
+                {"ataxia": EXCLUDED, "seizures": EXCLUDED, "kyphosis": EXCLUDED},
+            ),
+            (
+                "Hearing loss (tinnitus: no)",
+                {"hearing loss": PRESENT, "tinnitus": EXCLUDED},
+            ),
+            ("Eyes (ptosis: no)", {"ptosis": EXCLUDED}),
+            ("Deafness (cochlear implant: no)", {"deafness": PRESENT}),
+            ("Epilepsy (controlled: no)", {"epilepsy": PRESENT}),
+            ("Is the patient having seizures: no", {"seizures": EXCLUDED}),
+            ("Are you experiencing headache? No", {"headache": EXCLUDED}),
+            ("Is the hypotonia improving: no", {"hypotonia": PRESENT}),
+            ("Ataxia (family history: no)", {"ataxia": PRESENT}),
+            ("Family history: no\nEpilepsy since birth", {"epilepsy": PRESENT}),
+            ("Family history: none, ataxia since birth", {"ataxia": PRESENT}),
+            ("Family history: no epilepsy. Ataxia since birth.", {"ataxia": PRESENT}),
+            ("She is the sister of a boy with epilepsy.", {"epilepsy": FAMILY}),
+            (  # a narrow column
+                "The boy was seen last week.\nHe never had long prolonged\n"
+                "generalised seizures before\nthis visit but walked rather\n"
+                "slowly because severe marked\nprogressive ataxia was found.",
+                {"seizures": EXCLUDED, "ataxia": PRESENT},
+            ),
+            (  # a heading in capitals, as wide as the lines below it
+                "FEATURES THAT THE FAMILY HAS NOT REPORTED\n"
+                "seizures. The patient has ataxia as well.",
+                {"ataxia": PRESENT, "seizures": PRESENT},
+            ),
+            ("Initially seizures were not seen.", {"seizures": PRESENT}),
+            (
+                "Hypotonia improved and seizures were not observed.",
+                {"hypotonia": PRESENT, "seizures": EXCLUDED},
+            ),
+            (
+                "Negative for:\nEpilepsy\nAtaxia since 2019",
+                {"epilepsy": EXCLUDED, "ataxia": PRESENT},
+            ),
+            (
+                "She has ataxia, and fever was ruled out.",
+                {"ataxia": PRESENT, "fever": EXCLUDED},
+            ),
+            (
+                "Hearing loss was ruled out to be the cause of the speech delay.",
+                {"hearing loss": PRESENT},
+            ),
+        ],
+    ),
+    *_cases(
+        "rule_guards",
+        "de",
+        [
+            ("Epilepsie (Fieberkr\u00e4mpfe: nein)", {"fieberkr\u00e4mpfe": EXCLUDED}),
+            ("Ataxie (Familienanamnese: nein)", {"ataxie": PRESENT}),
+            (
+                "Der Onkel m\u00fctterlicherseits hatte Epilepsie.",
+                {"epilepsie": FAMILY},
+            ),
+        ],
+    ),
+    *_cases(
+        "rule_guards",
+        "fr",
+        [("Est la toux productive: non", {"toux": PRESENT})],
+    ),
 ]

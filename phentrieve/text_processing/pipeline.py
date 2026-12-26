@@ -525,6 +525,7 @@ def _mark_family_experiencer(
 
 
 def _apply_headings(
+    document_text: str,
     context: _SentenceContext,
     chunks: list[dict[str, Any]],
     spans: list[tuple[int, int]],
@@ -540,7 +541,7 @@ def _apply_headings(
 
     items = list(
         find_heading_items(
-            context.text, context.language, tuple(HISTORY_CUES), ends_list
+            document_text, context.language, tuple(HISTORY_CUES), ends_list
         )
     )
     starts = [start for start, _, _ in items]
@@ -1020,7 +1021,15 @@ class TextProcessingPipeline:
             chunk_data["assertion_details"] = assertion_details
 
         if detects_assertions:
-            context = _SentenceContext(assertion_text, self.language, pseudo_spans)
+            # "Ataxia (family history: no)": nobody else is meant.
+            empty_histories = [
+                (a.label_start, a.label_end)
+                for a in negative_answers
+                if document_text[a.label_start : a.label_end].lower() in HISTORY_CUES
+            ]
+            context = _SentenceContext(
+                assertion_text, self.language, pseudo_spans + empty_histories
+            )
             context.prefetch_sentences(
                 processed_chunks_with_assertion, chunk_document_spans
             )
@@ -1034,7 +1043,10 @@ class TextProcessingPipeline:
                 context, processed_chunks_with_assertion, chunk_document_spans
             )
             _apply_headings(
-                context, processed_chunks_with_assertion, chunk_document_spans
+                document_text,
+                context,
+                processed_chunks_with_assertion,
+                chunk_document_spans,
             )
             _apply_form_answers(
                 processed_chunks_with_assertion,

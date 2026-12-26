@@ -73,6 +73,7 @@ together:
 - A normal finding no longer marks the abnormal finding next to it as normal.
 - "Possible" or "suspected" findings after a negation are no longer excluded, and a negated list ends with its sentence.
 - Findings listed under "Family history:" and "Negative for:" follow the heading.
+- "Hearing loss (tinnitus: no)" and "Is the patient having seizures: no" exclude the finding, and "Family history: no" no longer gives the patient's findings to a relative.
 - Short notes are no longer read in the wrong language, which lost negations.
 - Adaptive re-chunking judges each part on its own, so a finding next to a negated one is not negated and relatives' findings stay out of the patient's terms.
 - Long paragraphs and long runs of spaces or digits no longer take quadratic time.
