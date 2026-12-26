@@ -43,8 +43,6 @@ _CLOSERS = "\"')]}\u201d\u00bb"
 
 # A filled line shorter than this can be a list item of the same length.
 _MIN_FILLED_LINE_CHARS = 40
-# In a block without any sentence punctuation, only longer lines count.
-_MIN_FILLED_LINE_CHARS_WITHOUT_PROSE = 60
 # Narrow columns: this many filled lines that go on in lower case show the wrap.
 _MIN_NARROW_COLUMN_LINES = 3
 _MIN_NARROW_LINE_CHARS = 25
@@ -129,9 +127,7 @@ def _wrapped_breaks(
         )
     ]
     min_chars = _MIN_FILLED_LINE_CHARS
-    if not prose:
-        min_chars = _MIN_FILLED_LINE_CHARS_WITHOUT_PROSE
-    elif sum(flowing) >= max(_MIN_NARROW_COLUMN_LINES, 0.75 * sum(open_ended)):
+    if sum(flowing) >= max(_MIN_NARROW_COLUMN_LINES, 0.75 * sum(open_ended)):
         min_chars = _MIN_NARROW_LINE_CHARS
 
     breaks = []

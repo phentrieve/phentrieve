@@ -144,10 +144,6 @@ def split_normality_contrast(
             merged[-1] = (merged[-1][0], end, merged[-1][2])
         else:
             merged.append((start, end, is_normal))
-    if len(merged) > 1 and not merged[0][2]:
-        first_start, first_end, _ = merged[0]
-        if not _names_a_finding(lowered[first_start:first_end], language):
-            merged[:2] = [(first_start, merged[1][1], merged[1][2])]
     if len(merged) < 2:
         return [chunk]
     if not merged[0][2] and any(at >= merged[1][0] for at in postposed_negations):

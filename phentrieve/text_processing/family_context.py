@@ -428,8 +428,6 @@ def classify_family_cue(
     if (
         is_parents
         and not possessive
-        # "born to parents who both have sickle cell trait"
-        and not _has_it_too(right, words)
         and _inside(words["child"]).search(" ".join([*rest, governor, *modifiers]))
         and not _inside(words["own_verb"]).search(before)
     ):
@@ -492,18 +490,6 @@ def _of_relative(right: str, words: dict[str, str], relatives: Sequence[str]) ->
             rf"(?!(?:{words['parents']})(?!\w))(?:{people})(?!\w)",
             right,
         )
-    )
-
-
-def _has_it_too(right: str, words: dict[str, str]) -> bool:
-    """True if ``right`` starts with "who both have" and no word for healthy."""
-    clause = _CLAUSE_SPLIT.split(right)[0]
-    return bool(
-        re.match(
-            rf"\s*(?:{words['relative']})\s+(?:\w+\s+)?(?:{words['object_verb']})(?!\w)",
-            clause,
-        )
-        and not _inside(words["healthy"]).search(clause)
     )
 
 

@@ -203,7 +203,6 @@ _SYMPTOM = re.compile(
     r"trophy|rrhagia|phobia|kinesia|tonia|phagia|cardia|cephaly|tension|oma)|"
     r"ataxia)\Z"
 )
-_MAX_SUBJECT_WORDS = 12
 _CLAUSE_END = re.compile(r"[;:!?](?=\s)|(?<=[^\W\d_]{3})\.(?=\s)")
 _PLURAL_VERB = {
     "en": r"were|are|have", "de": r"wurden|waren|sind|konnten|haben|lagen",
@@ -421,7 +420,6 @@ def excluded_subject(
     words = re.findall(r"\w[\w-]*", text[start:end])
     if (
         not words
-        or len(words) > _MAX_SUBJECT_WORDS
         or patterns.finite.search(text, start, end)
         or about_finding_pattern(language).search(text, start, end)
         or (symptom and not _SYMPTOM.search(words[-1]))

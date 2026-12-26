@@ -708,8 +708,6 @@ def _forward_scope_end(
         scope_end = new_item.start()
     if closed := closed_list_end(text_lower, cue_lower, cue_end, scope_end, language):
         scope_end = closed
-    if remark := RELATIVE_CLAUSE.search(text_lower, cue_end, scope_end):
-        scope_end = remark.start()
     additive = _word_pattern(_ADDITIVE_CONJUNCTIONS.get(language, ("and",)))
     finite = _word_pattern(_FINITE_VERBS.get(language, _FINITE_VERBS["en"]))
     if sentence_end := _CERTAIN_SCOPE_END.search(text_lower, cue_end, scope_end):
