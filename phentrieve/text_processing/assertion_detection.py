@@ -726,7 +726,6 @@ def _forward_scope_end(
         if additive.match(rest.lstrip()) and finite.search(rest):
             scope_end = comma
 
-    window_end = cue_end
     for count, word in enumerate(re.finditer(r"\S+", text_lower[cue_end:scope_end]), 1):
         window_end = cue_end + word.end()
         if count == KEYWORD_WINDOW:

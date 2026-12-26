@@ -365,8 +365,6 @@ def test_concurrent_workers_migrate_an_existing_db_once(tmp_path):
     """Processes that start together must not both add the column."""
     from concurrent.futures import ThreadPoolExecutor
 
-    import api.auth.store as store_module
-
     for i in range(10):
         db = tmp_path / f"users{i}.db"
         _create_pre_reason_db(db)
@@ -378,7 +376,7 @@ def test_concurrent_workers_migrate_an_existing_db_once(tmp_path):
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(migrate, range(6)))
-        assert _session(store_module.UserStore(db), "live")["revoked_reason"] is None
+        assert _session(UserStore(db), "live")["revoked_reason"] is None
 
 
 def test_update_password_and_reclaim_clear_lockout(store):

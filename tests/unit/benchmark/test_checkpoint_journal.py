@@ -161,7 +161,7 @@ def run(tmp_path, monkeypatch):
                 overwrite=True,
             )
         except _InterruptedError:
-            pass
+            pass  # the test resumes this run
         return processed, result
 
     start.run_dir = lambda: next((tmp_path / "results").rglob("manifest.json")).parent

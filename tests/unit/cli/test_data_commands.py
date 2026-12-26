@@ -127,7 +127,7 @@ class TestPrepareHpoData:
 
         assert mock_orchestrate.call_args.kwargs["expected_sha256"] == expected_sha256
 
-    def test_prepares_data_with_custom_data_dir(self, mocker):
+    def test_prepares_data_with_custom_data_dir(self, mocker, tmp_path):
         """Test data preparation with custom data directory."""
         from phentrieve.cli.data_commands import prepare_hpo_data
 
@@ -141,20 +141,20 @@ class TestPrepareHpoData:
         mocker.patch("typer.secho")
 
         # Act
-        prepare_hpo_data(data_dir="/custom/data/path")
+        prepare_hpo_data(data_dir=str(tmp_path))
 
         # Assert
         mock_setup_logging.assert_called_once()
         mock_orchestrate.assert_called_once_with(
             debug=False,
             force_update=False,
-            data_dir_override="/custom/data/path",
+            data_dir_override=str(tmp_path),
             include_obsolete=False,  # Issue #133: Default filters obsolete terms
             hpo_version=None,  # Default to latest
             expected_sha256=None,
         )
 
-    def test_prepares_data_with_all_options(self, mocker):
+    def test_prepares_data_with_all_options(self, mocker, tmp_path):
         """Test data preparation with all optional parameters."""
         from phentrieve.cli.data_commands import prepare_hpo_data
 
@@ -171,7 +171,7 @@ class TestPrepareHpoData:
         prepare_hpo_data(
             debug=True,
             force=True,
-            data_dir="/custom/path",
+            data_dir=str(tmp_path),
             include_obsolete=True,  # Issue #133: Test include_obsolete flag
         )
 
@@ -180,7 +180,7 @@ class TestPrepareHpoData:
         mock_orchestrate.assert_called_once_with(
             debug=True,
             force_update=True,
-            data_dir_override="/custom/path",
+            data_dir_override=str(tmp_path),
             include_obsolete=True,  # Issue #133: Passed through
             hpo_version=None,  # Default to latest
             expected_sha256=None,

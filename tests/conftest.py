@@ -1,8 +1,12 @@
 """Shared fixtures for all tests."""
 
+import os
 from pathlib import Path
 
 import pytest
+
+# On GitHub Actions, Typer styles its help output even if it is captured.
+os.environ["_TYPER_FORCE_DISABLE_TERMINAL"] = "1"
 
 
 @pytest.fixture
