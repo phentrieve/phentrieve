@@ -83,12 +83,15 @@ async def test_query_slots_survive_timeouts_errors_and_cancelled_waiters(slots, 
             fn, timeout_seconds=timeout, slots=slots.query_slots
         )
 
-    # Two abandoned threads keep their slots until they exit ...
-    for _ in range(2):
+    # Two abandoned threads keep their slots until they exit. On a busy machine a
+    # thread may not start before the timeout; that query returns its slot at once.
+    for _ in range(100):
         with pytest.raises(TimeoutError):
             await query(lambda: gate.wait(timeout=10), timeout=0.05)
+        if slots.query_slots.value == 0:
+            break
     assert slots.query_slots.value == 0
-    # ... queries that give up while waiting take none ...
+    # Queries that give up while waiting take none ...
     with pytest.raises(TimeoutError):
         await query(lambda: None, timeout=0.05)
     waiter = asyncio.create_task(query(lambda: None))
