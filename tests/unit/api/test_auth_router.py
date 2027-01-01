@@ -289,9 +289,10 @@ def test_refresh_token_reuse_within_grace_is_benign_race(auth_client, caplog):
     assert _refresh(auth_client).status_code == 200
     second = auth_client.cookies.get("refresh_token")
 
-    # Another tab sends the same (just rotated) cookie: 401, but no revoke-all.
+    # Another tab sends the same (just rotated) cookie: no revoke-all, and not 401,
+    # on which the SPA drops the CSRF cookie shared with the tab that won.
     _use_refresh_cookie(auth_client, first)
-    assert _refresh(auth_client).status_code == 401
+    assert _refresh(auth_client).status_code == 409
     _use_refresh_cookie(auth_client, second)
     assert _refresh(auth_client).status_code == 200
 

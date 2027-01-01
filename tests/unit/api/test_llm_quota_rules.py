@@ -99,6 +99,17 @@ def test_ipv6_clients_are_keyed_by_their_64_prefix():
     assert _key("2001:db8:1:2::1") != _key("2001:db8:1:3::1")
 
 
+def test_forged_first_forwarded_header_does_not_change_the_key(monkeypatch):
+    """A proxy may append its own X-Forwarded-For line after the client's."""
+    monkeypatch.setattr(api_config, "PHENTRIEVE_TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+    headers = [
+        (b"x-forwarded-for", b"192.0.2.99"),
+        (b"x-forwarded-for", b"198.51.100.1"),
+    ]
+    request = Request({"type": "http", "headers": headers, "client": ("10.0.0.2", 1)})
+    assert anonymous_subject_key(request) == hash_subject_key("198.51.100.1")
+
+
 def test_ipv4_clients_keep_their_own_key():
     assert _key("198.51.100.1") == hash_subject_key("198.51.100.1")
     assert _key("198.51.100.1") != _key("198.51.100.2")

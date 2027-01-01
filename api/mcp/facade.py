@@ -57,8 +57,21 @@ async def warmup() -> None:
         logger.warning("MCP warmup skipped (%s): first call will load lazily.", exc)
 
 
+def _keep_rejected_values_out_of_logs(record: logging.LogRecord) -> bool:
+    """Log filter: FastMCP and the MCP SDK quote the arguments of a rejected call."""
+    message = str(record.msg)
+    if message.startswith("Invalid arguments for tool"):
+        return False  # ArgValidationMiddleware logs the same call without values
+    if message.startswith(("Failed to validate", "Message that failed validation")):
+        record.msg, record.args = message.partition(":")[0], ()
+    return True
+
+
 def create_phentrieve_mcp() -> FastMCP:
     """Build the Phentrieve FastMCP server (tools, resources, prompts, middleware)."""
+    # The SDK logs on the root logger. addFilter ignores a filter that is present.
+    for log in (logging.getLogger("fastmcp.server.server"), logging.getLogger()):
+        log.addFilter(_keep_rejected_values_out_of_logs)
     mcp = FastMCP(
         name=settings.name,
         version=get_api_version(),

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from api.auth.store import EmailExistsError, UserStore
+from api.auth.store import EmailExistsError, RefreshRaceError, UserStore
 
 
 @pytest.fixture
@@ -178,7 +178,8 @@ def test_rotate_refresh_session_reuse_within_grace_keeps_newer_session(store):
     _sign_in(store, u, "old")
     assert _refresh(store, "old", "new", grace=30) is not None
     # A second tab racing with the same cookie: rejected, newer session survives.
-    assert _refresh(store, "old", "new2", grace=30) is None
+    with pytest.raises(RefreshRaceError):
+        _refresh(store, "old", "new2", grace=30)
     assert _is_active(store, "new")
     assert _session(store, "new2") is None
 
@@ -262,13 +263,15 @@ def test_rotate_refresh_session_concurrent_claims_once(store):
 
     u = store.create_user(email="a@ex.com", password_hash="h")
     _sign_in(store, u, "tok")
+
+    def refresh(i):
+        try:
+            return _refresh(store, "tok", f"next{i}", grace=30)
+        except RefreshRaceError:
+            return None
+
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(
-            pool.map(
-                lambda i: _refresh(store, "tok", f"next{i}", grace=30),
-                range(8),
-            )
-        )
+        results = list(pool.map(refresh, range(8)))
     assert sum(user is not None for user in results) == 1
     assert sum(_is_active(store, f"next{i}") for i in range(8)) == 1
 

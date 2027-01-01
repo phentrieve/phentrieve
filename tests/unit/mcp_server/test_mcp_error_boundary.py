@@ -149,3 +149,28 @@ def test_unsplittable_text_is_still_an_input_error():
         _extract_llm(service, allow_standard_fallback=False)
     assert info.value.error_code == "invalid_input"
     assert info.value.details == {"field": "text"}
+
+
+@pytest.mark.parametrize("arguments", [{"text": [NOTE]}, {"text": "x", NOTE: 1}, NOTE])
+def test_rejected_arguments_are_not_logged(caplog, monkeypatch, arguments):
+    """FastMCP and the MCP SDK quote them in their own warnings."""
+    from starlette.testclient import TestClient
+
+    from api.mcp.facade import create_phentrieve_mcp
+    from api.mcp.server import build_mcp_asgi
+
+    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+    with TestClient(build_mcp_asgi(create_phentrieve_mcp())) as client:
+        response = client.post(
+            "/mcp",
+            headers={"accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "search_hpo_terms", "arguments": arguments},
+            },
+        )
+    assert response.status_code == 200
+    assert "Failed to validate" in caplog.text or "mcp_arg_error" in caplog.text
+    assert "Jane" not in caplog.text
