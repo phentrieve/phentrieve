@@ -46,6 +46,12 @@ data/*.db-wal
 # Data bundle manifest (downloaded from releases)
 data/manifest.json
 
+# Written next to the manifest by bundle installation and verification
+data/.bundle_*
+
+# Embedding cache of the ontology-fidelity analysis
+data/ontology_fidelity_cache/
+
 # ChromaDB database files
 *.sqlite3
 *.sqlite3-shm

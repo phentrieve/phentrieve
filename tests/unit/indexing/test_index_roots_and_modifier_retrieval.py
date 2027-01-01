@@ -409,9 +409,13 @@ class TestOrchestratorAndCliIndexRoots:
         assert "HP:0099201" not in indexed_ids
         assert "kept 4 of 7 terms" in caplog.text
 
-    def test_cli_build_index_normalizes_repeatable_and_csv_index_roots(self, mocker):
+    def test_cli_build_index_normalizes_repeatable_and_csv_index_roots(
+        self, mocker, tmp_path, monkeypatch
+    ):
         from phentrieve.cli.index_commands import build_index
 
+        # The command writes manifest.json into the configured data directory.
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
         mocker.patch("phentrieve.utils.setup_logging_cli")
         mock_orchestrate = mocker.patch(
             "phentrieve.indexing.chromadb_orchestrator.orchestrate_index_building",

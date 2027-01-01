@@ -28,6 +28,11 @@ pytestmark = pytest.mark.unit
 class TestBuildIndex:
     """Test build_index() command."""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_data_dir(self, tmp_path, monkeypatch):
+        """The command writes manifest.json into the configured data directory."""
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
+
     def test_builds_index_successfully_with_defaults(self, mocker):
         """Test successful index building with default parameters."""
         from phentrieve.cli.index_commands import build_index
