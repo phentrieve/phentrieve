@@ -315,12 +315,15 @@ class _SentenceContext:
         """True if a subject other than a relative pronoun stands in [start, end).
 
         ``skip_first_verb`` leaves out the object of "Ein Onkel hatte Epilepsie",
-        which the parser may take for the subject of that verb.
+        which the parser may take for the subject of that verb. Without any verb,
+        "Brother with ataxia, sister healthy" has no subject there either.
         """
         tokens = self.tokens(start, end)
         verb = None
         if skip_first_verb:
             verb = next((t.i for t in tokens if t.pos_ in ("VERB", "AUX")), None)
+            if verb is None:
+                return False
         return any(
             t.dep_ in _SUBJECT_DEPS and not _is_relative_pronoun(t) and t.head.i != verb
             for t in tokens

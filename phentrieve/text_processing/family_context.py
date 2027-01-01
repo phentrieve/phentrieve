@@ -59,7 +59,10 @@ _WORDS: dict[str, dict[str, str]] = {
         "copula": r"is|are|was|were|both|all|clinically|apparently",
         "company": r"lives?|living|lived|resides?|came|comes|accompanied|together|"
         r"attended|seen|presents?|presented|stays?",
-        "reports": r"report\w*|notic\w*|describ\w*|stat(?:e|es|ed)|mention\w*|"
+        # Company words that fit in front of the locative: "seen in his mother"
+        # and "kommt bei der Mutter vor" are about the finding.
+        "stays_with": r"lives?|living|lived|resides?|stays?",
+        "reports": r"report(?!edly)\w*|notic\w*|describ\w*|stat(?:e|es|ed)|mention\w*|"
         r"observ\w*|say|says|said|tells?|told|recall\w*|den(?:y|ies|ied)",
         # Said of parents only: a brother who noted cramps had them.
         "parent": r"mother|father|parents?|mum|mom|dad",
@@ -97,6 +100,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "copula": r"ist|sind|war|waren|beide|beides|klinisch",
         "company": r"lebt|leben|lebend|wohnt|wohnen|wohnhaft|aufgewachsen|begleitet|"
         r"betreut|begleitung|anwesenheit|kommt|kam|gemeinsam|zusammen",
+        "stays_with": r"lebt|leben|lebend|wohnt|wohnen|wohnhaft|aufgewachsen|betreut",
         "reports": r"bericht\w*|bemerk\w*|schilder\w*|beschreib\w*|beschrieb\w*|"
         r"beobacht\w*|erz\u00e4hl\w*|erw\u00e4hn\w*|vernein\w*|gibt|gab|geben|gaben|sagt|"
         r"sagte|aufgefallen|auffiel\w*",
@@ -200,6 +204,7 @@ _WORDS: dict[str, dict[str, str]] = {
         r"(?:niet )?verwante?",
         "copula": r"is|zijn|was|waren|beide|beiden",
         "company": r"woont|wonen|wonend|leeft|begeleid|vergezeld|kwam|komt|samen",
+        "stays_with": r"woont|wonen|wonend|leeft",
         "reports": r"meld\w*|vertel\w*|beschrij\w*|beschreef|merk\w*|zeg\w*|zegt|zei|"
         r"rapporte\w*|zag|zagen|observe\w*|noem\w*",
         "passive": r"werd|werden",
@@ -275,7 +280,7 @@ def opens_with_person(text: str, language: str, relatives: Sequence[str]) -> boo
     "cataracte chez le patient".
     """
     words = _words(language)
-    clause = _CLAUSE_SPLIT.split(text)[0].strip(" .;!?")
+    clause = _CLAUSE_SPLIT.split(text, maxsplit=1)[0].strip(" .;!?")
     article = rf"(?:(?:{words['article']})\s+)?"
     people = "|".join([words["child"], words["patient"], *map(re.escape, relatives)])
     own_history = words.get("own_history", "(?!)")
@@ -377,10 +382,14 @@ def classify_family_cue(
     if of_patient:
         right = right[of_patient.end() :]
     # "Kind gesunder, nicht verwandter Eltern": this comma ends no phrase, but the
-    # one in "Mutter gesund, Vater mit Hypertonie" does.
+    # one in "Mutter gesund, Vater mit Hypertonie" does. The second adjective of
+    # the parents can be blanked out as a pseudo negation.
+    is_parents = _whole(words["parents"]).match(cue) is not None
+    optional = "?" if is_parents else ""
     before_cue = sentence[:cue_start]
     comma = re.search(
-        rf"(?<!\w)(?:{words['healthy']})\s*(,)\s*(?:{words['healthy']})?\s*\Z",
+        rf"(?<!\w)(?:{words['healthy']})\s*(,)\s*"
+        rf"(?:{words['healthy']}){optional}\s*\Z",
         before_cue,
     )
     if comma:
@@ -392,7 +401,6 @@ def classify_family_cue(
     modifiers, determiner, governor, rest = _noun_phrase(left, words)
     before = " ".join(rest)
     possessive = _whole(words["possessive"]).match(determiner) is not None
-    is_parents = _whole(words["parents"]).match(cue) is not None
     # "a brother with X", "his mother, who has X", "father: X", "brother has X"
     attached = _leading(words["attached"]).match(right) is not None
     has_it = (
@@ -402,7 +410,9 @@ def classify_family_cue(
     )
     healthy = _is_healthy(modifiers, right, words)
 
-    if _is_reporting(right, words) or (
+    # "Bei der Mutter beobachtet" is no report of the mother.
+    is_locative = _whole(words["locative"]).match(governor) is not None
+    if (not is_locative and _is_reporting(right, words)) or (
         _whole(words.get("parent", "")).match(cue)
         and _leading(words.get("parents_report", "")).match(right)
     ):
@@ -414,8 +424,9 @@ def classify_family_cue(
         and not of_patient
         # "fils avec autisme" is a relative, "fille avec autisme" can be a girl
         and not (attached and _whole(words.get("never_patient_with", "")).match(cue))
-        # "The daughter of his sister"
+        # "The daughter of his sister", "the daughter of a man with X"
         and not _of_relative(right, words, relatives)
+        and not _leading(words.get("of_another_child", "")).match(right)
         and (
             "bare_own_child_is_patient" in words
             or _leading(words["origin"]).match(right)
@@ -455,8 +466,12 @@ def classify_family_cue(
                 return FamilyRole.ATTACHED  # "He is the brother of a girl with X"
             return FamilyRole.BYSTANDER  # "Patients 1 and 2 are sisters with X"
 
-    if governor and _whole(words["locative"]).match(governor):
-        if _inside(words["company"]).search(before):
+    if is_locative:
+        # "A girl with X had a variant that was present in her father"
+        if _inside(words.get("stays_with", words["company"])).search(before) or (
+            _inside(words["company"]).search(before)
+            and _inside(f"{words['child']}|which").search(before)
+        ):
             return FamilyRole.ATTACHED if attached else FamilyRole.BYSTANDER
         return FamilyRole.LOCATIVE
 
@@ -466,6 +481,13 @@ def classify_family_cue(
         from_origin = _whole(words["origin"]).match(governor)
         if from_origin and rest and _whole(_PARTITIVES).match(rest[-1]):
             return FamilyRole.EXPERIENCER  # "one of his brothers has X"
+        if (
+            from_origin
+            and not rest
+            and _leading(words["passive"]).match(right)
+            and _inside(words["reports"]).search(right)
+        ):
+            return FamilyRole.BYSTANDER  # "Von der Mutter wurde X bemerkt"
         relative_clause = _leading(words["relative"]).match(right)
         in_company = _inside(words["company"]).search(before)
         if healthy or ((is_parents or in_company) and not relative_clause):
