@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from phentrieve.text_processing.cleaners import same_length_lower
+from phentrieve.text_processing.family_context import is_generic_person
 from phentrieve.utils import normalize_language_code
 
 # Nouns whose absence leaves the finding they refer to untouched, as regex
@@ -71,7 +72,8 @@ _ADJECTIVES = {
     "nl": r"bekende|duidelijke|specifieke|genetische|andere|verdere|relevante",
 }
 _NO = {
-    "en": r"no|without(?:\s+any)?|not\s+any",
+    "en": r"no|without(?:\s+any)?|not\s+any|"
+    r"not\s+(?:on|under|receiv\w+|tak\w+|requir\w+|need\w*|undergo\w*)(?:\s+any)?",
     "de": r"kein|keine|keinen|keiner|keinem|keinerlei|ohne",
     "fr": r"aucune?|pas\s+de|pas\s+d'|sans",
     "es": r"sin|no\s+hay|no\s+hubo|ning\u00fan|ninguna",
@@ -94,27 +96,33 @@ _NEITHER_THE = {
     "nl": ("noch", "noch", r"de|het|zijn|haar|deze"),
 }
 # German "nie" negates a finding only in front of a noun: "nie Krampfanfaelle",
-# "nie eine Zyanose"; not in "nie laufen gelernt" or "nie in Behandlung wegen".
+# "nie eine Zyanose"; not in "nie laufen gelernt", "nie in Behandlung wegen" or
+# "nie operierte Gaumenspalte".
 _NEVER_WITHOUT_NOUN = re.compile(
-    r"\b[Nn]ie(?:mals)?\b(?!\s+(?:(?:an|unter|\u00fcber|wieder|\w+e[nrsm]?)\s+){0,2}"
+    r"\b[Nn]ie(?:mals)?\b(?!\s+(?!(?:operiert|behandelt|therapiert|korrigiert|"
+    r"diagnostiziert)e)(?:(?:an|unter|\u00fcber|wieder|\w+e[nrsm]?)\s+){0,2}"
     r"[A-Z\u00c4\u00d6\u00dc])"
 )
 
-# "possible X", "suspected X": the finding is open, not excluded.
+# "possible X", "suspected X": the finding is open, not excluded. "Positive for X"
+# and "refiere X" open an item of their own as well.
 _HEDGES = {
     "en": r"possibl[ey]|probabl[ey]|suspected|suspicion\s+(?:of|for)|likely|"
-    r"presumed|presumably|questionable|perhaps|maybe",
+    r"presumed|presumably|questionable|perhaps|maybe|positive\s+for",
     "de": r"m\u00f6glich(?:erweise|e|er|es|en|em)?|wahrscheinlich(?:e|er|es|en|em)?|"
     r"vermutlich(?:e|er|es|en|em)?|mutma\u00dflich(?:e|er|es|en|em)?|"
     r"(?:der\s+)?verdacht\s+auf|v\.\s?a\.|va\b|fraglich(?:e|er|es|en|em)?|evtl\.?|"
-    r"eventuell(?:e|er|es|en|em)?|vielleicht",
+    r"eventuell(?:e|er|es|en|em)?|vielleicht|positiv\s+f\u00fcr",
     "fr": r"possiblement|possibles?|probablement|probables?|"
-    r"(?:une\s+)?suspicion\s+d(?:e\b|')|suspect\u00e9e?s?|peut-\u00eatre|\u00e9ventuel(?:le)?s?",
+    r"(?:une\s+)?suspicion\s+d(?:e\b|')|suspect\u00e9e?s?|peut-\u00eatre|\u00e9ventuel(?:le)?s?|"
+    r"positi(?:f|ve)\s+pour|pr\u00e9sence\s+d(?:e\b|')",
     "es": r"posible(?:s|mente)?|probable(?:s|mente)?|(?:con\s+)?sospecha\s+de|"
-    r"presunt[oa]s?|quiz\u00e1s?|tal\s+vez",
+    r"presunt[oa]s?|quiz\u00e1s?|tal\s+vez|positiv[oa]\s+para|presencia\s+de|refiere",
     "nl": r"mogelijke?|waarschijnlijke?|vermoedelijke?|(?:een\s+)?verdenking\s+op|"
-    r"(?:een\s+)?vermoeden\s+van|verdacht\s+voor|misschien",
+    r"(?:een\s+)?vermoeden\s+van|verdacht\s+voor|misschien|positief\s+voor|wel",
 }
+# "suspicion d'ataxie" has no space behind the elision.
+_HEDGE_END = r"(?:(?<=')|(?!\w))"
 _HEDGES_BEHIND = {
     "fr": r"possibles?|probables?|suspect\u00e9e?s?|\u00e9ventuel(?:le)?s?",
     "es": r"posibles?|probables?|sospechad[oa]s?",
@@ -273,7 +281,7 @@ def _new_item_pattern(language: str, with_article: bool) -> re.Pattern[str]:
     language = language if language in _HEDGES else "en"
     joined = rf"(?:,\s*(?:(?:{_AND_WORDS[language]})\s+)?|(?<!\w)(?:{_AND_WORDS[language]})\s+)"
     article = rf"(?:(?:{_INDEFINITE[language]})\s+)"
-    pattern = rf"{joined}{article}?(?:{_HEDGES[language]})(?!\w)"
+    pattern = rf"{joined}{article}?(?:{_HEDGES[language]}){_HEDGE_END}"
     if language in _HEDGES_BEHIND:
         # "pas d'ataxie, epilepsie probable"
         disjunctive = "ou|ni|o|u"
@@ -304,7 +312,7 @@ def opens_with_hedge(text: str, language: str) -> bool:
     """True if ``text`` (lowered) starts with "possible", "suspected", ..."""
     language = normalize_language_code(language)
     hedges = _HEDGES.get(language, _HEDGES["en"])
-    return re.match(rf"\s*(?:{hedges})(?!\w)", text) is not None
+    return re.match(rf"\s*(?:{hedges}){_HEDGE_END}", text) is not None
 
 
 class _SubjectPatterns(NamedTuple):
@@ -420,6 +428,7 @@ def excluded_subject(
     words = re.findall(r"\w[\w-]*", text[start:end])
     if (
         not words
+        or is_generic_person(words[-1], language)  # "epilepsy patient was not seen"
         or patterns.finite.search(text, start, end)
         or about_finding_pattern(language).search(text, start, end)
         or (symptom and not _SYMPTOM.search(words[-1]))

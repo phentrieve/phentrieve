@@ -633,10 +633,15 @@ def subject_exclusions(text: str, language: str) -> list[tuple[int, int, int]]:
     compiled = _load_compiled_context_rules(norm_lang)
     text_lower = _same_length_lower(text)
     found = []
+    # Longest cue first: "not seen" is no cue of its own in "were not seen".
+    seen_ends: set[int] = set()
     for rule, cue in compiled.multi_word_negation_cues if compiled else ():
         if not _has_flag(rule, "subject_only"):
             continue
         for start, end in _iter_rule_spans(text_lower, rule, cue):
+            if end in seen_ends:
+                continue
+            seen_ends.add(end)
             subject = excluded_subject(
                 text_lower,
                 max(0, start - _MAX_SCOPE_CHARS),

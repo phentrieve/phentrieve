@@ -610,6 +610,61 @@
       }
     },
     {
+      "literal": "not present",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
+    },
+    {
+      "literal": "not observed",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
+    },
+    {
+      "literal": "not seen",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
+    },
+    {
+      "literal": "not found",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
+    },
+    {
+      "literal": "not detected",
+      "category": "NEGATED_EXISTENCE",
+      "direction": "BACKWARD",
+      "metadata": {
+        "source": "phentrieve",
+        "language": "en",
+        "note": "The finding stands before the verb",
+        "subject_only": true
+      }
+    },
+    {
       "literal": "is not present",
       "category": "NEGATED_EXISTENCE",
       "direction": "BACKWARD",

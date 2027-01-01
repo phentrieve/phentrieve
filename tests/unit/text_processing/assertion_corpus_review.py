@@ -1163,3 +1163,49 @@ REVIEW_CASES: list[Case] = [
         [("Est la toux productive: non", {"toux": PRESENT})],
     ),
 ]
+
+# Findings that were read correctly before the rules of this release.
+REGRESSION_CASES: list[tuple[str, str, dict[str, str]]] = [
+    ("en", "Ptosis was seen in her brother.", {"ptosis": FAMILY}),
+    ("en", "Ptosis is also present in his mother.", {"ptosis": FAMILY}),
+    (
+        "en",
+        "A girl with ataxia was found to carry a translocation which was also "
+        "present in her father.",
+        {"ataxia": PRESENT},
+    ),
+    ("en", "The father reportedly has ptosis.", {"ptosis": FAMILY}),
+    ("en", "He was seen with his mother and has ptosis.", {"ptosis": PRESENT}),
+    ("en", "Brother with epilepsy, sister healthy.", {"epilepsy": FAMILY}),
+    ("en", "She is the daughter of a man with deafness.", {"deafness": FAMILY}),
+    ("en", "No fever. Mother\nhealthy, father with epilepsy.", {"epilepsy": FAMILY}),
+    ("de", "Eine Ptosis kommt bei der Mutter vor.", {"ptosis": FAMILY}),
+    ("de", "Eine Ptosis wurde bei dem Vater beobachtet.", {"ptosis": FAMILY}),
+    ("de", "Von der Mutter wurde eine Ptosis bemerkt.", {"ptosis": PRESENT}),
+    ("nl", "Ptosis komt ook voor bij zijn moeder.", {"ptosis": FAMILY}),
+    ("en", "He is not on treatment for epilepsy.", {"epilepsy": PRESENT}),
+    ("de", "Nie operierte Gaumenspalte.", {"gaumenspalte": PRESENT}),
+    ("en", "Ataxia - new symptoms: none", {"ataxia": PRESENT}),
+    ("en", "Epilepsy EEG: negative", {"epilepsy": PRESENT}),
+    (
+        "en",
+        "Seizures not present, ataxia present.",
+        {"seizures": EXCLUDED, "ataxia": PRESENT},
+    ),
+    (
+        "en",
+        "Hypotonia improved and seizures were not seen.",
+        {"hypotonia": PRESENT, "seizures": EXCLUDED},
+    ),
+    (
+        "en",
+        "Negative for seizures, positive for ataxia.",
+        {"seizures": EXCLUDED, "ataxia": PRESENT},
+    ),
+    (
+        "fr",
+        "Pas de toux, suspicion d'ataxie.",
+        {"toux": EXCLUDED, "ataxie": PRESENT},
+    ),
+]
+REVIEW_CASES += [Case("regression", *row) for row in REGRESSION_CASES]
