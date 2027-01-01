@@ -18,6 +18,17 @@ together:
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP server runs on FastMCP 4 and the MCP SDK 2. Clients of the older protocol versions still work.
+- The LLM SDKs are updated to google-genai 3, openai 3 and anthropic 2, and torch to 2.16. Gemini requests stay on the `v1beta` API, which serves the preview models.
+- Anthropic: `temperature` is no longer sent to Claude 4.6 and older models, because the current API version rejects it. Their answers vary more between runs.
+- `cachetools` is no longer a dependency; no code used it.
+
+### Fixed
+
+- The API image no longer installs the `cuda-*` packages.
+
 ## [0.39.0] — 2027-01-01 (CLI 0.39.0 / API 0.29.0 / Frontend 0.29.0)
 
 ### Breaking

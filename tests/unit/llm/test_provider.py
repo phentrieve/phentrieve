@@ -10,6 +10,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from pydantic import ValidationError
 
@@ -1318,7 +1319,7 @@ def _install_fake_google_genai(monkeypatch, responses: list[_FakeResponse]):
     fake_models = _FakeModels(responses)
 
     class _FakeClient:
-        def __init__(self, *, api_key: str) -> None:
+        def __init__(self, *, api_key: str, http_options: dict[str, str]) -> None:
             self.api_key = api_key
             self.models = fake_models
 
@@ -2350,7 +2351,7 @@ def test_complete_retries_after_transport_error(monkeypatch) -> None:
     fake_models = _install_fake_google_genai(
         monkeypatch,
         [
-            httpx.ConnectError("network is unreachable"),
+            httpx2.ConnectError("network is unreachable"),
             _FakeResponse(
                 text="ok",
                 finish_reason="STOP",
@@ -2383,7 +2384,7 @@ def test_structured_prompt_retries_after_transport_error(monkeypatch) -> None:
     fake_models = _install_fake_google_genai(
         monkeypatch,
         [
-            httpx.ConnectError("network is unreachable"),
+            httpx2.ConnectError("network is unreachable"),
             _FakeResponse(
                 text='{"phenotypes":[{"phrase":"recurrent seizures","category":"Abnormal"}]}',
                 parsed=None,

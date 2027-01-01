@@ -227,8 +227,8 @@ def test_mcp_uses_the_patched_transport_release() -> None:
     optional = _pyproject()["project"]["optional-dependencies"]
     packages = _uv_packages()
 
-    assert any("mcp[cli]>=1.30.0" in dependency for dependency in optional["mcp"])
-    assert any("fastmcp>=3.4.10" in dependency for dependency in optional["mcp"])
+    assert any("mcp[cli]>=2.4.1" in dependency for dependency in optional["mcp"])
+    assert any("fastmcp>=4.2.12" in dependency for dependency in optional["mcp"])
     assert packages["mcp"] >= Version("1.30.0")
     assert packages["fastmcp"] >= Version("3.4.10")  # GHSA-7xgj-8392-5q4r
 

@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from phentrieve.llm import pipeline as pipeline_module
 from phentrieve.llm.config import DEFAULT_TOOL_QUERY_RESULTS
+from phentrieve.llm.pipeline_phase1 import render_phase1_user_prompt
 from phentrieve.llm.prompts import loader
 from phentrieve.llm.types import AnnotationMode, PostProcessingStep
 
@@ -240,7 +240,7 @@ def test_prompt_template_does_not_rewrite_placeholder_text_inside_payload() -> N
 def test_grounded_phase1_prompt_uses_chunk_index_without_repeating_full_text() -> None:
     template = loader.get_prompt(AnnotationMode.TWO_PHASE, "en")
 
-    rendered = pipeline_module._render_phase1_user_prompt(
+    rendered = render_phase1_user_prompt(
         extraction_prompt=template,
         text="FULL NOTE SENTINEL",
         grounded_chunks=[
@@ -262,7 +262,7 @@ def test_grounded_phase1_prompt_uses_chunk_index_without_repeating_full_text() -
 def test_grouped_phase1_prompt_uses_group_chunk_index_only() -> None:
     template = loader.get_prompt(AnnotationMode.TWO_PHASE, "en")
 
-    rendered = pipeline_module._render_phase1_user_prompt(
+    rendered = render_phase1_user_prompt(
         extraction_prompt=template,
         text="FULL NOTE SENTINEL",
         grounded_chunks=[{"chunk_id": 2, "text": "no skeletal anomalies"}],
@@ -311,7 +311,7 @@ def test_grounded_user_prompt_uses_dedicated_template_when_present() -> None:
 def test_legacy_phase1_prompt_keeps_full_text_when_no_grounding() -> None:
     template = loader.get_prompt(AnnotationMode.TWO_PHASE, "en")
 
-    rendered = pipeline_module._render_phase1_user_prompt(
+    rendered = render_phase1_user_prompt(
         extraction_prompt=template,
         text="FULL NOTE SENTINEL",
         grounded_chunks=[],
@@ -333,12 +333,12 @@ def test_phase1_system_prompt_fits_legacy_and_grounded_inputs() -> None:
     assert "which is provided as a chunk index" not in system_prompt
     assert "or as a clinical text block when the chunk index is empty" in system_prompt
 
-    legacy = pipeline_module._render_phase1_user_prompt(
+    legacy = render_phase1_user_prompt(
         extraction_prompt=template,
         text="FULL NOTE SENTINEL",
         grounded_chunks=[],
     )
-    grounded = pipeline_module._render_phase1_user_prompt(
+    grounded = render_phase1_user_prompt(
         extraction_prompt=template,
         text="",
         grounded_chunks=[{"chunk_id": 1, "text": "Patient has seizures."}],

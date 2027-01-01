@@ -29,7 +29,7 @@ def test_every_tool_is_read_only_with_output_schema():
     tools = asyncio.run(mcp.list_tools())
     for t in tools:
         assert t.annotations is not None, t.name
-        assert t.annotations.readOnlyHint is True, t.name
+        assert t.annotations.read_only_hint is True, t.name
         assert t.output_schema is not None, t.name
 
 

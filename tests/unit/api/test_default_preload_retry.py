@@ -47,7 +47,7 @@ def _wait_for(client, status_code, *, seconds=5.0):
         if response.status_code == status_code:
             return response
         time.sleep(0.01)
-    pytest.fail(f"no {status_code}, last: {response.json()}")
+    raise AssertionError(f"no {status_code}, last: {response.json()}")
 
 
 def test_ready_recovers_after_failed_startup_loads(loader):

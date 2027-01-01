@@ -1,4 +1,4 @@
-"""Standalone HTTP MCP server entry point (FastMCP v3, Streamable HTTP).
+"""Standalone HTTP MCP server entry point (FastMCP v4, Streamable HTTP).
 
 Serves the Phentrieve MCP facade on its own port with the MCP endpoint at /mcp.
 

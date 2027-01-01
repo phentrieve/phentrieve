@@ -43,7 +43,7 @@ def test_protocol_roundtrip_surface_and_envelope(tmp_path, monkeypatch):
             assert "get_capabilities" in names
             for t in tools:
                 assert t.annotations is not None
-                assert t.annotations.readOnlyHint is True
+                assert t.annotations.read_only_hint is True
 
             cap = _structured(await client.call_tool("get_capabilities", {}))
             assert cap["success"] is True
@@ -74,8 +74,6 @@ def test_protocol_initialize_exposes_instructions():
     async def run():
         mcp = create_phentrieve_mcp()
         async with Client(mcp) as client:
-            result = client.initialize_result
-            assert result is not None
-            assert "response_mode" in (result.instructions or "")
+            assert "response_mode" in (client.instructions or "")
 
     asyncio.run(run())

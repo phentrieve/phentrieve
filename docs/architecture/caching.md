@@ -2,26 +2,18 @@
 
 Phentrieve uses two distinct caching patterns, each for a different purpose. This document explains when to use which.
 
-## Pattern 1 — `cachetools.TTLCache` with `_cache_lock` (API model cache)
+## Pattern 1 — plain dicts with `_cache_lock` (API model cache)
 
 **Where**: `api/dependencies.py`
 
-**What it caches**:
-- `LOADED_SBERT_MODELS` — loaded `SentenceTransformer` instances, keyed by model name
-- `LOADED_RETRIEVERS` — loaded `DenseRetriever` instances, keyed by `f"retriever_for_{name}_multi={bool}"`
-- `MODEL_LOADING_STATUS` — per-model load state machine (`loading` / `loaded` / `failed`)
-- `MODEL_LOAD_LOCKS` — per-model asyncio locks for concurrent-request deduplication
+**What it caches**: loaded `SentenceTransformer` and `DenseRetriever` instances, connected collections, and the loading state of each model.
 
-**Why TTLCache**:
-- Long-running API processes can see many distinct model names over their lifetime (e.g. a benchmark workload that rotates through models). Unbounded dicts would leak.
-- TTL (3600s) ensures stale entries are reclaimed even under write pressure.
-- `maxsize=10` for the model caches, `maxsize=50` for the tracking caches (bigger because the entries are tiny).
-- `_cache_lock` (threading.Lock) serializes mutations — `TTLCache` itself is not thread-safe.
-- All writes use `with _cache_lock:`; all reads use `.get(key)` which is safe even when an entry expires between check and read.
+**Why plain dicts**:
+- Every model name is checked against the retrieval model allowlist before it reaches these caches, so the number of keys is bounded.
+- An expiry time would not free memory: `phentrieve/embeddings.py` keeps every loaded model in `_MODEL_REGISTRY` as well.
+- `_cache_lock` (`threading.Lock`) serializes mutations.
 
-**Eviction**: Automatic on TTL expiry; LRU eviction when over `maxsize`.
-
-**Lifecycle**: `cleanup_model_caches()` runs in the FastAPI lifespan shutdown. It first cancels any in-flight background loading tasks via `asyncio.shield` + `gather(return_exceptions=True)`, then clears all four caches under `_cache_lock`.
+**Lifecycle**: `cleanup_model_caches()` runs in the FastAPI lifespan shutdown. It first cancels any in-flight background loading tasks via `asyncio.shield` + `gather(return_exceptions=True)`, then clears the caches under `_cache_lock`.
 
 ## Pattern 2 — `@functools.lru_cache` (process-wide singletons)
 
@@ -36,14 +28,14 @@ Phentrieve uses two distinct caching patterns, each for a different purpose. Thi
 
 **Why `@lru_cache` and not TTL**:
 - These are **true singletons**: the underlying data is immutable within a process run. Reloading would waste memory and time with no behavioral change.
-- The key space is small and bounded: one config file, one DB path, one HPO JSON, one ontology graph. Unlike the API model cache, a CLI run or benchmark pass does not rotate through dozens of distinct keys.
+- The key space is small and bounded: one config file, one DB path, one HPO JSON, one ontology graph. A CLI run or benchmark pass does not rotate through dozens of distinct keys.
 - Python's `@lru_cache` is thread-safe for reads.
 
 **Note on `phentrieve/embeddings.py`**: The embedding model cache does NOT use `@lru_cache`. Instead it uses a custom `_MODEL_REGISTRY` dict with a `_REGISTRY_LOCK` (`threading.Lock`). This gives finer control: models can be moved between devices and the registry updated atomically, which `@lru_cache` does not support. Use `clear_model_registry()` to free the cache.
 
 **When to NOT use `@lru_cache`**:
-- Anything where the key space is user-controlled and effectively unbounded (request parameters, query strings). Use `TTLCache` with a bounded `maxsize` instead.
-- Anything with a lifecycle managed by an app factory (FastAPI startup/shutdown). Use module-level `TTLCache` + `cleanup_*` in lifespan hooks.
+- Anything where the key space is user-controlled and effectively unbounded (request parameters, query strings). Check the keys against an allowlist, or use a cache with a fixed size and expiry instead.
+- Anything with a lifecycle managed by an app factory (FastAPI startup/shutdown). Use a module-level cache + `cleanup_*` in lifespan hooks.
 - Mutable state. `@lru_cache` caches **outputs**, not state — do not use it for anything that writes.
 - Anything needing device-aware cache invalidation (see the embeddings registry pattern instead).
 

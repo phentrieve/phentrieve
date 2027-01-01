@@ -10,8 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import api.config as api_config
-import api.dependencies as dependencies
+from api import config as api_config
+from api import dependencies
 from api.access_log import redact_access_log_query_strings
 from api.dependencies import (
     LOADED_SBERT_MODELS,
