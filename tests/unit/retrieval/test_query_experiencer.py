@@ -45,6 +45,10 @@ def test_owner_of_an_english_query(text, language, expected):
         ("Son frère a une scoliose", None, "family_history"),
         # "son" is a possessive here, not a relative
         ("Son épilepsie est sévère depuis l'enfance", None, "proband"),
+        # Too short to tell French from English
+        ("son ataxie", None, "unknown"),
+        ("son ataxie est sévère", "auto", "unknown"),
+        ("son ataxie", "fr", "proband"),
         ("Su madre tiene epilepsia", None, "family_history"),
         ("Zijn broer heeft scoliose", None, "family_history"),
     ],

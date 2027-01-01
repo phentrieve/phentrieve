@@ -310,8 +310,11 @@ def detect_query_experiencer(text: str, language: str | None = None) -> str:
     for candidate in (detected, *others) if is_auto else (detected,):
         cues = {m.group() for m in _family_cue_pattern(candidate).finditer(lowered)}
         # "son" is also the French "his/her"
-        if candidate != detected and not _ENGLISH_FUNCTION_WORD.search(lowered):
-            cues.discard("son")
+        if is_auto and not _ENGLISH_FUNCTION_WORD.search(lowered):
+            if candidate == detected and cues == {"son"}:
+                return UNKNOWN  # Short text, so "detected" is only the default.
+            if candidate != detected:
+                cues.discard("son")
         if not cues:
             continue
         owners = {
