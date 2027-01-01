@@ -308,7 +308,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     # 3.5.7-1~deb13u3: CVE-2026-75804, CVE-2026-84782 and friends;
     # pcre2 10.46-1~deb13u3: CVE-2026-103111; apt 3.0.4: CVE-2026-109518;
     # zlib1g 1.3.1-1+deb13u1: CVE-2026-76844, CVE-2026-85091;
-    # libzstd1 1.5.7+dfsg-1+deb13u1: CVE-2026-124851).
+    # libzstd1 1.5.7+dfsg-1+deb13u1: CVE-2026-124851;
+    # libc6 2.41-12+deb13u6: CVE-2026-136270).
     apt-get install -y --no-install-recommends --only-upgrade \
         openssl \
         libssl3t64 \
@@ -317,7 +318,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         apt \
         libapt-pkg7.0 \
         zlib1g \
-        libzstd1; \
+        libzstd1 \
+        libc6 \
+        libc-bin; \
     # Fail the build if the patched OpenSSL did not arrive (e.g. from a stale mirror)
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "3.5.10-1~deb13u1"; \
     apt-get install -y --no-install-recommends \
