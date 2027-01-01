@@ -91,12 +91,12 @@ def _chat(content: str) -> httpx.Response:
 )
 def test_invalid_llm_answer_is_logged_without_its_content(monkeypatch, caplog, content):
     response = _post_llm(monkeypatch, lambda _request: _chat(content))
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert CANARY not in caplog.text
     assert CANARY not in response.text
     # Still diagnosable, and reported once instead of as repeated tracebacks.
     assert "Phase 1 structured extraction failed: error=" in caplog.text
-    unhandled = [r for r in caplog.records if "Unhandled exception" in r.message]
+    unhandled = [r for r in caplog.records if "LLM extraction failed" in r.message]
     assert len(unhandled) == 1
     assert "LLMPipelinePhaseError at [" in unhandled[0].getMessage()
     assert "Traceback" not in caplog.text
@@ -106,7 +106,7 @@ def test_provider_error_that_quotes_the_prompt_is_not_logged(monkeypatch, caplog
     def reject(request_json):
         raise httpx.ConnectError(f"cannot send {request_json}")
 
-    assert _post_llm(monkeypatch, reject).status_code == 500
+    assert _post_llm(monkeypatch, reject).status_code == 503
     assert "error=ConnectError status=None" in caplog.text
     assert CANARY not in caplog.text
 
@@ -115,7 +115,7 @@ def test_rejected_request_is_logged_with_its_status_only(monkeypatch, caplog):
     rejection = httpx.Response(
         400, json={"error": CANARY}, request=httpx.Request("POST", "http://llm.invalid")
     )
-    assert _post_llm(monkeypatch, lambda _request: rejection).status_code == 500
+    assert _post_llm(monkeypatch, lambda _request: rejection).status_code == 503
     assert "error=HTTPStatusError status=400" in caplog.text
     assert CANARY not in caplog.text
 

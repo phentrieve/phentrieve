@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 
 import api.config as api_config
+from api.error_logging import describe_exception
 from api.llm_quota import (
     QuotaExceededError,
     QuotaStatus,
@@ -29,6 +30,7 @@ from api.schemas.text_processing_schemas import (
     TextProcessingResponseAPI,
 )
 from api.services import text_processing_execution
+from phentrieve.llm.pipeline_retry import LLMPipelinePhaseError
 from phentrieve.llm.security_policy import public_llm_configured
 from phentrieve.text_processing.full_text_service import (
     LLMCancelToken,
@@ -346,6 +348,14 @@ async def process_text_extract_hpo(
             raise HTTPException(
                 status_code=_CLIENT_CLOSED_REQUEST,
                 detail="Request cancelled by the client.",
+            ) from exc
+        if isinstance(exc, LLMPipelinePhaseError):
+            logger.error("API: LLM extraction failed: %s", describe_exception(exc))
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The LLM backend is unavailable; use extraction_backend='standard'."
+                ),
             ) from exc
         raise
     finally:

@@ -129,6 +129,22 @@ describe('auth store', () => {
     }
   });
 
+  it('stops retrying a rotated token before the server takes its reuse for theft', async () => {
+    vi.useFakeTimers();
+    try {
+      readCookie.mockReturnValue('csrf-1');
+      AuthService.refresh
+        .mockRejectedValue({ response: { status: 409 } })
+        .mockRejectedValueOnce(new Error('Network Error'));
+      await useAuthStore().initialize();
+      await vi.advanceTimersByTimeAsync(600000);
+      // At 0, 2, 7 and 22 s; the grace period ends after 30 s.
+      expect(AuthService.refresh).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives up restoring the session after a while, and at once after a logout', async () => {
     vi.useFakeTimers();
     try {

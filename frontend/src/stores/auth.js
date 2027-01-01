@@ -25,6 +25,9 @@ import { useLogStore } from './log';
 
 // Waits before the session is restored again after a failure that says nothing about it
 const RESTORE_RETRY_MS = [2000, 5000, 15000, 30000, 60000];
+// Shorter than PHENTRIEVE_AUTH_REFRESH_REUSE_GRACE_SECONDS: the server answers 409 for a
+// token it already rotated, and after the grace period takes its reuse for theft.
+const MAX_RETRY_AFTER_CONFLICT_MS = 15000;
 
 const ownerOf = (user) => user?.email?.trim().toLowerCase() || '';
 
@@ -215,7 +218,10 @@ export const useAuthStore = defineStore(
         if (gen !== sessionGeneration) return;
         if ([401, 403].includes(error?.response?.status)) {
           clearSession();
-        } else if (delay) {
+        } else if (
+          delay &&
+          !(error?.response?.status === 409 && delay > MAX_RETRY_AFTER_CONFLICT_MS)
+        ) {
           setTimeout(() => {
             if (gen === sessionGeneration) restoreSession(laterDelays);
           }, delay);

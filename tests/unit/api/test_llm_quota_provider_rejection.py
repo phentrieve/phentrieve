@@ -112,6 +112,8 @@ def _run_rest(monkeypatch) -> bool:
                 "chunking_strategy": "simple",
             },
         )
+    # 503 makes the frontend suggest the standard backend; 500 would not.
+    assert response.status_code in {200, 503}, response.text
     return response.status_code == 200
 
 
