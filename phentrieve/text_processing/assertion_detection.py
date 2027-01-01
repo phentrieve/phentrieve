@@ -808,7 +808,7 @@ def _extract_context_scope(
         scope_end = len(text_lower)
         if scope_end - cue_end > _MAX_SCOPE_CHARS:
             space = text_lower.find(" ", cue_end + _MAX_SCOPE_CHARS)
-            scope_end = space if space >= 0 else scope_end
+            scope_end = space if space >= 0 else cue_end + _MAX_SCOPE_CHARS
         for term_start, _term_end in terminate_positions:
             if cue_end < term_start < scope_end:
                 scope_end = term_start

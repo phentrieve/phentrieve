@@ -9,6 +9,7 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 from sentence_transformers import SentenceTransformer
@@ -80,6 +81,9 @@ _SUBJECT_DEPS = ("nsubj", "nsubjpass", "nsubj:pass", "sb")
 FAMILY_EXPERIENCER = "family_history"
 # Text on each side of a relative that shows its role in the sentence.
 _FAMILY_WINDOW_CHARS = 300
+# So many relatives of a sentence are looked at per chunk; keeps a long note
+# without any sentence end from taking quadratic time.
+_MAX_FAMILY_CUES = 30
 # A relative who reports, not has, the finding (en/de/fr/es/nl verb lemmas).
 _REPORTING_LEMMAS = frozenset(
     {
@@ -446,19 +450,20 @@ def _exclude_coordinated_subjects(
         if has_plural_verb(context.lower[end:cue_end], context.language)
         and not context.lower[context.sentence_start(end) : start].strip()
     ]
-    for start, end in subjects:
-        for chunk, (chunk_start, chunk_end) in zip(chunks, spans, strict=True):
-            if (
-                start <= chunk_start
-                and chunk_end <= end
-                and chunk["status"] is AssertionStatus.AFFIRMED
-            ):
-                chunk["status"] = AssertionStatus.NEGATED
-                chunk["assertion_details"] = {
-                    **chunk["assertion_details"],
-                    "final_status": AssertionStatus.NEGATED.value,
-                    "negated_scope_texts": [],
-                }
+    starts = [start for start, _ in subjects]
+    for chunk, (chunk_start, chunk_end) in zip(chunks, spans, strict=True):
+        index = bisect_right(starts, chunk_start) - 1
+        if (
+            index >= 0
+            and chunk_end <= subjects[index][1]
+            and chunk["status"] is AssertionStatus.AFFIRMED
+        ):
+            chunk["status"] = AssertionStatus.NEGATED
+            chunk["assertion_details"] = {
+                **chunk["assertion_details"],
+                "final_status": AssertionStatus.NEGATED.value,
+                "negated_scope_texts": [],
+            }
 
 
 def _is_about_relative(context: _SentenceContext, start: int, end: int) -> bool:
@@ -469,8 +474,8 @@ def _is_about_relative(context: _SentenceContext, start: int, end: int) -> bool:
     between it and the end of the chunk.
     """
     sentence_start = context.sentence_start(start)
-    for cue_start, cue_end in context.cues_backwards(
-        context.family, sentence_start, end
+    for cue_start, cue_end in islice(
+        context.cues_backwards(context.family, sentence_start, end), _MAX_FAMILY_CUES
     ):
         if context.last_cue(context.terminate, cue_end, end):
             return False
