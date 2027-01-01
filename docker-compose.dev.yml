@@ -23,8 +23,8 @@ services:
       - "${FRONTEND_PORT_HOST:-8080}:8080"
     build:
       args:
-        # Override VITE_API_URL for local development to point to directly exposed API
-        VITE_API_URL: http://localhost:${API_PORT_HOST:-8001}/api/v1
+        # Same origin, proxied by nginx: its CSP blocks http://localhost:8001
+        VITE_API_URL: /api/v1
 
 # Override external network configuration for development
 networks:

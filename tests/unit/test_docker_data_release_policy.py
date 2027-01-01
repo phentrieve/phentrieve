@@ -104,3 +104,11 @@ def test_weekly_data_tests_use_the_deployed_bundle() -> None:
     assert f"BUNDLE_URL: {base_url}\n" in workflow
     assert f'"$BUNDLE_URL/{archive}" multivec.tar.gz' in workflow
     assert f"{DEFAULT_BUNDLE_SHA256}  multivec.tar.gz\n" in workflow
+
+
+def test_dev_frontend_uses_an_api_url_that_its_csp_allows() -> None:
+    """`connect-src 'self' https:` blocks http://localhost:8001, so the UI had no API."""
+    dev = yaml.safe_load((REPO_ROOT / "docker-compose.dev.yml").read_text())
+    build_args = dev["services"]["phentrieve_frontend"]["build"]["args"]
+
+    assert build_args["VITE_API_URL"] == "/api/v1"
