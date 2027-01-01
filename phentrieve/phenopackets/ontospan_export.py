@@ -20,6 +20,8 @@ from phentrieve.assertion_vocab import (
     UNCERTAIN,
     UNKNOWN,
     canonicalize_assertion,
+    first_assertion_value,
+    has_conflicting_assertions,
     is_family_history_assertion,
     parse_excluded_flag,
     parse_experiencer,
@@ -197,10 +199,15 @@ def _map_assertion(finding: Any) -> str:
             return "absent"
     except ValueError:
         return "uncertain"
-    raw = _get_field(finding, "assertion", "assertion_status", "status")
+    if isinstance(finding, Mapping):
+        raw = first_assertion_value(finding)
+    else:
+        raw = _get_field(finding, "assertion", "assertion_status", "status")
     # Legacy "family_history" names whose finding it is, not a polarity.
     if is_family_history_assertion(raw):
         return "present"
+    if isinstance(finding, Mapping) and has_conflicting_assertions(finding):
+        return "uncertain"
     return _ASSERTION_MAP[canonicalize_assertion(raw)]
 
 
