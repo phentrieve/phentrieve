@@ -668,6 +668,7 @@ bump-api-patch: ## Bump API patch version (0.4.0 -> 0.4.1)
 	patch=$$(echo $$current | cut -d. -f3); \
 	new="$$major.$$minor.$$((patch + 1))"; \
 	sed -i "s/version = \"$$current\"/version = \"$$new\"/" api/pyproject.toml; \
+	sed -i "s/\"version\": \"$$current\"/\"version\": \"$$new\"/" server.json; \
 	echo "API version bumped: $$current -> $$new"
 
 bump-api-minor: ## Bump API minor version (0.4.0 -> 0.5.0)
@@ -676,6 +677,7 @@ bump-api-minor: ## Bump API minor version (0.4.0 -> 0.5.0)
 	minor=$$(echo $$current | cut -d. -f2); \
 	new="$$major.$$((minor + 1)).0"; \
 	sed -i "s/version = \"$$current\"/version = \"$$new\"/" api/pyproject.toml; \
+	sed -i "s/\"version\": \"$$current\"/\"version\": \"$$new\"/" server.json; \
 	echo "API version bumped: $$current -> $$new"
 
 bump-api-major: ## Bump API major version (0.4.0 -> 1.0.0)
@@ -683,6 +685,7 @@ bump-api-major: ## Bump API major version (0.4.0 -> 1.0.0)
 	major=$$(echo $$current | cut -d. -f1); \
 	new="$$((major + 1)).0.0"; \
 	sed -i "s/version = \"$$current\"/version = \"$$new\"/" api/pyproject.toml; \
+	sed -i "s/\"version\": \"$$current\"/\"version\": \"$$new\"/" server.json; \
 	echo "API version bumped: $$current -> $$new"
 
 bump-frontend-patch: ## Bump Frontend patch version (0.4.0 -> 0.4.1)
