@@ -84,7 +84,10 @@ def _may_have_generated(exc: Exception, status_code: Any) -> bool:
     """
     if isinstance(status_code, int):
         return status_code < 400
-    names = [cls.__name__ for cls in type(exc).__mro__]
+    # The OpenAI and Anthropic SDKs wrap a connect timeout like any other timeout.
+    names = [
+        cls.__name__ for error in (exc, exc.__cause__) for cls in type(error).__mro__
+    ]
     return any("Timeout" in name for name in names) and not any(
         name in {"ConnectTimeout", "PoolTimeout"} for name in names
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -217,6 +218,27 @@ def test_failed_attempts_count_as_requests() -> None:
         )
 
     assert provider.last_request_count == 3
+
+
+@pytest.mark.parametrize(
+    ("cause", "billable"),
+    [(httpx.ConnectTimeout("x"), False), (httpx.ReadTimeout("x"), True)],
+)
+def test_a_wrapped_connect_timeout_is_not_billable(cause, billable) -> None:
+    class APITimeoutError(Exception):
+        """How the OpenAI and Anthropic SDKs wrap every timeout."""
+
+    error = APITimeoutError("Request timed out.")
+    error.__cause__ = cause
+    provider = _Provider([error])
+    provider.transient_retries = 0
+
+    with pytest.raises(APITimeoutError):
+        provider.run_structured_prompt(
+            system_prompt="", user_prompt="", response_model=LLMExtractedPhenotypes
+        )
+
+    assert provider.last_call_billable is billable
 
 
 def test_failed_truncation_retry_keeps_the_usage_of_both_calls() -> None:
