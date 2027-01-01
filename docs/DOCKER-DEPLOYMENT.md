@@ -328,7 +328,7 @@ PHENTRIEVE_HOST_HF_CACHE_DIR=/path/to/hf_cache   # Hugging Face cache (optional,
 **API Configuration**:
 ```bash
 LOG_LEVEL_API=INFO                                # Logging level (DEBUG, INFO, WARN, ERROR)
-VITE_API_URL_PUBLIC=http://your-domain.com/api    # Public API URL for frontend
+VITE_API_URL_PUBLIC=http://your-domain.com/api/v1  # Public API URL for frontend
 ```
 
 **Network Configuration**:
