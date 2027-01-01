@@ -73,11 +73,16 @@ __all__ = [
     "User",
     "UserStore",
     "EmailExistsError",
+    "RefreshRaceError",
 ]
 
 
 class EmailExistsError(Exception):
     """Raised when registering an email that already exists."""
+
+
+class RefreshRaceError(Exception):
+    """Raised when another tab rotated the same refresh token moments ago."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,8 +551,9 @@ class UserStore:
         Presenting a token that was already rotated is treated as reuse of a
         stolen token: every session of that user is revoked and ``None`` is
         returned. Within ``reuse_grace_seconds`` of the rotation it is treated
-        as a benign multi-tab race instead: ``None``, but other sessions survive.
-        A token revoked for any other reason is only rejected.
+        as a benign multi-tab race instead: other sessions survive and
+        ``RefreshRaceError`` is raised. A token revoked for any other reason is
+        only rejected.
         """
         now_dt = datetime.now(UTC)
         now = now_dt.isoformat()
@@ -568,16 +574,15 @@ class UserStore:
                 user_id = int(session["user_id"])
                 if session["revoked_at"] is not None:
                     # NULL: revoked before reasons were stored, see the module docstring.
-                    if (
-                        session["revoked_reason"] in (None, "rotated")
-                        and session["revoked_at"] <= grace_start
-                    ):
-                        self._revoke_user_sessions(
-                            connection, user_id, reason="reuse", now=now
-                        )
-                        connection.commit()
-                    else:
+                    if session["revoked_reason"] not in (None, "rotated"):
                         connection.rollback()
+                        return None
+                    if session["revoked_at"] > grace_start:
+                        raise RefreshRaceError
+                    self._revoke_user_sessions(
+                        connection, user_id, reason="reuse", now=now
+                    )
+                    connection.commit()
                     return None
                 user = connection.execute(
                     "SELECT * FROM users WHERE id = ?", (user_id,)

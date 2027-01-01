@@ -33,7 +33,7 @@ from api.auth.schemas import (
     TokenRequest,
     UserOut,
 )
-from api.auth.store import EmailExistsError, User, UserStore
+from api.auth.store import EmailExistsError, RefreshRaceError, User, UserStore
 from api.error_logging import describe_exception
 
 logger = logging.getLogger(__name__)
@@ -313,7 +313,15 @@ async def refresh(request: Request, response: Response) -> LoginResponse:
         )
         return user, refresh_raw, tokens.generate_csrf_token(), access_token
 
-    result = await run_in_threadpool(_refresh_sync)
+    try:
+        result = await run_in_threadpool(_refresh_sync)
+    except RefreshRaceError as exc:
+        # Not 401: the SPA then signs out, which also deletes the CSRF cookie that
+        # the winning tab has just received.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The session was just refreshed by another tab. Please retry.",
+        ) from exc
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
