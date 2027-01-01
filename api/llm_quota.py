@@ -490,7 +490,8 @@ def anonymous_subject_key(request: Request) -> str | None:
     """Hashed trusted client IP (IPv6: its /64) of a request, or None if untrusted."""
     subject_ip = resolve_subject_ip(
         client_host=request.client.host if request.client else None,
-        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        # Some proxies append a second header line; the first may be forged.
+        x_forwarded_for=",".join(request.headers.getlist("x-forwarded-for")),
         trusted_proxy_cidrs=[
             cidr.strip()
             for cidr in api_config.PHENTRIEVE_TRUSTED_PROXY_CIDRS.split(",")
