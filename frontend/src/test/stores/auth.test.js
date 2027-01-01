@@ -250,6 +250,29 @@ describe('auth store', () => {
         expect(conversation.queryHistory).toHaveLength(0);
       });
 
+      it('ends what this tab still holds when its user signs out there', () => {
+        // Called directly: the stores of the other tests listen to the same window
+        const listen = vi.spyOn(window, 'addEventListener');
+        const store = useAuthStore();
+        const onStorage = listen.mock.calls.find(([type]) => type === 'storage')[1];
+        const ownerChanged = (newValue) => onStorage({ key: 'phentrieve-data-owner', newValue });
+        const conversation = useConversationStore();
+        store.setSession('t1', alice);
+        const before = conversation.sessionResetCount;
+        useLogStore().addLogEntry({ message: 'of alice', level: 'INFO' });
+
+        ownerChanged(null); // the owner is removed and set again on every write
+        ownerChanged('alice@ex.com');
+        expect(conversation.sessionResetCount).toBe(before);
+
+        ownerChanged('');
+        expect(conversation.sessionResetCount).toBe(before + 1);
+        expect(useLogStore().logs).toHaveLength(0);
+
+        ownerChanged('bob@ex.com');
+        expect(conversation.sessionResetCount).toBe(before + 1);
+      });
+
       it('survives the end of a logout during which somebody else has signed in', async () => {
         let respond;
         AuthService.logout.mockReturnValue(new Promise((resolve) => (respond = resolve)));
