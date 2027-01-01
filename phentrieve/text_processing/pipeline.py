@@ -366,6 +366,22 @@ class _SentenceContext:
         return False
 
 
+def _completes_verb(verb: Any, tokens: list[Any]) -> bool:
+    """True if the tokens hold the object of the verb: "does not have" | "ataxia".
+
+    The parser takes "hearing loss" and "feeding difficulties" for verb phrases, so
+    a dependent clause of the verb, or the verb as their auxiliary, counts as well.
+    """
+    return any(
+        (
+            t.head == verb
+            and t.dep_ in ("dobj", "obj", "oa", "xcomp", "acomp", "advmod", "npadvmod")
+        )
+        or (verb.head == t and verb.dep_ == "aux")
+        for t in tokens
+    )
+
+
 def _propagate_list_negation(
     context: _SentenceContext,
     chunks: list[dict[str, Any]],
@@ -403,7 +419,14 @@ def _propagate_list_negation(
             if (
                 cue_span is None
                 or context.last_cue(context.terminate, cue_span[1], prev_end)
-                or (prev_tokens and prev_tokens[-1].pos_ in ("VERB", "AUX"))
+                or (
+                    prev_tokens
+                    and prev_tokens[-1].pos_ in ("VERB", "AUX")
+                    and not (
+                        context.lower[prev_end:start].isspace()
+                        and _completes_verb(prev_tokens[-1], context.tokens(start, end))
+                    )
+                )
             ):
                 continue
         if (
