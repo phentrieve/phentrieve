@@ -81,6 +81,16 @@ def _is_malformed_generation_error(exc: BaseException) -> bool:
     return any(marker in message for marker in _MALFORMED_GENERATION_MARKERS)
 
 
+# A 429 with one of these needs a new billing plan; any other is a rate limit,
+# also when its text speaks of a "quota" as Gemini's does.
+_BILLING_MARKERS = ("insufficient_quota", "billing_not_active")
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    message = f"{getattr(exc, 'code', None)} {exc}".lower()
+    return not any(marker in message for marker in _BILLING_MARKERS)
+
+
 def _typed_failure_class(exc: Exception) -> Phase1FailureClass:
     """Failure class from exception types and HTTP status along the cause chain."""
     current: BaseException | None = exc
@@ -98,6 +108,8 @@ def _typed_failure_class(exc: Exception) -> Phase1FailureClass:
         ):
             if status == 400 and _is_malformed_generation_error(current):
                 return "structured_json_invalid"
+            if status == 429 and _is_rate_limit_error(current):
+                return "provider_execution_error"
             if isinstance(status, int) and status in _FAILURE_CLASS_BY_STATUS:
                 return _FAILURE_CLASS_BY_STATUS[status]
         current = current.__cause__

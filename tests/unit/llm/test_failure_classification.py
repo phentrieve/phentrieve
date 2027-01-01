@@ -121,6 +121,21 @@ def test_http_status_decides_before_the_message(status, expected) -> None:
 
 
 @pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("insufficient_quota", "provider_auth_error"),
+        ("rate_limit_exceeded", "provider_execution_error"),
+    ],
+)
+def test_only_a_429_without_billing_cause_is_a_rate_limit(code, expected) -> None:
+    error = RuntimeError("You exceeded your current quota")
+    error.status_code = 429
+    error.code = code
+
+    assert classify_phase1_failure(_phase_error(error)) == expected
+
+
+@pytest.mark.parametrize(
     ("message", "code", "expected"),
     [
         (
