@@ -150,3 +150,24 @@ def test_pull_requests_test_the_oldest_supported_python() -> None:
     match = re.search(r"python-versions: .*\|\| '(\[.*?\])' \}\}", ci)
     assert match is not None
     assert floor.group(1) in yaml.safe_load(match.group(1))
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "docker-publish.yml"])
+def test_image_scan_gates_print_and_filter_their_findings(name: str) -> None:
+    """trivy-action ignores `severity` for SARIF, so a gate on it blocked publishing for
+    medium findings without naming them in the log."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    )
+    scans = [
+        step["with"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "trivy-action" in step.get("uses", "")
+    ]
+    gates = [scan for scan in scans if scan.get("exit-code") == "1"]
+
+    assert gates
+    for gate in gates:
+        assert gate.get("format", "table") == "table"
+        assert gate["severity"] == "CRITICAL,HIGH"

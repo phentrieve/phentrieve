@@ -38,6 +38,8 @@ concurrency:
 env:
   UV_VERSION: '0.11.28'
   NODE_VERSION: '24'
+  # `uv run` must not replace the CPU torch that uv-sync-cpu.sh installs.
+  UV_NO_SYNC: '1'
 
 jobs:
   changes:
@@ -129,7 +131,6 @@ jobs:
           fi
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
-  # Runs in parallel with python-test to cut PR wall-clock latency; both gate docker-build-test.
   python-lint:
     name: Python Lint & Typecheck
     needs: changes
@@ -146,11 +147,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          cache-suffix: full-py3.12
+          cache-suffix: cpu-py3.12
           python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --locked --all-extras --dev
+        run: .github/scripts/uv-sync-cpu.sh
 
       - name: Run Ruff format check
         run: make format-check
@@ -196,11 +197,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          cache-suffix: full-py${{ matrix.python-version }}
+          cache-suffix: cpu-py${{ matrix.python-version }}
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --locked --all-extras --dev
+        run: .github/scripts/uv-sync-cpu.sh
 
       # 3.12 is the coverage-gated reference run (PEP 669 sysmon requires 3.12+);
       # 3.11 and 3.13 run the parallel compat suite without coverage overhead.
@@ -245,11 +246,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          cache-suffix: full-py3.12
+          cache-suffix: cpu-py3.12
           python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --locked --all-extras --dev
+        run: .github/scripts/uv-sync-cpu.sh
 
       - name: Run policy tests
         run: make test-policy
@@ -319,15 +320,13 @@ jobs:
         env:
           VITE_API_URL: /api/v1
 
-  # Runs only after the code it packages has passed tests; reuses the public
+  # Runs next to the tests, because CI Summary needs both anyway; reuses the public
   # registry build cache that docker-publish.yml writes on main, except for the OS package
   # layers (SECURITY_REFRESH): the scan must see current Debian and Alpine packages.
   docker-build-test:
     name: Docker Build & Scan (${{ matrix.service }})
-    needs: [changes, python-lint, python-test, policy-test, frontend-ci]
-    if: >-
-      ${{ always() && needs.changes.outputs.images != '[]' && needs.changes.outputs.images != ''
-      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    needs: changes
+    if: needs.changes.outputs.images != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -341,6 +340,9 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Builds straight into the local image store; exporting the API image took 65 s.
+          driver: docker
 
       - name: Build ${{ matrix.service }} image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
