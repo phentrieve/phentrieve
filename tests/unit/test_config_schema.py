@@ -34,6 +34,22 @@ class TestCheckConfig:
         assert check.errors == []
         assert check.warnings == []
 
+    def test_several_errors_in_one_list_keep_the_rest_of_the_section(self):
+        check = check_config(
+            {
+                "benchmark": {
+                    "k_values": [0, -1],
+                    "models": [1, 2],
+                    "similarity_threshold": 0.4,
+                }
+            }
+        )
+        assert check.data == {"benchmark": {"similarity_threshold": 0.4}}
+        assert [error.split(":")[0] for error in check.errors] == [
+            "'benchmark.k_values'",
+            "'benchmark.models'",
+        ]
+
     @pytest.mark.parametrize("raw", [None, {}])
     def test_empty_file(self, raw):
         check = check_config(raw)

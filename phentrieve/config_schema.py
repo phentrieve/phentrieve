@@ -258,11 +258,16 @@ def check_config(raw: Any) -> ConfigCheck:
             config = PhentrieveConfig.model_validate(data)
             break
         except ValidationError as error:
-            for detail in error.errors():
-                path = _existing_key_path(data, detail["loc"])
+            # One value can have several errors, e.g. one per list item. Find all
+            # paths first: once a key is dropped, its path would name its section.
+            details = {
+                _existing_key_path(data, detail["loc"]): detail
+                for detail in reversed(error.errors())
+            }
+            for path, detail in reversed(details.items()):
                 parent = _parent_of(data, path)
                 if parent is None:
-                    continue  # already dropped for an earlier detail
+                    continue  # dropped together with its section
                 value = parent.pop(path[-1])
                 check.errors.append(
                     f"'{'.'.join(str(part) for part in path)}': "
