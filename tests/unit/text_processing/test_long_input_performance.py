@@ -124,15 +124,16 @@ def test_long_segment_is_not_cut_at_an_abbreviation() -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["sa m\u00e8re rapporte, " * 2000, "aucune,ataxie," * 3000],
+    ("text", "limit"),
+    [("sa m\u00e8re rapporte, " * 2000, 12.0), ("aucune,ataxie," * 3000, 4.0)],
     ids=["relatives", "no-spaces"],
 )
-def test_note_without_sentence_end_stays_fast(text) -> None:
+def test_note_without_sentence_end_stays_fast(text, limit) -> None:
     # French has no spaCy model here, whose own time would hide the rules.
     pipeline = TextProcessingPipeline("fr", [{"type": "fine_grained_punctuation"}], {})
     pipeline.process("toux")
-    started = time.perf_counter()
+    started = time.process_time()
     pipeline.process(text)
-    # Quadratic versions need 25 s and 6 s here, this one less than 1 s.
-    assert time.perf_counter() - started < 4.0
+    # Quadratic versions need 25 s and 6 s here, this one less than 1 s. CPU time and
+    # the limits leave room for CI, where coverage and parallel tests took 4.2 s.
+    assert time.process_time() - started < limit
