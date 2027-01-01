@@ -168,6 +168,33 @@ describe('data saved by an earlier version', () => {
   });
 });
 
+describe('damaged content', () => {
+  it('is skipped item by item, also when another tab stores it', async () => {
+    const damaged = {
+      [HISTORY]: { queryHistory: [null, { id: 'a', query: 'x' }, 5] },
+      [PHENOTYPES]: { collectedPhenotypes: [null, ataxia] },
+      [CURATION]: { turns: { a: { seeded: true, seed: null, annotations: 5 } } },
+    };
+    const store = (content) =>
+      Object.entries(content).forEach(([key, value]) =>
+        localStorage.setItem(key, JSON.stringify(value))
+      );
+    store(damaged);
+    const tab = await openTab();
+    expect(tab.store.queryHistory.map(({ id }) => id)).toEqual(['a']);
+    expect(ids(tab.store)).toEqual(['HP:0001251']);
+    expect(tab.curation.annotationsForTurn('a')).toEqual([]);
+
+    store({
+      [HISTORY]: { queryHistory: {} },
+      [PHENOTYPES]: { collectedPhenotypes: [null, ataxia, seizure] },
+      [CURATION]: { turns: null },
+    });
+    await sync(tab);
+    expect(ids(tab.store)).toEqual(['HP:0001251', 'HP:0001250']);
+  });
+});
+
 describe('a tab that still runs an earlier version', () => {
   // It never reads the storage again, and saves everything it holds on each change
   const saveEarlier = (collectedPhenotypes) => {

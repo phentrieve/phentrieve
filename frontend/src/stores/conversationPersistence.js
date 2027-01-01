@@ -9,7 +9,7 @@
 
 import { markRaw } from 'vue';
 import { mergeReports } from '../utils/assertion';
-import { createSyncedStorage, mergeById, readStored } from './syncedStorage';
+import { createSyncedStorage, mergeById, readStored, storedItems } from './syncedStorage';
 
 const HISTORY_KEY = 'phentrieve-conversation';
 const PHENOTYPES_KEY = 'phentrieve-phenotypes';
@@ -89,11 +89,7 @@ function serializeQueryItem({
 }
 
 function sanitizeHydratedQueryHistory(queryHistory) {
-  if (!Array.isArray(queryHistory)) {
-    return [];
-  }
-
-  return queryHistory.map(
+  return storedItems(queryHistory).map(
     ({
       rawQuerySessionOnly: _rawQuerySessionOnly,
       submittedQuerySessionOnly: _submittedQuerySessionOnly,
@@ -172,7 +168,7 @@ const historyStorage = createSyncedStorage({
     }),
   merge(store, { base, local, remote }) {
     // Only the tab that sent a request can finish it, so others never see it as theirs
-    const finished = (items) => (items ?? []).filter((item) => !item.loading);
+    const finished = (items) => storedItems(items).filter((item) => !item.loading);
     if (remote.maxHistoryLength && remote.maxHistoryLength !== base.maxHistoryLength) {
       store.maxHistoryLength = remote.maxHistoryLength;
     }
@@ -221,6 +217,7 @@ export const conversationPersistence = [
     pick: ['collectedPhenotypes'],
     beforeHydrate: ({ store }) => phenotypeStorage.attach(store),
     afterHydrate: ({ store }) => {
+      store.collectedPhenotypes = storedItems(store.collectedPhenotypes);
       legacyCopy = readStored(PHENOTYPES_KEY)?.legacyPhenotypes ?? null;
       if (!adoptLegacyCopy(store, readStored(HISTORY_KEY)?.collectedPhenotypes)) return;
       // The storage may be full: shrink the history first, and remove its copy only after

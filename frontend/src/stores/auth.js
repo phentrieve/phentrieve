@@ -19,6 +19,7 @@ import { setAccessToken, clearAccessToken } from '../services/authToken';
 import { onRefreshUnauthorized, invalidateRefresh } from '../services/tokenRefresh';
 import { logService } from '../services/logService';
 import { useConversationStore } from './conversation';
+import { useDiseaseRankingStore } from './diseaseRanking';
 import { useFullTextCurationStore } from './fullTextCuration';
 import { useLogStore } from './log';
 
@@ -114,6 +115,19 @@ export const useAuthStore = defineStore(
     }
 
     onRefreshUnauthorized(clearSession);
+
+    // Signed out or changed user in another tab, which has wiped the shared data. What only this
+    // tab holds (a draft, patient metadata, a running request, logs) goes too. The shared data
+    // is left alone: a tab that was frozen may find that of the next user there by now.
+    window.addEventListener('storage', ({ key, newValue }) => {
+      if (key !== DATA_OWNER_KEY || newValue === null) return;
+      const previous = rememberedOwner;
+      rememberedOwner = newValue;
+      if (!previous || previous === newValue) return;
+      useConversationStore().sessionResetCount += 1;
+      useDiseaseRankingStore().clearCase();
+      useLogStore().clearLogs();
+    });
 
     // ===========================
     // Actions
