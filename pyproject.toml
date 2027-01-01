@@ -135,6 +135,17 @@ constraint-dependencies = [
     "certifi>=2026.10.19",       # PYSEC-2026-4320; via requests/httpx
 ]
 
+# The spaCy models are wheels on GitHub Releases. uv 0.13, which Dependabot runs, reads their
+# metadata with a HEAD request that fails behind Dependabot's proxy (dependabot-core#16790),
+# and with it every Python update. With the metadata given here uv skips that request.
+[[tool.uv.dependency-metadata]]
+name = "en-core-web-sm"
+version = "3.8.0"
+
+[[tool.uv.dependency-metadata]]
+name = "de-core-news-sm"
+version = "3.8.0"
+
 [tool.setuptools]
 
 [tool.setuptools.packages.find]

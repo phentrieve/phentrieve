@@ -342,3 +342,24 @@ def test_setuptools_floors_stay_aligned_across_build_backend_and_api_image() -> 
         f"api/Dockerfile floor {api_image_floor} has drifted from the dev group "
         f"floor {dev_floor}"
     )
+
+
+def test_url_wheels_have_static_metadata_for_dependabot() -> None:
+    """Without it uv sends a HEAD request that fails behind Dependabot's proxy.
+
+    Every `uv lock` then fails, so no Python update, security fixes included, gets a PR.
+    """
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    static = {
+        (entry["name"], entry["version"])
+        for entry in pyproject["tool"]["uv"]["dependency-metadata"]
+    }
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    url_wheels = {
+        (package["name"], package["version"])
+        for package in lock["package"]
+        if "url" in package["source"]
+    }
+
+    assert url_wheels
+    assert url_wheels == static

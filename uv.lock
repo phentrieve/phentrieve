@@ -38,6 +38,14 @@ constraints = [
     { name = "virtualenv", specifier = ">=21.14.9" },
 ]
 
+[[manifest.dependency-metadata]]
+name = "de-core-news-sm"
+version = "3.8.0"
+
+[[manifest.dependency-metadata]]
+name = "en-core-web-sm"
+version = "3.8.0"
+
 [[package]]
 name = "aiofile"
 version = "3.11.1"
