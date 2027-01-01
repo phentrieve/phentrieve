@@ -313,3 +313,18 @@ class TestGetDefaultDataDir:
             assert get_default_data_dir() == env_dir
         finally:
             load_user_config.cache_clear()
+
+
+def test_bundle_create_without_index_says_how_to_build_it(mocker):
+    from chromadb.errors import NotFoundError
+    from typer.testing import CliRunner
+
+    from phentrieve.cli.data_commands import app
+
+    mocker.patch(
+        "phentrieve.data_processing.bundle_packager.create_bundle",
+        side_effect=NotFoundError("no collection"),
+    )
+    result = CliRunner().invoke(app, ["bundle", "create", "-m", "BAAI/bge-m3"])
+    assert result.exit_code == 1
+    assert "index build --model-name BAAI/bge-m3" in result.stderr

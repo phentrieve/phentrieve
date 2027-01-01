@@ -145,10 +145,21 @@ def load_text_from_input(text_arg: str | None, file_arg: Path | None) -> str:
             )
     elif file_arg is not None:
         if not file_arg.exists():
-            typer.secho(f"Error: File {file_arg} does not exist.", fg=typer.colors.RED)
+            typer.secho(
+                f"Error: File {file_arg} does not exist.",
+                fg=typer.colors.RED,
+                err=True,
+            )
             raise typer.Exit(code=1)
-        with open(file_arg, encoding="utf-8") as f:
-            raw_text = f.read()
+        try:
+            raw_text = file_arg.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            typer.secho(
+                f"Error: Could not read {file_arg} as UTF-8 text: {e}",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(code=1) from e
     else:
         # Read from stdin if available
         if not sys.stdin.isatty():
@@ -158,11 +169,12 @@ def load_text_from_input(text_arg: str | None, file_arg: Path | None) -> str:
                 "Error: No text provided. Please provide text as an argument, "
                 "via --input-file, or through stdin.",
                 fg=typer.colors.RED,
+                err=True,
             )
             raise typer.Exit(code=1)
 
     if not raw_text or not raw_text.strip():
-        typer.secho("Error: Empty text provided.", fg=typer.colors.RED)
+        typer.secho("Error: Empty text provided.", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
     return raw_text
@@ -221,5 +233,5 @@ def resolve_chunking_pipeline_config(
             min_segment_length=min_segment_length,
         )
     except ChunkingConfigError as e:
-        typer.secho(f"Error: {e}", fg=typer.colors.RED)
+        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)

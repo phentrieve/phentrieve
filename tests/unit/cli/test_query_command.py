@@ -245,3 +245,14 @@ class TestOptions:
         result = query([_result_set(None, FEVER)], "fever", "-F", "JSON")
         assert result.exit_code == 0, result.output
         json.loads(result.stdout)
+
+    def test_unknown_assertion_preference_is_rejected(self, query):
+        result = query([], "fever", "--query-assertion-preference", "any-negative")
+        assert result.exit_code == 2
+        assert query.calls == []
+
+    def test_no_results_names_the_file_that_was_not_written(self, query, tmp_path):
+        result = query([], "fever", "-O", str(tmp_path / "out.json"))
+        assert result.exit_code == 0
+        assert "No results found." in result.stderr
+        assert "out.json was not written" in result.stderr
