@@ -153,13 +153,14 @@ def test_unsplittable_text_is_still_an_input_error():
 
 @pytest.mark.parametrize("arguments", [{"text": [NOTE]}, {"text": "x", NOTE: 1}, NOTE])
 def test_rejected_arguments_are_not_logged(caplog, monkeypatch, arguments):
-    """FastMCP and the MCP SDK quote them in their own warnings."""
+    """FastMCP quotes them in its own warning."""
     from starlette.testclient import TestClient
 
     from api.mcp.facade import create_phentrieve_mcp
     from api.mcp.server import build_mcp_asgi
 
     monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+    caplog.set_level(logging.DEBUG)
     with TestClient(build_mcp_asgi(create_phentrieve_mcp())) as client:
         response = client.post(
             "/mcp",
@@ -172,5 +173,8 @@ def test_rejected_arguments_are_not_logged(caplog, monkeypatch, arguments):
             },
         )
     assert response.status_code == 200
-    assert "Failed to validate" in caplog.text or "mcp_arg_error" in caplog.text
+    body = response.json()
+    assert "error" in body or body["result"]["isError"] is True
+    # The MCP SDK answers arguments that are no object itself, without a log record.
+    assert "mcp_arg_error" in caplog.text or arguments == NOTE
     assert "Jane" not in caplog.text

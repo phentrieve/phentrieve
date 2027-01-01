@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 from sentence_transformers import SentenceTransformer
 
-import api.config as api_config
+from api import config as api_config
 from api.config import SBERT_LOAD_TIMEOUT
 from phentrieve.config import DEFAULT_DEVICE, DEFAULT_MODEL, DEFAULT_MULTI_VECTOR
 

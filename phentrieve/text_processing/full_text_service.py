@@ -31,7 +31,8 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_NAME,
 )
 from phentrieve.llm.evidence_offsets import is_located
-from phentrieve.llm.pipeline import TwoPhaseLLMPipeline, _render_phase1_user_prompt
+from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
+from phentrieve.llm.pipeline_phase1 import render_phase1_user_prompt
 from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
 from phentrieve.llm.preprocessing import (
     build_extraction_groups,
@@ -139,7 +140,7 @@ def preprocess_grounded_document(
     if callable(token_count_fn):
         try:
             grounded_chunk_payload = [asdict(chunk) for chunk in grounded_chunks]
-            user_prompt = _render_phase1_user_prompt(
+            user_prompt = render_phase1_user_prompt(
                 extraction_prompt=extraction_prompt,
                 text=text,
                 grounded_chunks=grounded_chunk_payload,

@@ -1,4 +1,4 @@
-"""MCP facade for Phentrieve (Streamable HTTP, FastMCP v3).
+"""MCP facade for Phentrieve (Streamable HTTP, FastMCP v4).
 
 ``create_phentrieve_mcp`` assembles a FastMCP server with the eight read-only
 Phentrieve tools, the ``phentrieve://`` resources, the research prompts, and the
@@ -58,20 +58,19 @@ async def warmup() -> None:
 
 
 def _keep_rejected_values_out_of_logs(record: logging.LogRecord) -> bool:
-    """Log filter: FastMCP and the MCP SDK quote the arguments of a rejected call."""
-    message = str(record.msg)
-    if message.startswith("Invalid arguments for tool"):
-        return False  # ArgValidationMiddleware logs the same call without values
-    if message.startswith(("Failed to validate", "Message that failed validation")):
-        record.msg, record.args = message.partition(":")[0], ()
-    return True
+    """Log filter: FastMCP quotes the arguments of a rejected call.
+
+    ArgValidationMiddleware logs the same call without values.
+    """
+    return not str(record.msg).startswith("Invalid arguments for tool")
 
 
 def create_phentrieve_mcp() -> FastMCP:
     """Build the Phentrieve FastMCP server (tools, resources, prompts, middleware)."""
-    # The SDK logs on the root logger. addFilter ignores a filter that is present.
-    for log in (logging.getLogger("fastmcp.server.server"), logging.getLogger()):
-        log.addFilter(_keep_rejected_values_out_of_logs)
+    # addFilter ignores a filter that is present.
+    logging.getLogger("fastmcp.server.server").addFilter(
+        _keep_rejected_values_out_of_logs
+    )
     mcp = FastMCP(
         name=settings.name,
         version=get_api_version(),

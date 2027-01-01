@@ -1,4 +1,4 @@
-"""MCP server module for Phentrieve (Streamable HTTP, FastMCP v3).
+"""MCP server module for Phentrieve (Streamable HTTP, FastMCP v4).
 
 Enables AI assistants to query HPO terms, extract phenotypes from research text,
 compare terms, and export GA4GH Phenopackets via the Model Context Protocol.

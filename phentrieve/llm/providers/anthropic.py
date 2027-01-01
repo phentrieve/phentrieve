@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-import httpx
+import httpx2
 from pydantic import BaseModel
 
 from phentrieve.llm.config import (
@@ -324,7 +324,7 @@ class AnthropicStructuredOutputProvider(LLMProvider):
 
     @staticmethod
     def _is_retryable_provider_error(exc: Exception) -> bool:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx2.TransportError):
             return True
         message = str(exc).lower()
         status_code = getattr(exc, "status_code", None)

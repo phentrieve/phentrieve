@@ -3,7 +3,7 @@
 The legacy fastapi-mcp OpenAPI-to-MCP path and the stdio entry point have been
 removed; Phentrieve exposes MCP only via Streamable HTTP -- mounted at /mcp on
 the main API (see api/main.py) or served standalone (api/mcp/http_server.py),
-both built on FastMCP v3.
+both built on FastMCP v4.
 """
 
 from __future__ import annotations

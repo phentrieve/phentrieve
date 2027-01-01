@@ -10,17 +10,17 @@ from mcp.types import ToolAnnotations
 # Tools that read from models / ontology data and may touch external resources
 # (embedding models, LLM backend): read-only, idempotent, open-world.
 READ_ONLY_OPEN_WORLD = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=True,
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
 )
 
 # Introspection tools (capabilities, diagnostics) that only describe this server:
 # read-only, idempotent, closed-world.
 READ_ONLY_CLOSED_WORLD = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
 )

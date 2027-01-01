@@ -16,8 +16,8 @@ CVE-2026-45830       2027-03-31  missing tenant checks in the HTTP server, never
 CVE-2026-45831       2027-03-31  SimpleRBACAuthorizationProvider of the HTTP server, never used
 CVE-2026-45833       2027-03-31  code injection through the update endpoint of the HTTP server, never started
 
-# orjson is pulled in by chromadb, which imports it only in its HTTP client and server
-# modules, never in PersistentClient. plotly (extra `analysis`) also uses it if present, to
+# orjson is pulled in by chromadb, which imports it at startup but calls it only in its
+# HTTP client and server, never in PersistentClient. plotly (extra `analysis`) also uses it if present, to
 # write the figures of scripts/analyze_embedding_ontology.py from our own data. The API
 # neither installs plotly nor returns ORJSONResponse.
 PYSEC-2026-4403      2027-03-31  orjson <=3.13.0 (CVE-2026-111182), no patched release

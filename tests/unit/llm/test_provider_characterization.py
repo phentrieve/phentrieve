@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from phentrieve.llm.provider import (
@@ -124,7 +125,7 @@ def test_tool_executor_normalizes_retriever_output() -> None:
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [
-        (httpx.ConnectError("network unavailable"), True),
+        (httpx2.ConnectError("network unavailable"), True),
         (type("StatusError", (Exception,), {"status_code": 429})("rate limited"), True),
         (type("StatusError", (Exception,), {"status_code": 400})("bad request"), False),
     ],

@@ -38,8 +38,8 @@ from phentrieve.llm.config import DEFAULT_LLM_LANGUAGE, DEFAULT_PROVIDER_NAME
 from phentrieve.llm.pipeline import (
     LLMPipelinePhaseError,
     TwoPhaseLLMPipeline,
-    _render_phase1_user_prompt,
 )
+from phentrieve.llm.pipeline_phase1 import render_phase1_user_prompt
 from phentrieve.llm.pipeline_trace import incomplete_extraction_signal
 from phentrieve.llm.preprocessing import (
     build_extraction_groups,
@@ -616,7 +616,7 @@ def run_llm_benchmark(
                                         for chunk in grounded_chunks
                                     ]
                                     try:
-                                        user_prompt = _render_phase1_user_prompt(
+                                        user_prompt = render_phase1_user_prompt(
                                             extraction_prompt=extraction_prompt,
                                             text=document["text"],
                                             grounded_chunks=grounded_chunks,

@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any
 
-import httpx
+import httpx2
 from pydantic import BaseModel
 
 from phentrieve.llm.config import (
@@ -115,7 +115,10 @@ class GeminiStructuredOutputProvider(LLMProvider):
     def _get_client(self, *, genai_module: Any) -> Any:
         with self._client_lock:
             if self._client is None:
-                self._client = genai_module.Client(api_key=self._api_key)
+                # google-genai 3 defaults to v1, which lacks some preview models.
+                self._client = genai_module.Client(
+                    api_key=self._api_key, http_options={"api_version": "v1beta"}
+                )
             return self._client
 
     def close(self) -> None:
@@ -350,7 +353,7 @@ class GeminiStructuredOutputProvider(LLMProvider):
         )
 
     def _is_retryable_provider_error(self, exc: Exception) -> bool:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx2.TransportError):
             return True
 
         status_code = getattr(exc, "status_code", None)

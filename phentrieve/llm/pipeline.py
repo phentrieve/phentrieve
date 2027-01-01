@@ -53,9 +53,6 @@ from phentrieve.llm.pipeline_phase1 import (
 from phentrieve.llm.pipeline_phase1 import (
     normalize_category as _normalize_category,
 )
-from phentrieve.llm.pipeline_phase1 import (  # noqa: F401 - re-exported
-    render_phase1_user_prompt as _render_phase1_user_prompt,
-)
 from phentrieve.llm.pipeline_phase2 import (
     CATEGORY_TO_ASSERTION,
     LOCAL_MATCH_MIN_SCORE,

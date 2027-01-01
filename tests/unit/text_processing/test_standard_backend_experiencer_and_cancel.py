@@ -316,7 +316,8 @@ def test_llm_provider_receives_the_cancel_event(mocker) -> None:
 
 def test_llm_provider_without_settable_cancel_event_still_runs(mocker) -> None:
     class _Provider:
-        def run_structured_prompt(self) -> None: ...
+        def run_structured_prompt(self) -> None:
+            pass
 
         @property
         def cancel_event(self) -> None:
