@@ -308,6 +308,22 @@ def test_a_rejected_key_is_not_split_further() -> None:
     assert len(provider.requests) == 3
 
 
+def test_a_rate_limit_that_mentions_a_quota_is_split_like_any_other() -> None:
+    """Gemini words its per-minute limit as an exceeded quota."""
+
+    def _fail(_provider, index, _chunk_ids) -> None:
+        if index == 0:
+            _invalid_json()
+        if index == 1:
+            error = RuntimeError("RESOURCE_EXHAUSTED: You exceeded your current quota")
+            error.code = 429
+            raise error
+
+    result = _run(_Provider(_fail), chunk_count=40)
+
+    assert _found(result) == set(range(1, 41))
+
+
 @pytest.mark.parametrize("workers", [1, 8])
 @pytest.mark.parametrize("chunk_count", [9, 64, 322])
 @pytest.mark.parametrize("capacity", [2, 4, 40, 321])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -121,6 +122,21 @@ def test_http_status_decides_before_the_message(status, expected) -> None:
 
 
 @pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("insufficient_quota", "provider_auth_error"),
+        ("rate_limit_exceeded", "provider_execution_error"),
+    ],
+)
+def test_only_a_429_without_billing_cause_is_a_rate_limit(code, expected) -> None:
+    error = RuntimeError("You exceeded your current quota")
+    error.status_code = 429
+    error.code = code
+
+    assert classify_phase1_failure(_phase_error(error)) == expected
+
+
+@pytest.mark.parametrize(
     ("message", "code", "expected"),
     [
         (
@@ -202,6 +218,27 @@ def test_failed_attempts_count_as_requests() -> None:
         )
 
     assert provider.last_request_count == 3
+
+
+@pytest.mark.parametrize(
+    ("cause", "billable"),
+    [(httpx.ConnectTimeout("x"), False), (httpx.ReadTimeout("x"), True)],
+)
+def test_a_wrapped_connect_timeout_is_not_billable(cause, billable) -> None:
+    class APITimeoutError(Exception):
+        """How the OpenAI and Anthropic SDKs wrap every timeout."""
+
+    error = APITimeoutError("Request timed out.")
+    error.__cause__ = cause
+    provider = _Provider([error])
+    provider.transient_retries = 0
+
+    with pytest.raises(APITimeoutError):
+        provider.run_structured_prompt(
+            system_prompt="", user_prompt="", response_model=LLMExtractedPhenotypes
+        )
+
+    assert provider.last_call_billable is billable
 
 
 def test_failed_truncation_retry_keeps_the_usage_of_both_calls() -> None:
