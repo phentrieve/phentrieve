@@ -28,6 +28,11 @@ pytestmark = pytest.mark.unit
 class TestPrepareHpoData:
     """Test prepare_hpo_data() command."""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_data_dir(self, tmp_path, monkeypatch):
+        """The command updates manifest.json in the configured data directory."""
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
+
     def test_prepares_data_successfully_with_defaults(self, mocker):
         """Test successful HPO data preparation with default parameters."""
         # Import inside test to avoid slow collection
