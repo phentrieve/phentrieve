@@ -19,11 +19,9 @@ Includes provenance tracking for reproducibility:
 - Converter version
 """
 
-import hashlib
 import json
 import logging
 import re
-import subprocess
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -31,142 +29,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from shared_utils import ProvenanceTracker
+
 logger = logging.getLogger(__name__)
 
 # Converter version for reproducibility
 CONVERTER_VERSION = "1.0.0"
-
-
-# ============================================================================
-# Provenance Tracking
-# ============================================================================
-
-
-class ProvenanceTracker:
-    """Tracks provenance information for reproducibility."""
-
-    @staticmethod
-    def get_git_version(repo_path: Path) -> dict[str, Any] | None:
-        """
-        Extract version information from repository (git or ZIP download).
-
-        Args:
-            repo_path: Path to repository directory
-
-        Returns:
-            Dictionary with version metadata, or None if unavailable
-        """
-        git_dir = repo_path / ".git"
-
-        # Try git repository first
-        if git_dir.exists():
-            try:
-                # Get commit SHA
-                result = subprocess.run(
-                    ["git", "rev-parse", "HEAD"],  # noqa: S607
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                commit_sha = result.stdout.strip()
-
-                # Get commit date
-                result = subprocess.run(
-                    ["git", "log", "-1", "--format=%ci"],  # noqa: S607
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                commit_date = result.stdout.strip()
-
-                # Check if repo is dirty (uncommitted changes)
-                result = subprocess.run(
-                    ["git", "status", "--porcelain"],  # noqa: S607
-                    cwd=repo_path,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                is_dirty = bool(result.stdout.strip())
-
-                logger.info(f"Git repository detected: {commit_sha[:8]}")
-                return {
-                    "commit_sha": commit_sha,
-                    "commit_date": commit_date,
-                    "is_dirty": is_dirty,
-                    "download_method": "git_clone",
-                }
-
-            except (subprocess.CalledProcessError, FileNotFoundError) as e:
-                logger.warning(f"Failed to extract git version: {e}")
-                return None
-
-        # Not a git repo - try to infer from directory name (ZIP download)
-        logger.info("Not a git repository, attempting ZIP download detection")
-        return ProvenanceTracker._detect_zip_download(repo_path)
-
-    @staticmethod
-    def _detect_zip_download(repo_path: Path) -> dict[str, Any] | None:
-        """
-        Detect version info from GitHub ZIP download.
-
-        GitHub ZIPs are named like: PhenoBERT-main or PhenoBERT-{commit_sha}
-
-        Args:
-            repo_path: Path to extracted ZIP directory
-
-        Returns:
-            Dictionary with download metadata
-        """
-        dir_name = repo_path.name
-
-        # Pattern: RepoName-main or RepoName-{sha}
-        if "-" in dir_name:
-            parts = dir_name.rsplit("-", 1)
-            ref = parts[1]  # Either "main" or commit SHA
-
-            # Check if it looks like a commit SHA (40 hex chars)
-            if len(ref) == 40 and all(c in "0123456789abcdef" for c in ref):
-                logger.info(f"Detected ZIP from commit: {ref[:8]}")
-                return {
-                    "commit_sha": ref,
-                    "download_method": "github_zip",
-                    "branch_or_tag": "unknown",
-                }
-            else:
-                # Likely a branch name (e.g., "main")
-                logger.info(f"Detected ZIP from branch: {ref}")
-                return {
-                    "branch_or_tag": ref,
-                    "download_method": "github_zip",
-                    "note": f"Downloaded from '{ref}' branch - commit SHA unknown",
-                }
-
-        # Couldn't determine version
-        logger.warning("Could not determine source version from directory name")
-        return {
-            "download_method": "unknown",
-            "note": f"Downloaded source, version unknown (directory: {dir_name})",
-        }
-
-    @staticmethod
-    def calculate_checksum(file_path: Path) -> str:
-        """
-        Calculate SHA256 checksum of file.
-
-        Args:
-            file_path: Path to file
-
-        Returns:
-            Hexadecimal SHA256 checksum
-        """
-        sha256 = hashlib.sha256()
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(8192), b""):
-                sha256.update(chunk)
-        return sha256.hexdigest()
 
 
 # ============================================================================
@@ -639,7 +507,10 @@ class HPOLookup:
         hpo_file = Path(hpo_data_path) / "hpo_terms.tsv"
 
         if not hpo_file.exists():
-            raise FileNotFoundError(f"HPO terms file not found: {hpo_file}")
+            raise FileNotFoundError(
+                f"HPO terms file not found: {hpo_file} "
+                "(export it from hpo_data.db, see 'HPO terms file' in scripts/README.md)"
+            )
 
         self._load_hpo_data(hpo_file)
 

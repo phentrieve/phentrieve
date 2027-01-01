@@ -11,7 +11,7 @@ extraction.
 ## Running an LLM Full-Text Analysis
 
 ```bash
-phentrieve text process --extraction-backend llm note.txt
+phentrieve text process --extraction-backend llm --input-file note.txt
 ```
 
 1. Start the API with your LLM environment configured.

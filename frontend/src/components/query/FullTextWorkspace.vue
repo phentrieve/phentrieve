@@ -186,15 +186,17 @@ export default {
       if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
         return;
       }
-      const rawText = selection.toString();
-      if (!rawText.trim()) {
-        return;
-      }
       const container = this.$refs.expandedContainer;
       if (!container) {
         return;
       }
       const range = selection.getRangeAt(0);
+      // Not selection.toString(): it returns the text as rendered, whose whitespace can
+      // differ from the note that the offsets refer to.
+      const rawText = range.toString();
+      if (!rawText.trim()) {
+        return;
+      }
       if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
         return;
       }
@@ -261,6 +263,8 @@ export default {
   margin-top: 8px;
   font-size: 0.95rem;
   line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: rgba(var(--v-theme-on-surface), 0.9);
 }
 

@@ -19,6 +19,32 @@ def _optional_dependency_names() -> set[str]:
     return set(metadata["project"]["optional-dependencies"])
 
 
+def _requirement_names(requirements: list[str]) -> set[str]:
+    return {
+        re.split(r"[\s\[<>=!~;@]", requirement, maxsplit=1)[0].lower().replace("_", "-")
+        for requirement in requirements
+    }
+
+
+def test_api_extra_declares_the_packages_authentication_imports() -> None:
+    """`uv sync --extra api` must be enough to start with accounts enabled.
+
+    api/auth imports jwt and bcrypt, and pydantic's EmailStr needs email-validator.
+    """
+    metadata = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
+    declared = _requirement_names(metadata["optional-dependencies"]["api"])
+
+    assert {"pyjwt", "bcrypt", "email-validator"} <= declared
+
+
+def test_core_install_can_detect_and_parse_german() -> None:
+    """Without langdetect or the German model, a German negation is parsed as English."""
+    metadata = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
+    declared = _requirement_names(metadata["dependencies"])
+
+    assert {"langdetect", "en-core-web-sm", "de-core-news-sm"} <= declared
+
+
 def test_makefile_uv_sync_extras_exist_in_pyproject() -> None:
     extras = _optional_dependency_names()
     makefile = MAKEFILE.read_text(encoding="utf-8")

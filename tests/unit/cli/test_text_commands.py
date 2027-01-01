@@ -248,9 +248,8 @@ def test_text_process_handles_standard_chunks(monkeypatch):
 
     assert result.exit_code == 0
     parsed_lines = [json.loads(line) for line in result.stdout.splitlines() if line]
-    assert any("aggregated_hpo_terms" in line for line in parsed_lines)
-    assert parsed_lines[-1]["aggregated_hpo_terms"][0]["chunk_idx"] == 0
-    assert parsed_lines[-1]["aggregated_hpo_terms"][0]["chunk_text"] == "First chunk"
+    assert parsed_lines[-1]["chunk_results"][0]["chunk_idx"] == 0
+    assert parsed_lines[-1]["chunk_results"][0]["chunk_text"] == "First chunk"
 
 
 def test_text_process_rejects_invalid_backend():

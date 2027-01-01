@@ -21,7 +21,6 @@ results_dir: "~/phentrieve_data/results"
 # =============================================================================
 
 # device: "auto"  # Options: "auto", "cuda", "cpu", or specific device like "cuda:0"
-# use_fp16: false  # Use half-precision floating point for better performance when available
 
 # =============================================================================
 # EMBEDDING MODELS
@@ -40,15 +39,16 @@ results_dir: "~/phentrieve_data/results"
 # Default number of results to return
 # default_top_k: 10
 
-# Similarity calculation method
-# Options: "hybrid", "cosine", "dot_product"
+# Ontology similarity between two HPO terms ('similarity calculate', benchmarks)
+# Options: "hybrid", "simple_resnik_like"
 # similarity_formula: "hybrid"
 
 # =============================================================================
 # TEXT PROCESSING
 # =============================================================================
 
-# Default language for text processing
+# Language of short or ambiguous texts. Texts that are clearly in another
+# supported language are still detected; use --language or a profile to force one.
 # default_language: "en"
 
 # =============================================================================
@@ -61,11 +61,6 @@ results_dir: "~/phentrieve_data/results"
 #
 #   # K values for hit rate calculation (Recall@K, Precision@K)
 #   k_values: [1, 3, 5, 10]
-#
-#   # Output settings
-#   save_summaries: true
-#   save_detailed_results: true
-#   create_visualizations: true
 #
 #   # Models to benchmark (evaluated in order)
 #   models:
@@ -83,8 +78,9 @@ results_dir: "~/phentrieve_data/results"
 # =============================================================================
 
 # hpo_data:
-#   # HPO ontology version to download
-#   version: "v2025-03-03"
+#   # HPO ontology version that 'data prepare' downloads unless --hpo-version is
+#   # given ("latest" for the newest release)
+#   version: "v2026-09-01"
 #
 #   # Base URL for HPO releases on GitHub
 #   base_url: "https://github.com/obophenotype/human-phenotype-ontology/releases/download"
@@ -109,7 +105,7 @@ multi_vector:
 
   # Aggregation strategy for combining component scores
   # Options: label_only, label_synonyms_min, label_synonyms_max,
-  #          label_synonyms_consensus, all_weighted, all_max, all_min, custom
+  #          label_synonyms_consensus, all_weighted, all_max, all_min
   aggregation_strategy: "label_synonyms_max"
 
   # Component weights (used when aggregation_strategy is "all_weighted")
@@ -118,12 +114,6 @@ multi_vector:
   #   label: 0.5
   #   synonyms: 0.3
   #   definition: 0.2
-
-  # Custom formula (used when aggregation_strategy is "custom")
-  # Available functions: min(), max(), avg()
-  # Available variables: label, synonyms (list), definition
-  # Example: "0.5 * max(label, max(synonyms)) + 0.5 * definition"
-  # custom_formula: null
 
 # =============================================================================
 # CONFIGURATION PROFILES
@@ -147,14 +137,12 @@ multi_vector:
 # HPO EXTRACTION THRESHOLDS
 # =============================================================================
 # Read by phentrieve/config.py to populate DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
-# DEFAULT_MIN_CONFIDENCE_AGGREGATED, DEFAULT_CHUNK_CONFIDENCE, and
-# DEFAULT_ASSERTION_PREFERENCE. Key names match the existing config.py reads
-# exactly - DO NOT rename.
+# DEFAULT_MIN_CONFIDENCE_AGGREGATED, and DEFAULT_ASSERTION_PREFERENCE. Key names
+# match the schema in phentrieve/config_schema.py - DO NOT rename.
 
 # extraction:
 #   chunk_threshold: 0.7
 #   min_confidence: 0.75
-#   chunk_confidence: 0.2
 #   assertion_preference: dependency
 #
 #   # Adaptive re-chunking (opt-in). When a chunk's retrieval is poor,
@@ -180,14 +168,3 @@ multi_vector:
 # output:
 #   format_query: text
 #   format_process: json_lines
-
-# =============================================================================
-# EXTRACTION BENCHMARK CONFIGURATION
-# =============================================================================
-
-extraction_benchmark:
-  averaging_strategy: micro  # micro, macro, weighted
-  enable_assertions: true
-  enable_relaxed_matching: false
-  bootstrap_samples: 1000
-  confidence_level: 0.95

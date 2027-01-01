@@ -124,6 +124,6 @@ export default {
 
 .mode-switch-notice {
   font-size: 0.8rem;
-  color: rgba(25, 82, 166, 0.92);
+  color: rgb(var(--v-theme-primary));
 }
 </style>

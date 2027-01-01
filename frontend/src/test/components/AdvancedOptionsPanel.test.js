@@ -76,4 +76,32 @@ describe('AdvancedOptionsPanel', () => {
 
     expect(wrapper.find('[data-testid="extract-modifiers-switch"]').exists()).toBe(false);
   });
+
+  it('never applies an emptied or unusable number', async () => {
+    const wrapper = mount(AdvancedOptionsPanel, {
+      props: {
+        visible: true,
+        isTextProcessModeActive: true,
+        windowSize: 7,
+        chunkRetrievalThreshold: 0.5,
+        textProcessOptions: { extractionBackend: 'standard' },
+      },
+      global: { plugins: [vuetify, i18n] },
+    });
+    const [windowSize, , chunkThreshold] = wrapper.findAll('input[type="number"]');
+    expect(windowSize.element.value).toBe('7');
+
+    for (const unusable of ['', '0', '-3', '2.5']) await windowSize.setValue(unusable);
+    expect(wrapper.emitted('update:windowSize')).toBeUndefined();
+    await windowSize.trigger('blur');
+    expect(windowSize.element.value).toBe('7');
+
+    await windowSize.setValue('12');
+    expect(wrapper.emitted('update:windowSize')).toEqual([[12]]);
+
+    await chunkThreshold.setValue('1.5');
+    await chunkThreshold.setValue('0');
+    await chunkThreshold.setValue('0.25');
+    expect(wrapper.emitted('update:chunkRetrievalThreshold')).toEqual([[0], [0.25]]);
+  });
 });

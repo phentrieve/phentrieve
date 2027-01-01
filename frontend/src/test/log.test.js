@@ -179,7 +179,7 @@ describe('Log Store', () => {
       expect(store.logs).toHaveLength(10);
 
       // Trim to 5 entries - should keep last 5
-      store.trimLogs(5);
+      store.setMaxEntries(5);
       expect(store.logs).toHaveLength(5);
       expect(store.logs[0].message).toBe('Log 5');
       expect(store.logs[4].message).toBe('Log 9');
@@ -190,7 +190,7 @@ describe('Log Store', () => {
       store.addLogEntry({ message: 'Log 1', level: 'INFO' });
       store.addLogEntry({ message: 'Log 2', level: 'INFO' });
 
-      store.trimLogs(10);
+      store.setMaxEntries(10);
       expect(store.logs).toHaveLength(2);
     });
   });
@@ -235,44 +235,6 @@ describe('Log Store', () => {
 
       expect(store.logCount).toBe(2);
     });
-
-    it('should count error logs correctly', () => {
-      const store = useLogStore();
-
-      store.addLogEntry({ message: 'Log 1', level: 'ERROR' });
-      store.addLogEntry({ message: 'Log 2', level: 'INFO' });
-      store.addLogEntry({ message: 'Log 3', level: 'ERROR' });
-
-      expect(store.errorCount).toBe(2);
-    });
-
-    it('should count warning logs correctly', () => {
-      const store = useLogStore();
-
-      store.addLogEntry({ message: 'Log 1', level: 'WARN' });
-      store.addLogEntry({ message: 'Log 2', level: 'INFO' });
-
-      expect(store.warningCount).toBe(1);
-    });
-
-    it('should count info logs correctly', () => {
-      const store = useLogStore();
-
-      store.addLogEntry({ message: 'Log 1', level: 'INFO' });
-      store.addLogEntry({ message: 'Log 2', level: 'INFO' });
-      store.addLogEntry({ message: 'Log 3', level: 'ERROR' });
-
-      expect(store.infoCount).toBe(2);
-    });
-
-    it('should count debug logs correctly', () => {
-      const store = useLogStore();
-
-      store.addLogEntry({ message: 'Log 1', level: 'DEBUG' });
-      store.addLogEntry({ message: 'Log 2', level: 'INFO' });
-
-      expect(store.debugCount).toBe(1);
-    });
   });
 
   describe('Memory Usage', () => {
@@ -312,16 +274,6 @@ describe('Log Store', () => {
       expect(store.isViewerVisible).toBe(true);
 
       store.toggleViewer();
-      expect(store.isViewerVisible).toBe(false);
-    });
-
-    it('should show and hide viewer', () => {
-      const store = useLogStore();
-
-      store.showViewer();
-      expect(store.isViewerVisible).toBe(true);
-
-      store.hideViewer();
       expect(store.isViewerVisible).toBe(false);
     });
   });

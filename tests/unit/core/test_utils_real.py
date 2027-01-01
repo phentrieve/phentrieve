@@ -1,9 +1,5 @@
 """Real unit tests for utils module (actual code execution)."""
 
-import json
-import os
-from unittest.mock import mock_open, patch
-
 import pytest
 
 from phentrieve.utils import (
@@ -11,7 +7,6 @@ from phentrieve.utils import (
     generate_collection_name,
     get_embedding_dimension,
     get_model_slug,
-    load_translation_text,
     normalize_id,
 )
 
@@ -194,118 +189,3 @@ class TestNormalizeId:
         result1 = normalize_id(uri)
         result2 = normalize_id(uri)
         assert result1 == result2
-
-
-class TestLoadTranslationText:
-    """Test load_translation_text function."""
-
-    def test_successful_load_with_synonyms(self):
-        """Test successful loading of translation with synonyms."""
-        # Arrange
-        mock_data = {
-            "lbl": "Translated Label",
-            "meta": {
-                "synonyms": [
-                    {"val": "Synonym 1"},
-                    {"val": "Synonym 2"},
-                    {"val": "Synonym 3"},
-                ]
-            },
-        }
-        mock_json = json.dumps(mock_data)
-
-        # Act
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", mock_open(read_data=mock_json)),
-        ):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result == "Translated Label. Synonyms: Synonym 1; Synonym 2; Synonym 3"
-
-    def test_successful_load_without_synonyms(self):
-        """Test successful loading of translation without synonyms."""
-        # Arrange
-        mock_data = {"lbl": "Translated Label Only"}
-        mock_json = json.dumps(mock_data)
-
-        # Act
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", mock_open(read_data=mock_json)),
-        ):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result == "Translated Label Only"
-
-    def test_file_not_found(self):
-        """Test when translation file doesn't exist."""
-        # Act
-        with patch("os.path.exists", return_value=False):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result is None
-
-    def test_missing_label_field(self):
-        """Test when label field is missing from translation."""
-        # Arrange
-        mock_data = {"meta": {"synonyms": [{"val": "Synonym 1"}]}}
-        mock_json = json.dumps(mock_data)
-
-        # Act
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", mock_open(read_data=mock_json)),
-        ):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result is None
-
-    def test_empty_label_field(self):
-        """Test when label field is empty."""
-        # Arrange
-        mock_data = {"lbl": ""}
-        mock_json = json.dumps(mock_data)
-
-        # Act
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", mock_open(read_data=mock_json)),
-        ):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result is None
-
-    def test_json_decode_error(self):
-        """Test error handling for invalid JSON."""
-        # Act
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", mock_open(read_data="invalid json{")),
-        ):
-            result = load_translation_text("HP:0004241", "/fake/translation/dir")
-
-        # Assert
-        assert result is None
-
-    def test_hpo_id_format_conversion(self):
-        """Test that HPO ID format is converted correctly for filename."""
-        # Arrange
-        mock_data = {"lbl": "Test Label"}
-        mock_json = json.dumps(mock_data)
-
-        # Act
-        with (
-            patch("os.path.exists", return_value=True) as mock_exists,
-            patch("builtins.open", mock_open(read_data=mock_json)),
-        ):
-            load_translation_text("HP:0004241", "/fake/dir")
-
-            # Verify the correct path was checked
-            expected_path = os.path.join("/fake/dir", "HP_0004241.json")
-            mock_exists.assert_called_with(expected_path)

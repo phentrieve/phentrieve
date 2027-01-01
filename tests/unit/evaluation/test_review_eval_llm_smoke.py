@@ -40,10 +40,9 @@ from phentrieve.evaluation.statistics import (
     bootstrap_confidence_interval,
     calculate_bootstrap_ci_for_metrics,
 )
-from phentrieve.llm.ontology_guard import _load_ancestors_map
+from phentrieve.llm.ontology_guard import _load_ancestors_map, merge_modifier_segments
 from phentrieve.llm.pipeline import TwoPhaseLLMPipeline
 from phentrieve.llm.pipeline_phase2 import (
-    _merge_modifier_segments_unique,
     _merge_term_evidence,
 )
 from phentrieve.llm.pipeline_retry import LLMRequestCancelledError
@@ -367,16 +366,13 @@ def test_runner_evaluable_count_filter_and_release_spec(
         lambda **kwargs: _Retriever(),
     )
     monkeypatch.setattr(
-        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: None
+        "phentrieve.evaluation.runner.load_hpo_graph_data", lambda: ({}, {})
     )
     monkeypatch.setattr(
         "phentrieve.evaluation.runner.calculate_test_case_max_ont_sim",
         lambda expected, retrieved, formula: 1.0,
     )
-    monkeypatch.setattr(
-        "phentrieve.evaluation.runner.resolve_data_path",
-        lambda *a, **k: tmp_path,
-    )
+    monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
 
     known_model = DATA_RELEASE_MODELS[0]
     res = run_evaluation(
@@ -728,7 +724,7 @@ def test_tool_executor_query_batch_hpo_terms_multi_vector_modes() -> None:
 def test_merge_modifier_segments_and_term_evidence() -> None:
     seg1 = ModifierSegment(start=0, end=6, text="severe")
     seg2 = ModifierSegment(start=20, end=26, text="severe")
-    merged_segs = _merge_modifier_segments_unique([seg1], [seg1, seg2])
+    merged_segs = merge_modifier_segments([seg1], [seg1, seg2])
     assert [(s.start, s.end, s.text) for s in merged_segs] == [
         (0, 6, "severe"),
         (20, 26, "severe"),
@@ -798,10 +794,6 @@ def test_metrics_max_similarity_and_test_case_max_ont_sim(monkeypatch) -> None:
         top_k=1,
     ) == [0.75, 0.2]
     assert eval_metrics.calculate_max_similarity(["HP:1"], ["", "HP:2"]) == [0.75]
-    assert eval_metrics.average_max_similarity(["HP:1"], ["HP:2"]) == pytest.approx(
-        0.75
-    )
-    assert eval_metrics.average_max_similarity([], ["HP:1"]) == 0.0
 
     # calculate_test_case_max_ont_sim
     assert eval_metrics.calculate_test_case_max_ont_sim([], ["HP:1"]) == 0.0

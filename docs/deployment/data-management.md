@@ -8,29 +8,25 @@ Phentrieve organizes its data in a structured directory hierarchy:
 
 ```text
 /your/data/dir/
-├── hpo_core_data/    # HPO source files (hp.json, etc.)
-├── indexes/          # ChromaDB persistent storage
-│   ├── model_name_1/ # Vector indexes for specific models
-│   ├── model_name_2/
-│   └── ...
-├── results/          # Benchmark results
-│   ├── summaries/    # JSON summaries per run/model
-│   ├── visualizations/ # Plot images
-│   └── detailed/     # Detailed CSV results per run
-└── hpo_translations/ # Translation files (if used)
+├── hp.json             # HPO release as downloaded
+├── hpo_data.db         # SQLite database with terms, hierarchy, and metadata
+├── manifest.json       # HPO version, model, and checksums of the data
+├── indexes/            # ChromaDB storage: one directory with one collection per model
+├── disease_index/      # Disease and gene ranking (if enabled)
+├── results/            # Benchmark results
+├── hf_cache/           # Embedding models (Docker)
+├── app/                # Accounts and quota databases of the API
+└── sync_backups/       # Data replaced by a newer Docker image (see below)
 ```
 
 ## Configuration Options
 
 ### Environment Variables
 
-You can configure data directories using environment variables:
-
-- `PHENTRIEVE_DATA_DIR`: Base directory for all Phentrieve data
-- `PHENTRIEVE_HPO_DATA_DIR`: Directory for HPO data files
+- `PHENTRIEVE_DATA_ROOT_DIR`: Base directory for all Phentrieve data
+- `PHENTRIEVE_DATA_DIR`: Directory of the HPO database
 - `PHENTRIEVE_INDEX_DIR`: Directory for vector indexes
 - `PHENTRIEVE_RESULTS_DIR`: Directory for benchmark results
-- `PHENTRIEVE_TRANSLATIONS_DIR`: Directory for translation files (if used)
 
 ### Docker Environment
 
@@ -40,7 +36,8 @@ For Docker deployments, specify the host data directory in your `.env.docker` fi
 PHENTRIEVE_HOST_DATA_DIR=/path/to/your/data
 ```
 
-This directory will be mounted into the containers at `/app/data`.
+This directory is mounted into the API container at `/phentrieve_data_mount`. With
+`docker-compose.dev.yml`, it is always `./data`.
 
 ## Data Management Commands
 
@@ -53,8 +50,12 @@ phentrieve data prepare
 
 This command:
 1. Downloads the official HPO data in JSON format
-2. Processes it into the format required by Phentrieve
-3. Stores the processed data in the configured data directory
+2. Processes it into the SQLite database `hpo_data.db`
+
+Indexes belong to one HPO version. Rebuild them after preparing another version.
+
+To install published data with an index instead, use `phentrieve data list-bundles` and
+`phentrieve data download`.
 
 ### Building Indexes
 
@@ -70,16 +71,10 @@ These commands create vector indexes in the configured index directory.
 
 ### Data Cleanup
 
-```bash
-# Clean HPO data (removes downloaded and processed files)
-phentrieve data clean
-
-# Clean indexes (removes all vector stores)
-phentrieve index clean
-```
-
-!!! warning "Data Loss"
-    These commands permanently delete data. Make sure you have backups if needed.
+There is no command that deletes data. `phentrieve index build --recreate` replaces the
+index of a model. To start over, stop Phentrieve and delete `hpo_data.db`, `hp.json`,
+`manifest.json`, and `indexes/` from the data directory. In a Docker data directory, also
+delete `.embedded_bundle_id`.
 
 ## Persistent Storage Considerations
 
@@ -93,16 +88,37 @@ For Docker deployments, data is persisted through volume mounts:
 
 ```yaml
 volumes:
-  - ${PHENTRIEVE_HOST_DATA_DIR}:/app/data
+  - ${PHENTRIEVE_HOST_DATA_DIR}:/phentrieve_data_mount:rw
 ```
 
 This ensures that data remains available between container restarts and updates.
+
+### Updates of the Embedded Data
+
+The published API image contains an HPO database and a vector index. When the container
+starts, it compares them with the data directory and copies them there if the directory is
+empty or if the image has other data (HPO version, model, or checksums):
+
+- The replaced files, including indexes you built, are moved to
+  `sync_backups/<UTC time>-<id>/` in the data directory. They are never deleted
+  automatically; delete old backups when you no longer need them.
+- During the update, the data directory needs free space for a second copy of the data.
+- If the update fails or is interrupted, the previous data is restored and the update is
+  tried again at the next start.
+- Each image's data is applied once. If you install other data afterwards, or restore a
+  backup, it is kept until an image with new data arrives.
+- An index built in the data directory with `phentrieve index build` is kept as long as its
+  HPO version matches the image.
+
+To restore a backup, stop the containers and move its files back to the data directory.
+Set `PHENTRIEVE_DATA_SYNC=false` to never update the data directory, or
+`PHENTRIEVE_DATA_FORCE_SYNC=true` to replace its data at every start.
 
 ### Backup Recommendations
 
 Regular backups of the data directories are recommended, especially:
 
-- HPO core data after processing
+- `app/`, if accounts are enabled: it holds the user database
 - Vector indexes after building (these can be time-consuming to rebuild)
 - Benchmark results
 

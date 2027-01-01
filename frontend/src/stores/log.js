@@ -89,30 +89,6 @@ export const useLogStore = defineStore('log', () => {
    */
   const logCount = computed(() => logs.value.length);
 
-  /**
-   * Count of error-level logs
-   * @type {import('vue').ComputedRef<number>}
-   */
-  const errorCount = computed(() => logs.value.filter((log) => log.level === 'ERROR').length);
-
-  /**
-   * Count of warning-level logs
-   * @type {import('vue').ComputedRef<number>}
-   */
-  const warningCount = computed(() => logs.value.filter((log) => log.level === 'WARN').length);
-
-  /**
-   * Count of info-level logs
-   * @type {import('vue').ComputedRef<number>}
-   */
-  const infoCount = computed(() => logs.value.filter((log) => log.level === 'INFO').length);
-
-  /**
-   * Count of debug-level logs
-   * @type {import('vue').ComputedRef<number>}
-   */
-  const debugCount = computed(() => logs.value.filter((log) => log.level === 'DEBUG').length);
-
   // ===========================
   // Actions
   // ===========================
@@ -200,20 +176,6 @@ export const useLogStore = defineStore('log', () => {
   }
 
   /**
-   * Trim logs to a new maximum and update statistics
-   *
-   * @param {number} newMaxEntries - New maximum log entries
-   *
-   * @example
-   * trimLogs(50); // Keep only 50 most recent logs
-   */
-  function trimLogs(newMaxEntries) {
-    _performTrim(newMaxEntries);
-    maxEntries.value = newMaxEntries;
-    saveMaxEntriesToStorage(newMaxEntries);
-  }
-
-  /**
    * Set maximum log entries and persist to localStorage
    *
    * @param {number} value - New maximum entries
@@ -234,20 +196,6 @@ export const useLogStore = defineStore('log', () => {
    */
   function getMaxEntries() {
     return maxEntries.value;
-  }
-
-  /**
-   * Show the log viewer
-   */
-  function showViewer() {
-    isViewerVisible.value = true;
-  }
-
-  /**
-   * Hide the log viewer
-   */
-  function hideViewer() {
-    isViewerVisible.value = false;
   }
 
   /**
@@ -347,19 +295,12 @@ export const useLogStore = defineStore('log', () => {
 
     // Computed
     logCount,
-    errorCount,
-    warningCount,
-    infoCount,
-    debugCount,
 
     // Actions
     addLogEntry,
     clearLogs,
-    trimLogs,
     setMaxEntries,
     getMaxEntries,
-    showViewer,
-    hideViewer,
     setViewerVisibility,
     toggleViewer,
     getMemoryUsage,

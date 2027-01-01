@@ -14,7 +14,7 @@
           icon="mdi-close"
           variant="text"
           size="small"
-          aria-label="Close tutorial"
+          :aria-label="$t('common.close')"
           @click="skipTutorial"
         />
       </v-card-title>

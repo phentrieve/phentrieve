@@ -98,13 +98,18 @@ def calculate_document_ontology_metrics(
     soft_tp = _clean_float(sum(match.credit.credit for match in matches))
     soft_fp = _clean_float(prediction_count - soft_tp)
     soft_fn = _clean_float(gold_count - soft_tp)
-    soft_precision, soft_recall, soft_f1 = _prf(soft_tp, soft_fp, soft_fn)
-    partial_precision, partial_recall, partial_f1 = _partial_diagnostics(
-        predictions,
-        gold,
-        config,
-        credit_cache,
-    )
+    if result.complete and not predictions and not gold:
+        # Same rule as the strict per-document metrics: correct silence is perfect.
+        soft_precision = soft_recall = soft_f1 = 1.0
+        partial_precision = partial_recall = partial_f1 = 1.0
+    else:
+        soft_precision, soft_recall, soft_f1 = _prf(soft_tp, soft_fp, soft_fn)
+        partial_precision, partial_recall, partial_f1 = _partial_diagnostics(
+            predictions,
+            gold,
+            config,
+            credit_cache,
+        )
 
     return DocumentOntologyMetrics(
         doc_id=result.doc_id,

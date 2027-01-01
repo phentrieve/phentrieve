@@ -106,9 +106,9 @@ def get_text_attributions(
                     )
         except re.error as e:
             logger.warning(
-                "Regex error when searching for '%s' in chunk: %s",
-                _sanitize(phrase),
-                _sanitize(e),
+                "Regex error when searching for a phrase (%d chars) in chunk: %s",
+                len(phrase),
+                type(e).__name__,
             )
             continue
 

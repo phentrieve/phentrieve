@@ -13,7 +13,6 @@ from phentrieve.llm.types import (
     LLMPhenotype,
     LLMPipelineConfig,
     LLMResponse,
-    LLMToolCall,
 )
 
 __all__ = [
@@ -25,7 +24,6 @@ __all__ = [
     "LLMPipelineConfig",
     "LLMProvider",
     "LLMResponse",
-    "LLMToolCall",
     "ToolExecutor",
     "TwoPhaseLLMPipeline",
 ]

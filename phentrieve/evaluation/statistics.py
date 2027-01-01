@@ -5,6 +5,7 @@ This module provides functions for calculating confidence intervals and
 significance tests for model comparison in information retrieval benchmarks.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -48,60 +49,85 @@ def bootstrap_confidence_interval(
     return point_estimate, ci_lower, ci_upper
 
 
-def paired_bootstrap_test(
+# A two-sided sign-flip test over n pairs cannot go below p = 2 / 2**n. With five
+# pairs that is 0.0625, so no result could ever be significant at 0.05.
+MIN_PAIRED_OBSERVATIONS = 6
+SIGNIFICANCE_LEVEL = 0.05
+_MAX_EXACT_PAIRS = 16
+
+
+@dataclass(frozen=True, slots=True)
+class PairedTestResult:
+    """Outcome of :func:`paired_permutation_test`.
+
+    ``p_value`` and ``significant`` are ``None`` when there are too few pairs for
+    any verdict; that is "insufficient data", not "no difference".
+    """
+
+    n_pairs: int
+    p_value: float | None
+    significant: bool | None
+    exact: bool
+
+    @property
+    def sufficient_data(self) -> bool:
+        return self.p_value is not None
+
+
+def paired_permutation_test(
     values_a: list[float],
     values_b: list[float],
-    n_bootstrap: int = 10000,
+    n_permutations: int = 10000,
     seed: int | None = 42,
-) -> tuple[float, bool]:
-    """
-    Paired bootstrap significance test for model comparison.
+) -> PairedTestResult:
+    """Two-sided paired sign-flip permutation test on the mean difference.
 
-    Uses a local ``np.random.default_rng`` (never mutates global RNG state),
-    vectorized resampling, and the unbiased ``(count + 1) / (n_bootstrap + 1)``
-    p-value estimator so p-values are never identically 0.
+    Under the null hypothesis the two systems are exchangeable within each pair,
+    so every difference is equally likely to have either sign. The p-value is the
+    share of sign assignments whose mean difference is at least as extreme as the
+    observed one. All assignments are enumerated for up to 16 non-zero
+    differences, which bounds the false-positive rate by the nominal level at any
+    sample size; larger samples use ``n_permutations`` random assignments with the
+    ``(count + 1) / (n_permutations + 1)`` estimator. Global RNG state is not
+    touched.
 
-    Args:
-        values_a: Per-query metrics for model A
-        values_b: Per-query metrics for model B
-        n_bootstrap: Number of bootstrap samples
-        seed: Optional random seed for reproducibility
-
-    Returns:
-        Tuple of (p_value, is_significant_at_0.05)
+    Fewer than ``MIN_PAIRED_OBSERVATIONS`` pairs return no verdict.
     """
     if len(values_a) != len(values_b):
         raise ValueError("Must have same number of queries for paired test")
 
-    if not values_a:
-        return 1.0, False
+    n_pairs = len(values_a)
+    if n_pairs < MIN_PAIRED_OBSERVATIONS:
+        return PairedTestResult(n_pairs, None, None, exact=False)
 
     differences = np.asarray(values_a, dtype=np.float64) - np.asarray(
         values_b, dtype=np.float64
     )
-    observed_diff = float(np.mean(differences))
+    # Ties do not change under a sign flip, so they carry no evidence.
+    differences = differences[differences != 0.0]
+    n_nonzero = len(differences)
+    # Rounding must not make an assignment that ties the observed sum look less
+    # extreme than it.
+    threshold = abs(float(differences.sum())) - 1e-9 * float(np.abs(differences).sum())
 
-    # Null hypothesis: no difference (center at 0)
-    centered_diffs = differences - observed_diff
-    n = len(centered_diffs)
-    rng = np.random.default_rng(seed)
+    exact = n_nonzero <= _MAX_EXACT_PAIRS
+    if exact:
+        # Assignment i flips pair j when bit j of i is set.
+        assignments = np.arange(2**n_nonzero)[:, None] >> np.arange(n_nonzero) & 1
+        sums = (1.0 - 2.0 * assignments) @ differences
+        p_value = float(np.mean(np.abs(sums) >= threshold))
+    else:
+        rng = np.random.default_rng(seed)
+        count_extreme = 0
+        remaining = n_permutations
+        while remaining > 0:
+            batch = min(2000, remaining)
+            signs = rng.integers(0, 2, size=(batch, n_nonzero)) * 2.0 - 1.0
+            count_extreme += int(np.sum(np.abs(signs @ differences) >= threshold))
+            remaining -= batch
+        p_value = (count_extreme + 1) / (n_permutations + 1)
 
-    # Vectorized bootstrap in bounded chunks to cap memory on large n_bootstrap
-    chunk_size = 2000
-    count_extreme = 0
-    remaining = n_bootstrap
-    abs_observed = abs(observed_diff)
-    while remaining > 0:
-        batch = min(chunk_size, remaining)
-        indices = rng.integers(0, n, size=(batch, n))
-        batch_means = np.mean(centered_diffs[indices], axis=1)
-        count_extreme += int(np.sum(np.abs(batch_means) >= abs_observed))
-        remaining -= batch
-
-    p_value = float((count_extreme + 1) / (n_bootstrap + 1))
-    is_significant = bool(p_value < 0.05)
-
-    return p_value, is_significant
+    return PairedTestResult(n_pairs, p_value, p_value < SIGNIFICANCE_LEVEL, exact)
 
 
 def calculate_bootstrap_ci_for_metrics(
@@ -163,80 +189,3 @@ def calculate_bootstrap_ci_for_metrics(
                 }
 
     return ci_results
-
-
-def compare_models_with_significance(
-    results_a: dict[str, Any],
-    results_b: dict[str, Any],
-    model_a_name: str = "Model A",
-    model_b_name: str = "Model B",
-    k_values: tuple[int, ...] = (1, 3, 5, 10),
-    n_bootstrap: int = 10000,
-) -> dict[str, Any]:
-    """
-    Compare two models using paired bootstrap significance tests.
-
-    Args:
-        results_a: Benchmark results for model A
-        results_b: Benchmark results for model B
-        model_a_name: Display name for model A
-        model_b_name: Display name for model B
-        k_values: K values to compare
-        n_bootstrap: Number of bootstrap samples for significance tests
-
-    Returns:
-        Dictionary with comparison results and significance tests
-    """
-    comparisons: dict[str, dict[str, Any]] = {}
-
-    # MRR comparison
-    if (
-        "mrr_dense" in results_a
-        and results_a["mrr_dense"]
-        and "mrr_dense" in results_b
-        and results_b["mrr_dense"]
-    ):
-        p_value, significant = paired_bootstrap_test(
-            results_a["mrr_dense"], results_b["mrr_dense"], n_bootstrap
-        )
-        diff = float(np.mean(results_a["mrr_dense"]) - np.mean(results_b["mrr_dense"]))
-        comparisons["mrr_dense"] = {
-            "diff": diff,
-            "p_value": p_value,
-            "significant": significant,
-        }
-
-    # K-dependent metrics
-    metric_types = [
-        "hit_rate",
-        "max_ont_similarity",
-        "ndcg",
-        "recall",
-        "precision",
-        "map",
-    ]
-
-    for metric_type in metric_types:
-        for k in k_values:
-            key = f"{metric_type}_dense@{k}"
-            if (
-                key in results_a
-                and results_a[key]
-                and key in results_b
-                and results_b[key]
-            ):
-                p_value, significant = paired_bootstrap_test(
-                    results_a[key], results_b[key], n_bootstrap
-                )
-                diff = float(np.mean(results_a[key]) - np.mean(results_b[key]))
-                comparisons[key] = {
-                    "diff": diff,
-                    "p_value": p_value,
-                    "significant": significant,
-                }
-
-    return {
-        "model_a": model_a_name,
-        "model_b": model_b_name,
-        "comparisons": comparisons,
-    }

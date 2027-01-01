@@ -10,10 +10,21 @@ from phentrieve.text_processing.assertion_detection import (
     Direction,
     KeywordAssertionDetector,
     TriggerCategory,
+    get_spacy_model,
     parse_context_rules,
 )
 
 pytestmark = pytest.mark.unit
+
+
+def _dependency_detector(language: str) -> DependencyAssertionDetector:
+    """Without its spaCy model the detector never negates, whatever the text.
+
+    The English and German models are regular dependencies, so a missing one is a
+    broken installation and not a reason to skip.
+    """
+    assert get_spacy_model(language) is not None, f"no spaCy model for {language}"
+    return DependencyAssertionDetector(language=language)
 
 
 class TestKeywordAssertionDetector:
@@ -71,10 +82,7 @@ class TestDependencyAssertionDetector:
     @pytest.fixture(autouse=True)
     def setup(self):
         """Set up test fixtures."""
-        try:
-            self.detector = DependencyAssertionDetector(language="en")
-        except Exception:
-            pytest.skip("Required spaCy model not available")
+        self.detector = _dependency_detector("en")
 
     def test_negation_detection(self):
         """Test detection of negation using dependency parsing."""
@@ -116,20 +124,14 @@ class TestDependencyAssertionDetector:
                     f"No normality concepts found for '{text}'"
                 )
 
-    def test_multilingual_support(self):
+    @pytest.mark.parametrize(
+        ("lang", "text"),
+        [("en", "Patient has no fever"), ("de", "Patient hat kein Fieber")],
+    )
+    def test_multilingual_support(self, lang, text):
         """Test detection in different languages."""
-        languages = {
-            "en": "Patient has no fever",
-            "de": "Patient hat kein Fieber",
-        }
-
-        for lang, text in languages.items():
-            try:
-                detector = DependencyAssertionDetector(language=lang)
-                status, details = detector.detect(text)
-                assert status == AssertionStatus.NEGATED
-            except Exception:
-                pytest.skip(f"spaCy model for {lang} not available")
+        status, _details = _dependency_detector(lang).detect(text)
+        assert status == AssertionStatus.NEGATED
 
 
 class TestCombinedAssertionDetector:
@@ -144,9 +146,6 @@ class TestCombinedAssertionDetector:
         """Test that dependency parser is preferred when available."""
         text = "Patient does not have seizures"
         status, details = self.detector.detect(text)
-
-        if not details["dependency_parser"]:
-            pytest.skip("Dependency parser not available")
 
         assert status == AssertionStatus.NEGATED
         assert details["dependency_parser"] is True

@@ -281,7 +281,7 @@ tests/data/en/raghpo_paper/
 - `--test-cases-csv PATH` - Path to `Test_Cases.csv` (required unless `--download-source` is used)
 - `--download-source` - Download the released workbook and `Test_Cases.csv` into a local cache when not available locally
 - `--download-dir PATH` - Cache directory for downloaded RAG-HPO source files (default: `tests/data/en/raghpo_paper/source`)
-- `--hpo-terms PATH` - Path to `data/hpo_core_data/hpo_terms.tsv` (optional if `--hpo-json` is supplied)
+- `--hpo-terms PATH` - Tab-separated file with the columns `id` and `name` (optional if `--hpo-json` is supplied; see [HPO terms file](#hpo-terms-file))
 - `--output PATH` - Output directory for converted files (required)
 - `--dataset {CSC,GSC,all}` - Dataset subset to convert (default: all)
 - `--normalize-obsolete-ids` - Replace obsolete released HPO IDs with current ontology replacements
@@ -466,7 +466,8 @@ make test-all
 
 Analyze how closely HPO term embeddings preserve the ontology graph structure.
 The script loads HPO embeddings from the existing ChromaDB index, caches them as
-`.npy` files, computes ontology fidelity metrics, and writes CSV/JSON/plot
+`.npy` files in `ontology_fidelity_cache/` next to the index directory (rebuilding
+the index invalidates the cache), computes ontology fidelity metrics, and writes CSV/JSON/plot
 artifacts for research review.
 
 **Prerequisites:**
@@ -557,7 +558,18 @@ phentrieve data prepare
 
 # Verify
 ls data/hpo_core_data/
-# Should show: hpo_terms.tsv and other files
+# Should show: hpo_terms.tsv (see "HPO terms file")
+```
+
+#### HPO terms file
+
+`phentrieve data prepare` does not write an `hpo_terms.tsv`; it stores the terms in
+`hpo_data.db`. Export the file for the converters with:
+
+```bash
+mkdir -p data/hpo_core_data
+sqlite3 -header -separator $'\t' data/hpo_data.db \
+    "SELECT id, label AS name FROM hpo_terms" > data/hpo_core_data/hpo_terms.tsv
 ```
 
 **Permission errors:**

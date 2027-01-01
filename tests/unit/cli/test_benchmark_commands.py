@@ -355,7 +355,7 @@ def test_benchmark_llm_command_accepts_phenobert_directory(tmp_path, monkeypatch
     assert "LLM benchmark complete" in result.stdout
 
 
-def test_benchmark_llm_defaults_to_genereviews_dataset(tmp_path, monkeypatch):
+def test_benchmark_llm_names_no_dataset_by_default(tmp_path, monkeypatch):
     runner = CliRunner()
     test_file = tmp_path / "cases.json"
     test_file.write_text("[]", encoding="utf-8")
@@ -388,7 +388,8 @@ def test_benchmark_llm_defaults_to_genereviews_dataset(tmp_path, monkeypatch):
     )
 
     assert result.exit_code == 0
-    assert captured["dataset"] == "GeneReviews"
+    # The runner derives it from the input: only corpora get a projection.
+    assert captured["dataset"] is None
 
 
 def test_benchmark_cli_passes_provider_to_runner(tmp_path, monkeypatch) -> None:

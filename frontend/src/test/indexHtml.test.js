@@ -30,6 +30,11 @@ describe('frontend index.html head tags', () => {
       /map \$http_x_forwarded_proto \$forwarded_proto\s*\{[\s\S]*?https\s+https;[\s\S]*?http\s+http;[\s\S]*?default\s+\$scheme;/
     );
     expect(nginxConf).not.toContain('proxy_redirect http:// https://;');
-    expect(nginxConf.match(/proxy_redirect http:\/\/ \$forwarded_proto:\/\/;/g)).toHaveLength(4);
+    // Every proxied location needs the allowlisted redirect.
+    const proxied = nginxConf.match(/^\s*proxy_pass /gm);
+    expect(proxied.length).toBeGreaterThan(0);
+    expect(nginxConf.match(/proxy_redirect http:\/\/ \$forwarded_proto:\/\/;/g)).toHaveLength(
+      proxied.length
+    );
   });
 });

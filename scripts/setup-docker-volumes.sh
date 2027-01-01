@@ -46,13 +46,20 @@ echo ""
 echo "Creating directories..."
 mkdir -p "${DATA_DIR}/indexes"
 mkdir -p "${HF_CACHE_DIR}"
+# Absolute paths: `docker run -v` treats a relative one as a volume name
+DATA_DIR="$(cd "${DATA_DIR}" && pwd)"
+HF_CACHE_DIR="$(cd "${HF_CACHE_DIR}" && pwd)"
 echo "✓ Directories created"
 echo ""
+
+# The API also creates files next to indexes/ (user and quota databases, data updates), so
+# the data directory itself must be writable. Its other contents are left as they are.
 
 # Function to fix permissions using Docker container
 fix_permissions_with_docker() {
     echo "Using Docker container to fix permissions..."
-    if docker run --rm -v "$(pwd)/${DATA_DIR}:/data" alpine:3.20 sh -c 'chmod -R 777 /data/indexes /data/hf_cache 2>/dev/null || true' 2>/dev/null; then
+    if docker run --rm -v "${DATA_DIR}:/data" -v "${HF_CACHE_DIR}:/cache" alpine:3.20 \
+        sh -c 'chmod 777 /data && chmod -R 777 /data/indexes /cache'; then
         echo -e "${GREEN}✓ Permissions set via Docker${NC}"
         return 0
     else
@@ -64,6 +71,9 @@ fix_permissions_with_docker() {
 # Function to fix permissions with sudo
 fix_permissions_with_sudo() {
     echo "Setting ownership to UID ${PHENTRIEVE_UID}:${PHENTRIEVE_GID}..."
+    # The group of the user who called sudo keeps access for local development
+    chown "${PHENTRIEVE_UID}:${SUDO_GID:-${PHENTRIEVE_GID}}" "${DATA_DIR}"
+    chmod 775 "${DATA_DIR}"
     chown -R "${PHENTRIEVE_UID}:${PHENTRIEVE_GID}" "${DATA_DIR}/indexes"
     chown -R "${PHENTRIEVE_UID}:${PHENTRIEVE_GID}" "${HF_CACHE_DIR}"
     # Also set world-writable for dual-access in development
@@ -74,7 +84,8 @@ fix_permissions_with_sudo() {
 # Function to fix permissions with chmod only (no root needed)
 fix_permissions_with_chmod() {
     echo "Setting world-writable permissions for dual-access..."
-    if chmod -R 777 "${DATA_DIR}/indexes" "${HF_CACHE_DIR}" 2>/dev/null; then
+    if chmod 777 "${DATA_DIR}" 2>/dev/null &&
+        chmod -R 777 "${DATA_DIR}/indexes" "${HF_CACHE_DIR}" 2>/dev/null; then
         echo -e "${GREEN}✓ Permissions set with chmod${NC}"
         return 0
     else
@@ -90,7 +101,7 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
     echo ""
 
     # Check if running as root or with sudo
-    if [ "$EUID" -eq 0 ]; then
+    if [ "$(id -u)" -eq 0 ]; then
         echo -e "${CYAN}Running as root - using sudo method${NC}"
         fix_permissions_with_sudo
     else
@@ -108,10 +119,11 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
             echo -e "${RED}⚠️  Permission fix failed${NC}"
             echo ""
             echo "Please run with sudo:"
-            echo "  ${YELLOW}sudo $0${NC}"
+            echo -e "  ${YELLOW}sudo $0${NC}"
             echo ""
             echo "Or manually fix permissions:"
-            echo "  sudo chmod -R 777 ${DATA_DIR}/indexes ${HF_CACHE_DIR}"
+            echo "  sudo chown ${PHENTRIEVE_UID} ${DATA_DIR}"
+            echo "  sudo chown -R ${PHENTRIEVE_UID} ${DATA_DIR}/indexes ${HF_CACHE_DIR}"
             echo ""
             exit 1
         fi
@@ -119,6 +131,7 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
 
     echo ""
     echo "Directories configured:"
+    echo "  - ${DATA_DIR}"
     echo "  - ${DATA_DIR}/indexes"
     echo "  - ${HF_CACHE_DIR}"
 
@@ -140,10 +153,11 @@ else
     echo -e "${YELLOW}⚠️  Warning: Unknown platform${NC}"
     echo ""
     echo "You may need to manually set permissions on:"
+    echo "  - ${DATA_DIR}"
     echo "  - ${DATA_DIR}/indexes"
     echo "  - ${HF_CACHE_DIR}"
     echo ""
-    echo "Try: chmod -R 777 ${DATA_DIR}/indexes ${HF_CACHE_DIR}"
+    echo "Try: chmod 777 ${DATA_DIR} && chmod -R 777 ${DATA_DIR}/indexes ${HF_CACHE_DIR}"
 fi
 
 echo ""
@@ -151,15 +165,13 @@ echo "========================================"
 echo "Next Steps"
 echo "========================================"
 echo ""
-echo "1. Configure environment variables in .env file:"
-echo "   export PHENTRIEVE_HOST_DATA_DIR=${DATA_DIR}"
-echo "   export PHENTRIEVE_HOST_HF_CACHE_DIR=${HF_CACHE_DIR}"
-echo ""
-echo "2. Start Phentrieve with Docker Compose:"
-echo "   docker-compose up"
-echo ""
-echo "3. Access the services:"
-echo "   - API:      http://localhost:8000"
-echo "   - API Docs: http://localhost:8000/docs"
+echo "Local use (always uses ./data):"
+echo "   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d"
 echo "   - Frontend: http://localhost:8080"
+echo "   - API:      http://localhost:8001"
+echo "   - API Docs: http://localhost:8001/api/v1/docs"
+echo ""
+echo "Server behind Nginx Proxy Manager: set these in .env.docker, then run ./setup_phentrieve.sh:"
+echo "   PHENTRIEVE_HOST_DATA_DIR=${DATA_DIR}"
+echo "   PHENTRIEVE_HOST_HF_CACHE_DIR=${HF_CACHE_DIR}"
 echo ""

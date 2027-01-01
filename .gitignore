@@ -26,6 +26,8 @@ ENV/
 phentrieve/data/
 data/hf_cache/
 data/indexes/
+# Previous indexes kept by `phentrieve data download`
+data/indexes.previous-*/
 data/hpo_terms/
 data/hpo_core_data/
 data/disease_index/
@@ -43,6 +45,12 @@ data/*.db-wal
 
 # Data bundle manifest (downloaded from releases)
 data/manifest.json
+
+# Written next to the manifest by bundle installation and verification
+data/.bundle_*
+
+# Embedding cache of the ontology-fidelity analysis
+data/ontology_fidelity_cache/
 
 # ChromaDB database files
 *.sqlite3

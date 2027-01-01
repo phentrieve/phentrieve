@@ -11,6 +11,7 @@ from phentrieve.assertion_vocab import (
     NEGATED,
     NORMAL,
     UNCERTAIN,
+    UNKNOWN,
     canonicalize_assertion,
 )
 from phentrieve.disease_matching import scorer
@@ -252,7 +253,8 @@ def _resolve_profile(
                 excluded_order.append(t)
                 uncertain_not_scored.pop(t, None)
             continue
-        if assertion == UNCERTAIN and not include_uncertain:
+        # An unreadable assertion is never scored as present, whatever the flag.
+        if assertion == UNKNOWN or (assertion == UNCERTAIN and not include_uncertain):
             if (
                 t not in present
                 and t not in excluded_set

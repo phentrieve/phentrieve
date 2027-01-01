@@ -8,8 +8,10 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
+from phentrieve.benchmark.comparability import comparability_problems
 from phentrieve.benchmark.extraction_benchmark import (
     ExtractionBenchmark,
     ExtractionConfig,
@@ -23,7 +25,10 @@ from phentrieve.config import (
     DEFAULT_MULTI_VECTOR,
 )
 from phentrieve.evaluation.extraction_metrics import ExtractionResult, _doc_metrics
-from phentrieve.evaluation.statistics import paired_bootstrap_test
+from phentrieve.evaluation.statistics import (
+    MIN_PAIRED_OBSERVATIONS,
+    paired_permutation_test,
+)
 
 app = typer.Typer(
     help="Document-level HPO extraction benchmarking against gold annotations."
@@ -167,6 +172,11 @@ def run(
         ontology_semantic_floor=ontology_semantic_floor,
         ontology_similarity_formula=ontology_similarity_formula,
     )
+    try:
+        config.validate()
+    except ValueError as e:
+        console.print(f"[red]Error: {escape(str(e))}[/red]")
+        raise typer.Exit(1) from e
 
     dataset_name = dataset if test_path.is_dir() else test_path.stem
     run_layout = create_run_layout(
@@ -177,6 +187,7 @@ def run(
         run_id=run_id,
         exact_run_id=run_id is not None,
         overwrite=overwrite,
+        reset_existing=False,
     )
 
     # Initialize benchmark
@@ -191,7 +202,7 @@ def run(
                 run_layout=run_layout,
             )
         except Exception as e:
-            console.print(f"[red]Error running benchmark: {e}[/red]")
+            console.print(f"[red]Error running benchmark: {escape(str(e))}[/red]")
             if verbose:
                 import traceback
 
@@ -200,6 +211,13 @@ def run(
 
     # Display results
     _display_results(metrics, averaging=config.averaging)
+    summary = json.loads(run_layout.summary_path.read_text(encoding="utf-8"))
+    if summary["failed_documents"]:
+        console.print(
+            f"[yellow]Extraction failed for {summary['failed_documents']} of "
+            f"{summary['num_documents']} documents. They are scored as if nothing "
+            "was found; see 'error' in cases.jsonl.[/yellow]"
+        )
     console.print(f"\n[green]Results saved to {run_layout.run_dir}[/green]")
 
 
@@ -233,13 +251,51 @@ def _regressions(
     return out
 
 
+def _require_comparable(
+    first: dict[str, Any],
+    second: dict[str, Any],
+    *,
+    names: tuple[str, str],
+    allow_incomparable: bool,
+) -> list[str]:
+    """Exit with code 2 unless both runs are comparable or the user overrides it."""
+    problems = comparability_problems(first, second, names=names)
+    if not problems:
+        return problems
+    color = "yellow" if allow_incomparable else "red"
+    console.print(f"[{color}]NOT COMPARABLE[/{color}]")
+    for problem in problems:
+        console.print(f"  {problem}", markup=False)
+    if not allow_incomparable:
+        console.print(
+            "Regenerate the results with the same version, dataset and settings, or "
+            "pass --allow-incomparable to compare them anyway."
+        )
+        raise typer.Exit(2)
+    console.print(
+        "[yellow]Continuing because of --allow-incomparable; differences below may "
+        "not reflect quality.[/yellow]"
+    )
+    return problems
+
+
 @app.command(name="assert-no-regression")
 def assert_no_regression(
     baseline: Path = typer.Option(..., help="Baseline extraction_summary.json"),
     candidate: Path = typer.Option(..., help="Candidate extraction_summary.json"),
     tolerance: float = typer.Option(0.0, help="Allowed absolute drop per metric"),
+    allow_incomparable: bool = typer.Option(
+        False,
+        "--allow-incomparable",
+        help="Gate even if the summaries differ in scoring contract, dataset or "
+        "assertion scoring, or predate these fields. A scoring mode mismatch is "
+        "always refused.",
+    ),
 ):
-    """Exit non-zero if the candidate regresses any gated metric vs the baseline."""
+    """Exit non-zero if the candidate regresses any gated metric vs the baseline.
+
+    Exit code 1 means a regression, 2 that the summaries are not comparable.
+    """
     base = json.loads(baseline.read_text())
     cand = json.loads(candidate.read_text())
     # Refuse to gate across scoring modes (e.g. present-only candidate vs strict
@@ -264,6 +320,12 @@ def assert_no_regression(
             f"candidate={cand_mode!r} -- regenerate one in the other's mode."
         )
         raise typer.Exit(2)
+    _require_comparable(
+        base,
+        cand,
+        names=("baseline", "candidate"),
+        allow_incomparable=allow_incomparable,
+    )
     regressions = _regressions(base, cand, tolerance)
     if regressions:
         console.print("[red]REGRESSION[/red]")
@@ -278,11 +340,18 @@ def compare(
     result1: Path = typer.Argument(..., help="First extraction_results.json file"),
     result2: Path = typer.Argument(..., help="Second extraction_results.json file"),
     output_file: Path | None = typer.Option(None, help="Save comparison to JSON"),
+    allow_incomparable: bool = typer.Option(
+        False,
+        "--allow-incomparable",
+        help="Compare even if the results differ in scoring contract, scoring mode, "
+        "dataset or assertion scoring, or predate these fields.",
+    ),
 ):
     """Compare two extraction benchmark results.
 
-    Shows side-by-side metrics comparison and paired bootstrap significance
-    on per-document metrics.
+    Shows side-by-side metrics comparison and a paired permutation test on
+    per-document metrics. Results with different scoring rules or datasets are
+    refused with exit code 2.
     """
     console.print("[bold cyan]Comparing benchmark results[/bold cyan]")
 
@@ -296,6 +365,12 @@ def compare(
     # Load results
     r1 = _load_results(result1)
     r2 = _load_results(result2)
+    problems = _require_comparable(
+        _scoring_fields(r1),
+        _scoring_fields(r2),
+        names=("result 1", "result 2"),
+        allow_incomparable=allow_incomparable,
+    )
 
     # Create comparison table
     table = Table(title="Extraction Benchmark Comparison")
@@ -319,13 +394,14 @@ def compare(
 
     console.print(table)
 
-    # Statistical significance test (paired bootstrap on per-document metrics)
+    # Statistical significance test on per-document metrics
+    significance: dict[str, dict[str, Any]] = {}
     if r1.get("results") and r2.get("results"):
-        _test_significance(r1, r2)
+        significance = _test_significance(r1, r2)
 
     # Save if requested
     if output_file:
-        _save_comparison(r1, r2, output_file)
+        _save_comparison(r1, r2, output_file, significance, problems)
         console.print(f"[green]Comparison saved to {output_file}[/green]")
 
 
@@ -365,7 +441,8 @@ def report(
         output_file.write_text(report_content)
         console.print(f"[green]Report saved to {output_file}[/green]")
     else:
-        console.print(report_content)
+        # Not console.print: it would wrap lines and interpret [brackets].
+        typer.echo(report_content)
 
 
 def _display_results(metrics, averaging: str = "micro"):
@@ -430,70 +507,103 @@ def _load_results(result_file: Path) -> dict[str, Any]:
         return json.load(f)  # type: ignore[no-any-return]
 
 
+def _scoring_fields(results: dict[str, Any]) -> dict[str, Any]:
+    """Return the comparability fields of an ``extraction_results.json`` payload."""
+    metadata = results.get("metadata", {})
+    config = metadata.get("config", {})
+    return {
+        # Files from before the scoring block only record these two.
+        "scoring_mode": config.get("scoring_mode"),
+        "include_assertions": config.get("include_assertions"),
+        **metadata.get("scoring", {}),
+    }
+
+
 def _load_all_results(results_dir: Path) -> list:
     """Load all result files from directory."""
     results = []
-    for file_path in results_dir.glob("**/extraction_results.json"):
+    for file_path in sorted(results_dir.glob("**/extraction_results.json")):
         with open(file_path) as f:
             results.append(json.load(f))
     return results
 
 
+def _paired_documents(
+    r1: dict[str, Any], r2: dict[str, Any]
+) -> tuple[list[tuple[ExtractionResult, ExtractionResult]], str | None]:
+    """Pair both runs' documents, or say why the per-document scores do not pair."""
+    runs: list[dict[str, ExtractionResult]] = []
+    for name, run_results in (("result 1", r1), ("result 2", r2)):
+        items = run_results.get("results", [])
+        documents = {
+            str(item["doc_id"]): ExtractionResult(
+                doc_id=str(item["doc_id"]),
+                predicted=[(str(h), str(a)) for h, a in item.get("predicted", [])],
+                gold=[(str(h), str(a)) for h, a in item.get("gold", [])],
+                complete=item.get("complete", True),
+            )
+            for item in items
+        }
+        if len(documents) != len(items):
+            return [], f"document IDs repeat in {name}"
+        runs.append(documents)
+    docs1, docs2 = runs
+    if docs1.keys() != docs2.keys():
+        shared = len(docs1.keys() & docs2.keys())
+        return [], (
+            f"the runs cover different documents ({len(docs1)} and {len(docs2)}, "
+            f"{shared} shared)"
+        )
+    pairs = [(docs1[doc_id], docs2[doc_id]) for doc_id in docs1]
+    if any(set(first.gold) != set(second.gold) for first, second in pairs):
+        return [], "the runs were scored against different gold terms"
+    return pairs, None
+
+
 def _test_significance(
     r1: dict[str, Any], r2: dict[str, Any]
 ) -> dict[str, dict[str, Any]]:
-    """Test statistical significance between two runs using paired bootstrap on per-document scores."""
-    console.print("\n[bold]Statistical Significance (Paired Bootstrap Test)[/bold]")
+    """Run a paired permutation test on the per-document scores of two runs."""
+    console.print("\n[bold]Statistical Significance (Paired Permutation Test)[/bold]")
 
-    docs1 = {str(item["doc_id"]): item for item in r1.get("results", [])}
-    docs2 = {str(item["doc_id"]): item for item in r2.get("results", [])}
-    common_ids = [doc_id for doc_id in docs1 if doc_id in docs2]
-    if not common_ids:
-        console.print("  No common documents to compare.")
+    pairs, reason = _paired_documents(r1, r2)
+    if reason is not None:
+        console.print(f"  Not tested: {reason}.")
         return {}
 
-    per_doc_1: dict[str, list[float]] = {"precision": [], "recall": [], "f1": []}
-    per_doc_2: dict[str, list[float]] = {"precision": [], "recall": [], "f1": []}
-    for doc_id in common_ids:
-        item1, item2 = docs1[doc_id], docs2[doc_id]
-        p1, rec1, f1_1, _ = _doc_metrics(
-            ExtractionResult(
-                doc_id=doc_id,
-                predicted=[(str(h), str(a)) for h, a in item1.get("predicted", [])],
-                gold=[(str(h), str(a)) for h, a in item1.get("gold", [])],
-            )
-        )
-        p2, rec2, f1_2, _ = _doc_metrics(
-            ExtractionResult(
-                doc_id=doc_id,
-                predicted=[(str(h), str(a)) for h, a in item2.get("predicted", [])],
-                gold=[(str(h), str(a)) for h, a in item2.get("gold", [])],
-            )
-        )
-        per_doc_1["precision"].append(p1)
-        per_doc_1["recall"].append(rec1)
-        per_doc_1["f1"].append(f1_1)
-        per_doc_2["precision"].append(p2)
-        per_doc_2["recall"].append(rec2)
-        per_doc_2["f1"].append(f1_2)
-
+    scores1 = [_doc_metrics(first) for first, _ in pairs]
+    scores2 = [_doc_metrics(second) for _, second in pairs]
     significance_results: dict[str, dict[str, Any]] = {}
-    for metric in ["precision", "recall", "f1"]:
-        p_value, is_significant = paired_bootstrap_test(
-            per_doc_1[metric], per_doc_2[metric]
+    for column, metric in enumerate(["precision", "recall", "f1"]):
+        outcome = paired_permutation_test(
+            [score[column] for score in scores1],
+            [score[column] for score in scores2],
         )
         significance_results[metric] = {
-            "p_value": p_value,
-            "significant": is_significant,
+            "p_value": outcome.p_value,
+            "significant": outcome.significant,
+            "num_documents": outcome.n_pairs,
         }
-        status = "significant (p < 0.05)" if is_significant else "NOT significant"
-        console.print(f"  {metric}: p={p_value:.4f} - {status}")
+        if outcome.p_value is None:
+            console.print(
+                f"  {metric}: insufficient data ({outcome.n_pairs} documents, "
+                f"at least {MIN_PAIRED_OBSERVATIONS} needed)"
+            )
+            continue
+        status = "significant (p < 0.05)" if outcome.significant else "NOT significant"
+        console.print(f"  {metric}: p={outcome.p_value:.4f} - {status}")
     return significance_results
 
 
-def _save_comparison(r1: dict, r2: dict, output_file: Path):
+def _save_comparison(
+    r1: dict,
+    r2: dict,
+    output_file: Path,
+    significance: dict[str, dict[str, Any]],
+    comparability_problems: list[str],
+) -> None:
     """Save comparison results to file."""
-    comparison = {
+    comparison: dict[str, Any] = {
         "result1": {
             "model": r1.get("metadata", {}).get("model", "unknown"),
             "metrics": r1.get("corpus_metrics", {}),
@@ -503,6 +613,8 @@ def _save_comparison(r1: dict, r2: dict, output_file: Path):
             "metrics": r2.get("corpus_metrics", {}),
         },
         "differences": {},
+        "significance": significance,
+        "comparability_problems": comparability_problems,
     }
 
     # Calculate differences

@@ -4,13 +4,24 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from phentrieve.benchmark.comparability import SCORING_CONTRACT
 from phentrieve.benchmark.extraction_cli import _regressions, app
 
 runner = CliRunner()
 
 
 def _write_summary(path: Path, **fields: object) -> Path:
-    base = {"micro_f1": 0.80, "micro_precision": 0.80, "micro_recall": 0.80}
+    base = {
+        "micro_f1": 0.80,
+        "micro_precision": 0.80,
+        "micro_recall": 0.80,
+        "scoring_contract": SCORING_CONTRACT,
+        "include_assertions": True,
+        "dataset_sha256": "d" * 64,
+        "gold_sha256": "e" * 64,
+        "num_documents": 9,
+        "failed_documents": 0,
+    }
     base.update(fields)
     path.write_text(json.dumps(base))
     return path

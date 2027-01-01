@@ -12,10 +12,13 @@ phentrieve <command> <subcommand> [options]
 
 ## Global Options
 
+Placed directly after `phentrieve`, before the command:
+
+*   `--version`: Show version information and exit
+*   `--show-resolved-config`: Print the option values of `query` and `text` commands with their sources to stderr before running
+
 Available for all commands:
 
-*   `--debug`: Enable verbose logging for debugging purposes
-*   `--version`: Show version information and exit
 *   `--help`: Show help message for any command
 
 ## Profiles
@@ -32,8 +35,12 @@ for the full guide.
 # Download and process HPO data
 phentrieve data prepare
 
-# Clean all data directories (use with caution)
-phentrieve data clean
+# Or install published data with a vector index
+phentrieve data list-bundles
+phentrieve data download
+
+# Show what is installed
+phentrieve data status
 ```
 
 ### Index Management
@@ -45,9 +52,21 @@ phentrieve index build --model-name "FremyCompany/BioLORD-2023-M"
 # Build indexes for all supported models
 phentrieve index build --all-models
 
-# Clean indexes (removes all vector stores)
-phentrieve index clean
+# Build a single-vector index instead of the default multi-vector index
+phentrieve index build --no-multi-vector
+
+# Replace an existing index
+phentrieve index build --recreate
 ```
+
+Indexes are stored in `<data directory>/indexes` unless `PHENTRIEVE_INDEX_DIR` or
+`index_dir` in `phentrieve.yaml` names another directory. Earlier versions used
+`~/.phentrieve/hpo_chroma_index`; indexes there are still found, with a warning.
+
+`phentrieve data download` installs a multi-vector bundle if one is published for the
+model. It stops if that would delete the index of another model in the data directory; pass
+`--force` to replace it. If only the other index type of the same model is replaced, the
+previous indexes are moved to `indexes.previous-<time>` in the data directory.
 
 ### Interactive Querying
 
@@ -58,20 +77,18 @@ The query command allows you to find HPO terms that match a given text:
 phentrieve query --interactive
 
 # Query with specific text
-phentrieve query --text "The patient shows microcephaly and seizures"
+phentrieve query "The patient shows microcephaly and seizures"
 ```
 
 #### Query Options
 
-- `--text`: Text to process (if not provided, runs in interactive mode)
 - `--similarity-threshold`: Minimum similarity score (0-1) to show results (default: 0.3)
-- `--num-results`: Maximum number of results to display (default: 5)
+- `--num-results`: Maximum number of results to display (default: 10)
 - `--model-name`: Embedding model to use (default: "FremyCompany/BioLORD-2023-M")
 - `--profile`, `-P`: Apply a named profile from `phentrieve.yaml`. See [Configuration Profiles](./configuration-profiles.md).
-- `--show-resolved-config`: Print resolved option values with source labels to stderr before running.
 
 For interactive mode (`phentrieve query --interactive`), the same `--profile`
-and `--show-resolved-config` flags apply. The built-in `interactive` profile
+option applies. The built-in `interactive` profile
 is auto-selected by `phentrieve text interactive` when no `--profile` is
 given; pass `--profile default` to swap to strict thresholds.
 
@@ -90,8 +107,7 @@ phentrieve text process "..." --strategy sliding_window_punct_conj_cleaned
 phentrieve text process "..." --output-format json_lines
 
 # Process from file and save to file
-phentrieve text process --input-file notes.txt --output-file results.jsonl \
-  --output-format json_lines
+phentrieve text process --input-file notes.txt --output-format json_lines > results.jsonl
 
 # Override sliding window parameters for fine-tuning
 phentrieve text process "..." \
@@ -122,19 +138,24 @@ phentrieve text process "..." \
 
 Example JSON Lines output:
 ```json
-{"chunk_index":0,"chunk_text":"Patient has arachnodactyly","assertion":"affirmed","matches":[{"hpo_id":"HP:0001166","label":"Arachnodactyly","score":0.89}]}
-{"chunk_index":1,"chunk_text":"no scoliosis","assertion":"negated","matches":[{"hpo_id":"HP:0002650","label":"Scoliosis","score":0.92}]}
+{"id":"HP:0002650","name":"Scoliosis","score":0.99,"confidence":0.99,"assertion_status":"negated","chunks":[1],"rank":1}
+{"id":"HP:0001166","name":"Arachnodactyly","score":0.94,"confidence":0.94,"assertion_status":"affirmed","chunks":[0],"rank":2}
+{"chunk_results":[{"chunk_idx":0,"chunk_text":"Patient has arachnodactyly","matches":[{"id":"HP:0001166","name":"Arachnodactyly","score":0.94,"assertion_status":"affirmed"}]}]}
 ```
+
+There is one line per HPO term found in the text (shortened here), then a line with the
+matches of each chunk under `chunk_results`. Earlier versions named that key
+`aggregated_hpo_terms`. Findings about other people follow on lines of their own under
+`family_history_findings` and `other_person_findings`.
 
 #### Text Processing Options
 
 - `--min-confidence`: Minimum similarity score threshold (0.0-1.0, default: 0.3)
 - `--top-term-per-chunk`: Return only the highest-scoring HPO term per chunk (boolean)
 - `--strategy`: Chunking strategy (see above)
-- `--language`: Text language for accurate processing (en, de, es, fr, nl)
+- `--language`: Text language (en, de, es, fr, nl). Default: detected, see [Precedence](./configuration-profiles.md#precedence)
 - `--output-format`: Output format (json_lines, rich_json_summary, csv_hpo_list)
 - `--profile`, `-P`: Apply a named profile from `phentrieve.yaml`. See [Configuration Profiles](./configuration-profiles.md).
-- `--show-resolved-config`: Print resolved option values with source labels to stderr before running.
 
 **Adaptive Re-Chunking Flags** (opt-in; see [Adaptive Re-Chunking](./adaptive-rechunking.md)):
 
@@ -158,7 +179,6 @@ encoder-calibration warning, cost envelope, and worked examples.
 
 **Advanced Options**:
 - `--input-file`, `-i`: Read text from file instead of argument
-- `--output-file`, `-f`: Save results to file instead of stdout
 
 ### HPO Term Similarity
 
@@ -171,7 +191,7 @@ phentrieve similarity calculate HP:0001250 HP:0001251 --formula hybrid
 
 #### Similarity Options
 
-- `--formula`: Similarity formula to use (hybrid, resnik, lin, jc, ic)
+- `--formula`: Similarity formula to use (`hybrid` or `simple_resnik_like`)
 
 ### Benchmarking
 
@@ -189,8 +209,9 @@ phentrieve benchmark run --model-name "FremyCompany/BioLORD-2023-M"
 
 - `--model-name`: Model to benchmark
 - `--test-file`: Path to test cases file
-- `--output-dir`: Directory to save benchmark results
-- `--gpu`: Use GPU acceleration if available
+- `--results-dir`: Directory to save benchmark results
+- `--no-multi-vector`: Benchmark the single-vector index
+- `--cpu`: Do not use the GPU, which is used automatically if available
 
 ## Getting Help
 
@@ -206,8 +227,7 @@ phentrieve text process --help
 
 Phentrieve's behavior can be configured through environment variables:
 
-- `PHENTRIEVE_DATA_DIR`: Base directory for all Phentrieve data
-- `PHENTRIEVE_HPO_DATA_DIR`: Directory for HPO data files
+- `PHENTRIEVE_DATA_ROOT_DIR`: Base directory for all Phentrieve data
+- `PHENTRIEVE_DATA_DIR`: Directory of the HPO database
 - `PHENTRIEVE_INDEX_DIR`: Directory for vector indexes
 - `PHENTRIEVE_RESULTS_DIR`: Directory for benchmark results
-- `PHENTRIEVE_TRANSLATIONS_DIR`: Directory for translation files (if used)

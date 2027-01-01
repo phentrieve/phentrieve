@@ -90,7 +90,7 @@ def test_at_most_max_depth_child_retrieval_calls(
         min_chunk_chars=5,
     )
 
-    # ``run_adaptive_rechunking`` may re-aggregate via
+    # ``run_adaptive_rechunking`` rebuilds the matches via
     # ``orchestrate_hpo_extraction`` which is patched away by injecting
     # precomputed raws; we still want to be sure no other retrieval calls
     # leak through.
@@ -103,8 +103,6 @@ def test_at_most_max_depth_child_retrieval_calls(
         config=config,
         num_results_per_chunk=10,
         chunk_retrieval_threshold=0.7,
-        min_confidence_for_aggregated=0.0,
-        include_details=False,
     )
 
     child_retrieval_calls = (

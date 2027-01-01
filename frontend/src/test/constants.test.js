@@ -16,7 +16,7 @@ import {
   SCORE_LOW,
   SCORE_ANIMATION_TRIGGER,
 } from '../constants/defaults';
-import { HPO_TERM_URL, GITHUB_REPO_URL, PHENTRIEVE_PRODUCTION_URL } from '../constants/urls';
+import { HPO_TERM_URL, GITHUB_REPO_URL } from '../constants/urls';
 
 describe('constants/defaults', () => {
   it('exports numeric query defaults', () => {
@@ -54,9 +54,5 @@ describe('constants/urls', () => {
   it('GITHUB_REPO_URL is a valid URL', () => {
     expect(GITHUB_REPO_URL).toContain('github.com');
     expect(GITHUB_REPO_URL).toContain('phentrieve');
-  });
-
-  it('PHENTRIEVE_PRODUCTION_URL is a valid URL', () => {
-    expect(PHENTRIEVE_PRODUCTION_URL).toContain('https://');
   });
 });

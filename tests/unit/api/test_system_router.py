@@ -63,13 +63,14 @@ def test_version_endpoint_returns_valid_semver():
     assert len(parts) >= 2  # At least MAJOR.MINOR
 
 
-def test_health_endpoint_performance():
-    """Test that health endpoint responds quickly."""
-    import time
+def test_health_endpoint_needs_no_model_and_no_database(monkeypatch):
+    """Liveness must stay quick while a model loads or data is being replaced."""
 
-    start = time.time()
-    response = client.get("/api/v1/system/health")
-    duration = time.time() - start
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("health check used a model or a database")
 
-    assert response.status_code == 200
-    assert duration < 1.0  # Should respond in less than 1 second
+    monkeypatch.setattr("phentrieve.embeddings.load_embedding_model", _forbidden)
+    monkeypatch.setattr("api.dependencies.load_embedding_model", _forbidden)
+    monkeypatch.setattr("sqlite3.connect", _forbidden)
+
+    assert client.get("/api/v1/system/health").status_code == 200

@@ -272,15 +272,12 @@ export function useQueryInterfaceController({
       });
 
       if (useTextProcessMode) {
-        const extractModifiers = Boolean(
-          textProcessOptions?.extractModifiers ?? state.extractModifiers?.value ?? false
-        );
         const textProcessPayload = {
           text: currentQuery,
           extractionBackend: textProcessOptions.extractionBackend,
           llmModel: textProcessOptions.llmModel,
           llmMode: textProcessOptions.llmMode,
-          ...(textProcessOptions.extractionBackend === 'llm' && extractModifiers
+          ...(textProcessOptions.extractionBackend === 'llm' && textProcessOptions.extractModifiers
             ? { extractModifiers: true }
             : {}),
           language: state.selectedLanguage.value,

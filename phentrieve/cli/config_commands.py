@@ -3,8 +3,7 @@
 Implements list-profiles, show, validate, and path subcommands per Spec A's
 "Subcommand surface" section. These commands let users inspect which profiles
 are defined, view the resolved YAML for a given profile, validate the
-profiles section against the Profile schema, and discover which
-phentrieve.yaml file is in effect.
+settings and profiles, and discover which phentrieve.yaml file is in effect.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from phentrieve.profiles import (
     merged_profiles,
 )
 from phentrieve.utils import (
+    get_config_check,
     get_config_file_path,
     get_config_paths,
     load_user_config,
@@ -28,7 +28,7 @@ from phentrieve.utils import (
 
 config_app = typer.Typer(
     name="config",
-    help="Inspect and validate phentrieve.yaml configuration profiles.",
+    help="Inspect and validate phentrieve.yaml configuration.",
     no_args_is_help=True,
 )
 
@@ -119,22 +119,21 @@ def _format_validation_error(name: str, err: ValidationError) -> str:
 
 
 @config_app.command("validate")
-def validate_cmd() -> None:
-    """Validate phentrieve.yaml's `profiles:` section against the Profile schema.
+def validate_cmd(
+    strict: bool = typer.Option(
+        False, "--strict", help="Also fail on warnings such as unknown settings."
+    ),
+) -> None:
+    """Validate every setting and profile in phentrieve.yaml.
 
-    Exits non-zero with a per-profile error summary if any entry is invalid;
-    otherwise prints OK.
+    Exits non-zero with an error summary if a value is invalid; otherwise prints
+    OK. Unknown or removed settings are reported as warnings.
     """
     _clear_config_caches()
-    raw = _load_yaml_config()
-    profiles_raw = raw.get("profiles", {})
-    errors: list[str] = []
+    check = get_config_check()
+    errors = list(check.errors)
 
-    if not isinstance(profiles_raw, dict):
-        typer.echo("phentrieve.yaml `profiles:` section is not a mapping.", err=True)
-        raise typer.Exit(code=1)
-
-    for name, data in profiles_raw.items():
+    for name, data in check.data.get("profiles", {}).items():
         if not isinstance(data, dict):
             errors.append(f"{name}: not a mapping")
             continue
@@ -143,9 +142,11 @@ def validate_cmd() -> None:
         except ValidationError as e:
             errors.append(_format_validation_error(name, e))
 
-    if errors:
-        for line in errors:
-            typer.echo(line, err=True)
+    for line in check.warnings:
+        typer.echo(f"Warning: {line}", err=True)
+    for line in errors:
+        typer.echo(line, err=True)
+    if errors or (strict and check.warnings):
         raise typer.Exit(code=1)
 
     typer.echo("OK")

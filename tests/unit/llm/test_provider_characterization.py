@@ -111,16 +111,13 @@ def test_ollama_structured_prompt_request_shape_and_usage(monkeypatch) -> None:
     assert provider.last_finish_reason == "stop"
 
 
-def test_tool_executor_caps_query_results_and_normalizes_retriever_output() -> None:
+def test_tool_executor_normalizes_retriever_output() -> None:
     retriever = FakeRetriever()
-    executor = ToolExecutor(retriever=retriever, max_num_results=2, multi_vector=False)
+    executor = ToolExecutor(retriever=retriever, multi_vector=False)
 
-    result = executor.execute(
-        "query_hpo_terms",
-        {"query": "seizures", "num_results": 10},
-    )
+    result = executor.query_hpo_terms(query="seizures", num_results=3)
 
-    assert retriever.calls == [("seizures", 2)]
+    assert retriever.calls == [("seizures", 3)]
     assert result == [{"hpo_id": "HP:0001250", "term_name": "Seizure", "score": 0.95}]
 
 

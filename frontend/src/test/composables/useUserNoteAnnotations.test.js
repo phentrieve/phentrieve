@@ -30,6 +30,38 @@ describe('useUserNoteAnnotations', () => {
     });
   });
 
+  it.each([
+    ['The painting hangs in the hall. Pain since May.', 'Pain', 'Pain'],
+    ['Schmerzpain, dann pain.', 'Pain', 'pain'],
+    ['Über den épain hinaus: pain', 'pain', 'pain'],
+    ['Recurrent seizures in infancy.', 'Seizure', 'seizures'],
+    ['Seizure-like episodes.', 'Seizure', 'Seizure'],
+    ['Has muscle\nweakness.', 'Muscle weakness', 'muscle\nweakness'],
+    ['A painting.', 'Pain', null],
+  ])('matches a label in %j as a whole word', (note, label, expected) => {
+    const range = resolveMatchedTextRange(note, label, 0, note.length, { wholeWord: true });
+    expect(range && note.slice(range.start, range.end)).toBe(expected);
+    if (label === 'pain') expect(range.start).toBe(note.lastIndexOf('pain'));
+  });
+
+  it('checks the word boundary outside the searched range too', () => {
+    const note = 'A painting.';
+    expect(resolveMatchedTextRange(note, 'Pain', 0, 6, { wholeWord: true })).toBeNull();
+  });
+
+  it('does not highlight a term label inside an unrelated word', () => {
+    const [annotation] = seedAnnotationsFromResponse({
+      note: 'He enjoys painting. The pain is new.',
+      response: {
+        processed_chunks: [],
+        aggregated_hpo_terms: [
+          { hpo_id: 'HP:0012531', name: 'Pain', status: 'present', text_attributions: [] },
+        ],
+      },
+    });
+    expect(annotation.spans).toEqual([{ start: 24, end: 28, text: 'pain' }]);
+  });
+
   it('counts the words of the document summary', () => {
     expect(countDocumentWords('Patient had recurrent seizures.')).toBe(4);
     expect(countDocumentWords('   ')).toBe(0);

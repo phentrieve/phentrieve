@@ -35,6 +35,7 @@ module.exports = {
             /font-weight.*/, // Font weight utilities
             /-(leave|enter|appear)(|-(to|from|active))$/, // Vue transitions
             /^router-link(|-exact)-active$/,
+            /^ph-mark-slot-/, // Composed in utils/markColours.js
           ],
           deep: [
             /v-input[^$]*/, // All v-input variations

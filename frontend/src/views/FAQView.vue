@@ -8,7 +8,6 @@
         class="mb-4 align-self-start"
         :to="{ name: 'home' }"
         prepend-icon="mdi-arrow-left"
-        aria-label="Navigate back to home page"
       >
         {{ t('faq.backToHome') }}
       </v-btn>
@@ -36,19 +35,17 @@
             <v-text-field
               v-model="searchQuery"
               prepend-icon="mdi-magnify"
-              label="Search FAQs"
+              :label="t('faq.searchPlaceholder', { count: totalQuestions })"
               clearable
               density="compact"
               variant="outlined"
               hide-details
-              aria-label="Search frequently asked questions"
-              :placeholder="t('faq.searchPlaceholder', { count: totalQuestions })"
             />
           </v-card-text>
         </v-card>
 
         <!-- FAQ Categories -->
-        <v-card variant="outlined" role="region" aria-label="FAQ Categories">
+        <v-card variant="outlined" role="region" :aria-label="t('faq.pageTitle')">
           <v-expansion-panels variant="accordion">
             <v-expansion-panel
               v-for="category in filteredCategories"

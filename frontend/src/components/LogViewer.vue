@@ -5,7 +5,7 @@
     temporary
     width="600"
     style="z-index: 1600"
-    aria-label="Log viewer"
+    :aria-label="$t('logViewer.title')"
   >
     <v-toolbar density="compact" color="primary">
       <v-toolbar-title class="text-white d-flex align-center">
@@ -19,7 +19,7 @@
         icon="mdi-cog"
         variant="text"
         color="white"
-        aria-label="Configure logging"
+        :aria-label="$t('logViewer.config.title')"
         @click="showConfigDialog = true"
       />
       <v-btn
@@ -27,7 +27,7 @@
         variant="text"
         color="white"
         :disabled="!logStore.logs.length"
-        aria-label="Download logs"
+        :aria-label="$t('logViewer.downloadButton')"
         @click="downloadLogs"
       />
       <v-btn
@@ -35,14 +35,14 @@
         variant="text"
         color="white"
         :disabled="!logStore.logs.length"
-        aria-label="Clear all logs"
+        :aria-label="$t('logViewer.clearLogsButton')"
         @click="clearLogs"
       />
       <v-btn
         icon="mdi-close"
         variant="text"
         color="white"
-        aria-label="Close log viewer"
+        :aria-label="$t('logViewer.closeButton')"
         @click="logStore.setViewerVisibility(false)"
       />
     </v-toolbar>
@@ -53,7 +53,7 @@
           v-model="search"
           density="compact"
           variant="outlined"
-          label="Search logs"
+          :label="$t('logViewer.searchPlaceholder')"
           append-inner-icon="mdi-magnify"
           hide-details
           class="mb-2"
@@ -71,7 +71,7 @@
           :items="logLevels"
           density="compact"
           variant="outlined"
-          label="Log Levels"
+          :label="$t('logViewer.logLevels')"
           multiple
           chips
           hide-details
@@ -108,7 +108,7 @@
       </v-card-text>
     </v-card>
 
-    <div class="log-container" role="log" aria-label="Application logs">
+    <div class="log-container" role="log" :aria-label="$t('logViewer.title')">
       <template v-if="filteredLogs.length">
         <v-card
           v-for="(log, index) in filteredLogs"
@@ -117,7 +117,7 @@
           class="mb-2 mx-2"
           variant="outlined"
           role="article"
-          :aria-label="`${log.level} log from ${formatTimestamp(log.timestamp)}`"
+          :aria-label="`${log.level} ${formatTimestamp(log.timestamp)}`"
         >
           <v-card-text class="pa-2">
             <div class="d-flex align-center">
@@ -129,7 +129,7 @@
                 :color="getLogColor(log.level)"
                 class="ml-2"
                 label
-                :aria-label="`Log level: ${log.level}`"
+                :aria-label="`${$t('logViewer.level')}: ${log.level}`"
               >
                 {{ log.level }}
               </v-chip>
@@ -142,7 +142,7 @@
                 v-if="log.data"
                 class="mt-2 text-caption text-high-emphasis"
                 role="code"
-                aria-label="Log details"
+                :aria-label="$t('logViewer.details')"
                 >{{ JSON.stringify(log.data, null, 2) }}</pre>
             </v-expand-transition>
           </v-card-text>

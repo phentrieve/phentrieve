@@ -57,7 +57,7 @@ Assertion detection determines whether a phenotypic mention is affirmed, negated
 
 After deploying with Docker, the web interface is available at:
 
-- [http://localhost:8080](http://localhost:8080) when running locally
+- [http://localhost:8080](http://localhost:8080) when running locally with `docker-compose.dev.yml` (see [Local Docker](deployment/local-docker.md))
 - At your configured domain if using a production deployment with proper DNS configuration
 
 ### How do I update Phentrieve to a new version?
@@ -73,12 +73,13 @@ docker-compose down
 docker-compose up -d
 ```
 
-For pip installations:
+For installations from source:
 
 ```bash
-pip install --upgrade phentrieve
+git pull
+make install-dev
 ```
 
 ### Where is the data stored in Docker deployments?
 
-In Docker deployments, all data is stored in the directory specified by the `PHENTRIEVE_HOST_DATA_DIR` environment variable in your `.env.docker` file. This directory is mounted into the containers at `/app/data`.
+In Docker deployments, all data is stored in the directory specified by the `PHENTRIEVE_HOST_DATA_DIR` environment variable in your `.env.docker` file. This directory is mounted into the API container at `/phentrieve_data_mount`. With `docker-compose.dev.yml`, it is always `./data`.

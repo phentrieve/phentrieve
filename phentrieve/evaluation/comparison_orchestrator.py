@@ -35,13 +35,28 @@ def load_benchmark_summaries(summaries_dir: str) -> list[dict[str, Any]]:
     for file_path in summary_files:
         try:
             with open(file_path, encoding="utf-8") as f:
-                summaries.append(json.load(f))
+                summary = json.load(f)
+            if "status" not in summary:
+                summary.update(_status_from_manifest(file_path))
+            summaries.append(summary)
             logger.debug("Loaded summary from %s", file_path)
         except Exception as e:
             logger.error("Error loading summary file %s: %s", file_path, e)
 
     logger.info("Loaded %s benchmark summaries", len(summaries))
     return summaries
+
+
+def _status_from_manifest(summary_path: Path) -> dict[str, Any]:
+    """Return the run status that older summaries only recorded in the manifest."""
+    manifest_path = summary_path.parent / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return {
+        "status": manifest.get("status", "unknown"),
+        "failed_cases": manifest.get("counts", {}).get("failed"),
+    }
 
 
 def compare_benchmark_summaries(summaries: list[dict[str, Any]]) -> pd.DataFrame:
@@ -59,6 +74,9 @@ def compare_benchmark_summaries(summaries: list[dict[str, Any]]) -> pd.DataFrame
             "Dataset": summary.get("dataset_name", summary.get("test_file", "Unknown")),
             "Run ID": summary.get("run_id", "legacy"),
             "Test Cases": summary.get("num_test_cases", 0),
+            # Failed cases score 0.0, so an incomplete run looks like a bad model.
+            "Status": summary.get("status", "unknown"),
+            "Failed Cases": summary.get("failed_cases"),
             "MRR (Dense)": summary.get("mrr_dense", 0),
         }
 

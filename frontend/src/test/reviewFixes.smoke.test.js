@@ -12,11 +12,8 @@ import axios from 'axios';
 import en from '../locales/en.json';
 import de from '../locales/de.json';
 
-import {
-  isAffirmed,
-  normalizeAssertionStatus,
-  usePhenotypeCollection,
-} from '../composables/usePhenotypeCollection';
+import { usePhenotypeCollection } from '../composables/usePhenotypeCollection';
+import { isAffirmed, normalizeAssertionStatus } from '../utils/assertion';
 import {
   buildSegmentsFromAnnotations,
   computeSelectionOffsets,
@@ -519,7 +516,7 @@ describe('Review remediation smoke tests', () => {
       const wrapper = mount(QueryInterface, {
         global: {
           plugins: [pinia, vuetify, i18n],
-          stubs: { ResultsDisplay: true, ConversationSkeleton: true, 'v-navigation-drawer': true },
+          stubs: { ResultsDisplay: true, 'v-navigation-drawer': true },
           provide: {
             [routeLocationKey]: { query: {} },
             [routerKey]: { replace: vi.fn().mockResolvedValue(undefined) },
@@ -549,6 +546,21 @@ describe('Review remediation smoke tests', () => {
       expect(btn.attributes('aria-label')).toBe('Show details');
       await btn.trigger('click');
       expect(btn.attributes('aria-label')).toBe('Hide details');
+    });
+
+    it('shows labels and dates as they are, without HTML entities', () => {
+      const terms = "Cranial suture/fontanelle, doll's eye";
+      const key = 'queryInterface.phenotypeCollection.leftOutOfPhenopacket';
+      expect(i18nSingleton.global.t(key, { terms })).toContain(terms);
+    });
+
+    it('never passes parameters to messages rendered as HTML', () => {
+      // Parameters are not escaped, so they would be an injection there
+      Object.values(
+        import.meta.glob('../**/*.vue', { query: '?raw', import: 'default', eager: true })
+      )
+        .flatMap((source) => source.match(/v-html="[^"]*"/g) ?? [])
+        .forEach((binding) => expect(binding).toMatch(/^v-html="\$?t\((['`])[^,]*\1\)"$/));
     });
 
     it('lazily loads non-English locales via loadLocale', async () => {

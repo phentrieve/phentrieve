@@ -5,7 +5,10 @@ standard | full`, default `compact`).
 
 ## search_hpo_terms
 Map a short phenotype phrase to ranked HPO candidates by dense retrieval. Use for
-single phrases, not documents.
+single phrases, not documents. `query_assertion_status` tells whether the query
+itself is negated ("no seizures" still returns Seizure), and `query_experiencer`
+whether it is about the patient (`proband`), a relative (`family_history`) or both
+(`unknown`).
 `search_hpo_terms(text="muscle weakness", num_results=10)`
 
 ## extract_hpo_terms
@@ -27,7 +30,12 @@ Ontology semantic similarity between two HPO ids (`formula`: `hybrid` or
 
 ## export_phenopacket
 Serialize an annotation set to a GA4GH Phenopacket v2 JSON bundle. Hand it the
-`aggregated_hpo_terms` from an extract call.
+`aggregated_hpo_terms` from an extract call. `assertion` is `affirmed`, `negated`
+or `uncertain`, `experiencer` is `proband` (default), `family_history` or `other`;
+unrecognized values, unknown keys and contradictory fields are rejected. Leave
+`assertion` out for a plainly present finding: null or empty means not determined and
+is not exported. Uncertain findings and findings of anyone but the
+patient are not put in the packet; `_meta.dropped_phenotypes` lists them.
 `export_phenopacket(case_id="C1", phenotypes=[{"hpo_id": "HP:0001250", "label": "Seizure", "assertion": "affirmed"}])`
 
 ## chunk_text

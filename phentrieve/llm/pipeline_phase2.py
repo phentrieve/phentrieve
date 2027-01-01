@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from functools import cache
-from typing import Any
+from typing import Any, TypeAlias
 
 from phentrieve.llm.config import (
     NEGATED_ASSERTION,
     PRESENT_ASSERTION,
     UNCERTAIN_ASSERTION,
 )
+from phentrieve.llm.ontology_guard import merge_modifier_segments
 from phentrieve.llm.pipeline_phase1 import (
     UNIT_TOKEN_PATTERN,
     clean_text,
     experiencer_for_category,
     normalize_category,
+    normalize_phrase_text,
     tokenize,
 )
+from phentrieve.llm.pipeline_trace import sum_usage_dicts
 from phentrieve.llm.prompts.loader import (
     get_batch_mapping_prompt,
     get_batch_modifier_mapping_prompt,
@@ -30,10 +34,13 @@ from phentrieve.llm.types import (
     LLMPhenotype,
     LLMPhenotypeEvidence,
 )
-from phentrieve.llm.utils import parse_assertion, token_sort_similarity
-from phentrieve.modifier_models import ModifierSegment
+from phentrieve.llm.utils import parse_assertion
+from phentrieve.modifier_models import OntologyWarning
 
 DEFAULT_MAX_MODIFIER_CANDIDATES = 5
+
+# Minimum retrieval score to accept a candidate without the mapping model.
+LOCAL_MATCH_MIN_SCORE = 0.85
 
 CATEGORY_TO_ASSERTION = {
     "abnormal": PRESENT_ASSERTION,
@@ -143,7 +150,7 @@ def candidate_match_text(candidate: dict[str, Any]) -> str:
 
 
 def normalize_mapping_phrase_key(text: str) -> str:
-    return clean_text(text)
+    return normalize_phrase_text(text)
 
 
 def candidate_id_tuple(item: dict[str, Any]) -> tuple[str, ...]:
@@ -158,15 +165,32 @@ def candidate_id_tuple(item: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-def downstream_dedupe_key(
-    item: dict[str, Any],
-    *,
-    include_candidate_ids: bool,
-) -> tuple[str, str, tuple[str, ...]]:
+RetrievalKey: TypeAlias = tuple[str, str]
+MappingKey: TypeAlias = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+
+
+def retrieval_dedupe_key(item: dict[str, Any]) -> RetrievalKey:
+    """Key of items that share one candidate retrieval."""
     return (
         normalize_mapping_phrase_key(str(item.get("phrase", ""))),
         normalize_category(str(item.get("category", ""))),
-        candidate_id_tuple(item) if include_candidate_ids else (),
+    )
+
+
+def mapping_dedupe_key(item: dict[str, Any]) -> MappingKey:
+    """Key of items that share one mapping decision.
+
+    Includes the context the mapping prompt shows: the same words can name
+    different findings ("marked delay" under "Speech" and under "Motor").
+    """
+    context = item.get("grounded_context") or {}
+    return (
+        *retrieval_dedupe_key(item),
+        candidate_id_tuple(item),
+        (
+            normalize_grounded_text(context.get("primary_chunk_text")),
+            *map(normalize_grounded_text, context.get("neighbor_chunk_texts") or []),
+        ),
     )
 
 
@@ -427,23 +451,24 @@ def _run_bounded_mapping_prompt(
             raise
         first_usage = dict(getattr(provider, "last_usage", {}) or {})
         first_requests = int(getattr(provider, "last_request_count", 0) or 0)
-        response = provider.run_structured_prompt(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            response_model=response_model,
-            max_output_tokens=DEFAULT_PROVIDER_MAX_TOKENS,
-        )
-        second_usage = dict(getattr(provider, "last_usage", {}) or {})
-        merged_usage = {
-            key: int(first_usage.get(key, 0) or 0) + int(second_usage.get(key, 0) or 0)
-            for key in set(first_usage) | set(second_usage)
-        }
-        if hasattr(provider, "last_usage"):
-            provider.last_usage = merged_usage
-        if hasattr(provider, "last_request_count"):
-            provider.last_request_count = first_requests + int(
-                getattr(provider, "last_request_count", 0) or 0
+        try:
+            response = provider.run_structured_prompt(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                response_model=response_model,
+                max_output_tokens=DEFAULT_PROVIDER_MAX_TOKENS,
             )
+        finally:
+            # Also when the second call fails: both were paid for.
+            merged_usage = sum_usage_dicts(
+                first_usage, dict(getattr(provider, "last_usage", {}) or {})
+            )
+            if hasattr(provider, "last_usage"):
+                provider.last_usage = merged_usage
+            if hasattr(provider, "last_request_count"):
+                provider.last_request_count = first_requests + int(
+                    getattr(provider, "last_request_count", 0) or 0
+                )
         return response, merged_usage
 
 
@@ -741,17 +766,19 @@ def explicit_null_item_ids(
     }
 
 
-def _merge_modifier_segments_unique(
-    existing: list[ModifierSegment], incoming: list[ModifierSegment]
-) -> list[ModifierSegment]:
-    merged: list[ModifierSegment] = []
-    seen: set[tuple[int, int, str]] = set()
-    for segment in (*existing, *incoming):
-        key = (segment.start, segment.end, segment.text)
+def append_unique_warnings(
+    target: LLMPhenotype, warnings: Sequence[OntologyWarning]
+) -> None:
+    if not warnings:
+        return
+    seen = {
+        (warning.code, warning.term_id, warning.message) for warning in target.warnings
+    }
+    for warning in warnings:
+        key = (warning.code, warning.term_id, warning.message)
         if key not in seen:
             seen.add(key)
-            merged.append(segment)
-    return merged
+            target.warnings.append(warning.model_copy(deep=True))
 
 
 def _merge_term_evidence(target: LLMPhenotype, term: LLMPhenotype) -> None:
@@ -769,23 +796,14 @@ def _merge_term_evidence(target: LLMPhenotype, term: LLMPhenotype) -> None:
                 target.modifiers.append(incoming.model_copy(deep=True))
             else:
                 current = target.modifiers[existing_idx]
-                merged_segments = _merge_modifier_segments_unique(
+                merged_segments = merge_modifier_segments(
                     current.segments, incoming.segments
                 )
                 source = current.source or incoming.source
                 target.modifiers[existing_idx] = current.model_copy(
                     update={"segments": merged_segments, "source": source}
                 )
-    if term.warnings:
-        seen_warnings = {
-            (warning.code, warning.term_id, warning.message)
-            for warning in target.warnings
-        }
-        for warning in term.warnings:
-            key = (warning.code, warning.term_id, warning.message)
-            if key not in seen_warnings:
-                seen_warnings.add(key)
-                target.warnings.append(warning.model_copy(deep=True))
+    append_unique_warnings(target, term.warnings)
 
 
 def deduplicate_terms(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:
@@ -812,41 +830,65 @@ def deduplicate_terms(terms: list[LLMPhenotype]) -> list[LLMPhenotype]:
     return result
 
 
+# Word starts meaning "less of" in the languages with a retrieval vocabulary. A
+# phrase that lowers something must not be matched to the bare quantity: HPO
+# lists neutral synonyms ("Sweating") for the raised state (Hyperhidrosis).
+_DECREASE_WORD_PATTERN = re.compile(
+    r"^(?:"
+    r"decreas|reduc|diminish|lowered|low$|less$"  # en
+    r"|verminder|verringer|reduz|erniedrig|herabgesetzt|niedrig"  # de
+    r"|diminu|r[e\u00e9]dui|abaiss"  # fr
+    r"|disminu|baj[oa]s?$"  # es
+    r"|gereduceer|verlaag|afgenomen|laag$|lage$"  # nl
+    r")"
+)
+
+# Words without clinical meaning: "difficulty in walking" names "Difficulty walking".
+_FUNCTION_TOKENS = frozenset({"in", "of", "the"})
+
+
 def local_match(
     *,
     phrase: str,
     candidates: list[dict[str, Any]],
-    local_match_threshold: float,
 ) -> dict[str, Any] | None:
-    phrase_clean = clean_text(phrase)
-    phrase_tokens = tokenize(phrase)
+    """The candidate that ``phrase`` names literally, or ``None``.
+
+    Accepted without the mapping model are only candidates with the same words
+    as the phrase (in any order), or whose whole text stands in the phrase and that scored at
+    least ``LOCAL_MATCH_MIN_SCORE``. Spelling similarity is deliberately not
+    used: opposites and unrelated findings differ by one or two letters in every
+    language (hypo-/hyperkalemia, dysphagia/dysphasia, erhoeht/erniedrigt).
+    """
+    phrase_tokens = tokenize(phrase) - _FUNCTION_TOKENS
+    if not phrase_tokens:
+        return None
 
     for candidate in candidates:
-        match_tokens = tokenize(candidate_match_text(candidate))
-        if phrase_tokens and match_tokens and phrase_tokens == match_tokens:
-            return candidate
-
-    for candidate in candidates:
-        if clean_text(candidate_match_text(candidate)) == phrase_clean:
+        match_tokens = tokenize(candidate_match_text(candidate)) - _FUNCTION_TOKENS
+        if match_tokens == phrase_tokens:
             return candidate
 
     if len(phrase_tokens) > 1:
+        phrase_clean = clean_text(phrase)
         for candidate in candidates:
-            match_clean = clean_text(candidate_match_text(candidate))
-            if match_clean and re_search_word(match_clean, phrase_clean):
-                return candidate
-
-    best_candidate: dict[str, Any] | None = None
-    best_score = 0.0
-    for candidate in candidates:
-        score = token_sort_similarity(
-            phrase_clean, clean_text(candidate_match_text(candidate))
-        )
-        if score >= local_match_threshold and score > best_score:
-            best_candidate = candidate
-            best_score = score
-    return best_candidate
+            if float(candidate.get("score", 0.0) or 0.0) < LOCAL_MATCH_MIN_SCORE:
+                continue
+            match_text = candidate_match_text(candidate)
+            # Parentheses are kept: "Cysts (liver)" is not named by "renal cysts".
+            match_normalized = normalize_phrase_text(match_text)
+            if not match_normalized or not re_search_word(
+                match_normalized, phrase_clean
+            ):
+                continue
+            unmatched_tokens = phrase_tokens - tokenize(match_text)
+            if any(map(_DECREASE_WORD_PATTERN.match, unmatched_tokens)):
+                continue
+            return candidate
+    return None
 
 
 def re_search_word(needle: str, haystack: str) -> bool:
-    return bool(re.search(rf"\b{re.escape(needle)}\b", haystack))
+    # The substring test first: compiling one pattern per candidate dominated
+    # local matching and flushed the global ``re`` cache.
+    return needle in haystack and bool(re.search(rf"\b{re.escape(needle)}\b", haystack))

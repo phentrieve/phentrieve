@@ -14,6 +14,10 @@ on:
       - 'tests/**'
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
+  # Weekly rebuild and rescan, so :latest picks up Debian and Alpine security fixes even
+  # when nothing is merged.
+  schedule:
+    - cron: '0 3 * * 2'
   workflow_dispatch:
 
 # Prevent concurrent builds - API image takes 20+ minutes
@@ -29,6 +33,11 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME_API: ${{ github.repository }}/api
   IMAGE_NAME_FRONTEND: ${{ github.repository }}/frontend
+  # Rebuilds the OS package layers instead of replaying them from the registry cache. That
+  # cache is only rewritten after a passing scan, so a stale layer with a fixable CVE would
+  # block publishing for good. The scanned and the pushed build share the value (and the
+  # local builder cache), so the pushed layers are the scanned ones.
+  SECURITY_REFRESH: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   # Security: Lint Dockerfiles
@@ -70,20 +79,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
-        with:
-          # Remove Android SDK (~12GB), .NET (~2GB), Haskell (~6GB)
-          android: true
-          dotnet: true
-          haskell: true
-          # Remove large packages and docker images to free max space for ML image
-          large-packages: true
-          docker-images: true
-          swap-storage: true
-          # Keep tool cache for faster subsequent runs
-          tool-cache: false
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GitHub Container Registry
@@ -105,7 +100,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            # A scheduled rebuild must not replace the image that a commit tag stands for
+            type=sha,enable=${{ github.event_name != 'schedule' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build API image (scan before push)
@@ -127,7 +123,9 @@ jobs:
           # This embeds HPO data + vector indexes for instant cold starts
           build-args: |
             BUNDLE_URL=https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz
+            BUNDLE_SHA256=3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8
             BUILD_INDEXES=false
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       - name: Scan API image with Trivy
         id: trivy-api
@@ -136,18 +134,28 @@ jobs:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:${{ steps.meta.outputs.version }}
           format: 'sarif'
           output: 'trivy-api-results.sarif'
-          severity: 'CRITICAL,HIGH'
+          scanners: vuln
           ignore-unfixed: true
           trivyignores: .trivyignore
-          # Fail before push on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
-          exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('trivy-api-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-api-results.sarif'
           category: 'trivy-api'
+
+      # SARIF output ignores `severity`, so the report lists everything and the gate is a
+      # second scan, which also prints the findings to the log.
+      - name: Fail on fixable HIGH/CRITICAL findings in API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_API }}:${{ steps.meta.outputs.version }}
+          scanners: vuln
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '1'
 
       - name: Smoke-test API image (before push)
         env:
@@ -229,7 +237,9 @@ jobs:
           platforms: linux/amd64
           build-args: |
             BUNDLE_URL=https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1/phentrieve-data-v2026-09-01-biolord-multivec.tar.gz
+            BUNDLE_SHA256=3cb5d60a4726337cbfe91a5803822047ab31b1caee0a24248a3057a00f5fabe8
             BUILD_INDEXES=false
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on API image
@@ -254,7 +264,7 @@ jobs:
         # DKL-DI-0005 is emitted from the upstream python:slim base image apt layer.
 
       - name: Upload Dockle API results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-api.outcome == 'success' && hashFiles('dockle-api-results.sarif') != '' }}
         with:
           sarif_file: dockle-api-results.sarif
@@ -297,7 +307,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            # A scheduled rebuild must not replace the image that a commit tag stands for
+            type=sha,enable=${{ github.event_name != 'schedule' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build Frontend image (scan before push)
@@ -315,6 +326,7 @@ jobs:
           platforms: linux/amd64
           build-args: |
             VITE_API_URL=/api/v1
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       - name: Scan Frontend image with Trivy
         id: trivy-frontend
@@ -323,18 +335,28 @@ jobs:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:${{ steps.meta.outputs.version }}
           format: 'sarif'
           output: 'trivy-frontend-results.sarif'
-          severity: 'CRITICAL,HIGH'
+          scanners: vuln
           ignore-unfixed: true
           trivyignores: .trivyignore
-          # Fail before push on a fixable HIGH/CRITICAL finding; the SARIF still uploads.
-          exit-code: '1'
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('trivy-frontend-results.sarif') != '' }}
         with:
           sarif_file: 'trivy-frontend-results.sarif'
           category: 'trivy-frontend'
+
+      # SARIF output ignores `severity`, so the report lists everything and the gate is a
+      # second scan, which also prints the findings to the log.
+      - name: Fail on fixable HIGH/CRITICAL findings in Frontend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_FRONTEND }}:${{ steps.meta.outputs.version }}
+          scanners: vuln
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '1'
 
       - name: Smoke-test Frontend image (before push)
         env:
@@ -370,7 +392,10 @@ jobs:
 
           body="$(curl -fsS http://127.0.0.1:18080/)"
           printf '%s' "$body" | grep -qi '<!doctype html'
-          ! printf '%s' "$body" | grep -qi 'Welcome to nginx'
+          if printf '%s' "$body" | grep -qi 'Welcome to nginx'; then
+            echo "::error::nginx serves its default page"
+            exit 1
+          fi
           echo "Frontend read-only container smoke verified"
 
       - name: Push verified Frontend image & buildcache
@@ -386,6 +411,7 @@ jobs:
           platforms: linux/amd64
           build-args: |
             VITE_API_URL=/api/v1
+            SECURITY_REFRESH=${{ env.SECURITY_REFRESH }}
 
       # Dockle - CIS benchmark compliance checker
       - name: Run Dockle on Frontend image
@@ -399,7 +425,7 @@ jobs:
           exit-code: 0  # Don't fail build, just report
 
       - name: Upload Dockle Frontend results to GitHub Security
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && steps.build-frontend.outcome == 'success' && hashFiles('dockle-frontend-results.sarif') != '' }}
         with:
           sarif_file: dockle-frontend-results.sarif

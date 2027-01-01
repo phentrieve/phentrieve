@@ -28,6 +28,11 @@ pytestmark = pytest.mark.unit
 class TestBuildIndex:
     """Test build_index() command."""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_data_dir(self, tmp_path, monkeypatch):
+        """The command writes manifest.json into the configured data directory."""
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
+
     def test_builds_index_successfully_with_defaults(self, mocker):
         """Test successful index building with default parameters."""
         from phentrieve.cli.index_commands import build_index
@@ -47,7 +52,7 @@ class TestBuildIndex:
         # Assert
         mock_setup_logging.assert_called_once_with(debug=False)
         mock_echo.assert_called_once_with(
-            "Starting single-vector index building process"
+            "Starting multi-vector index building process"
         )
         mock_orchestrate.assert_called_once_with(
             model_name_arg=None,
@@ -57,7 +62,7 @@ class TestBuildIndex:
             device_override=None,
             recreate=False,
             debug=False,
-            multi_vector=False,
+            multi_vector=True,
             index_dir_override=None,
             data_dir_override=None,
         )
@@ -117,7 +122,7 @@ class TestBuildIndex:
             device_override=None,
             recreate=False,
             debug=False,
-            multi_vector=False,
+            multi_vector=True,
             index_dir_override=None,
             data_dir_override=None,
         )
@@ -257,7 +262,7 @@ class TestBuildIndex:
             device_override="cpu",
             recreate=True,
             debug=True,
-            multi_vector=False,
+            multi_vector=True,
             index_dir_override=None,
             data_dir_override=None,
         )
@@ -304,7 +309,7 @@ class TestBuildIndex:
 
         # Assert
         mock_echo.assert_called_once_with(
-            "Starting single-vector index building process"
+            "Starting multi-vector index building process"
         )
 
     def test_device_override_none_when_cpu_false(self, mocker):

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import functools
 import json
 import logging
 from pathlib import Path
@@ -44,12 +43,17 @@ SERVER_INSTRUCTIONS = (
 _MD_DIR = Path(__file__).parent / "resources_md"
 
 
-@functools.lru_cache(maxsize=1)
 def hpo_release_version() -> str:
-    """Best-effort HPO release version from the data bundle manifest.
+    """Best-effort HPO release version, or 'unknown'.
 
-    Cached for the process; returns 'unknown' if the manifest is unavailable.
+    The HPO database is what the tools answer from and what ``_meta.data_version``
+    reports, so it comes first; the data bundle's manifest is the fallback.
     """
+    from api.mcp.envelope import provenance
+
+    version = provenance().get("data_version")
+    if version:
+        return version
     try:
         from phentrieve.utils import get_default_data_dir
 

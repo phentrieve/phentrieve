@@ -275,6 +275,41 @@ class TestBackwardCompatibility:
         assert isinstance(config, list)
 
 
+class TestStageForms:
+    """Config files may shorten a stage; overrides must still reach it."""
+
+    @pytest.mark.parametrize(
+        "stage",
+        [
+            {"type": "sliding_window", "config": {"step_size_tokens": 2}},
+            {"type": "sliding_window"},
+            {"type": "sliding_window", "config": None},
+            {"type": "sliding_window_semantic", "config": {}},
+            "sliding_window",
+        ],
+    )
+    def test_override_reaches_every_form_of_a_window_stage(self, tmp_path, stage):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump({"chunking_pipeline": ["paragraph", stage]}), encoding="utf-8"
+        )
+
+        config = resolve_chunking_config(config_file=config_file, window_size=3)
+
+        assert config[0] == {"type": "paragraph", "config": {}}
+        assert config[1]["config"]["window_size_tokens"] == 3
+
+    @pytest.mark.parametrize("stage", [7, None, {"config": {}}, {"type": 3}])
+    def test_invalid_stage_is_reported(self, tmp_path, stage):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump({"chunking_pipeline": [stage]}), encoding="utf-8"
+        )
+
+        with pytest.raises(ChunkingConfigError, match="stage"):
+            resolve_chunking_config(config_file=config_file)
+
+
 class TestComplexScenarios:
     """Test complex real-world scenarios."""
 
@@ -332,8 +367,6 @@ class TestNeedsSemanticModel:
     @pytest.mark.parametrize(
         "chunk_type",
         [
-            "semantic",
-            "pre_chunk_semantic_grouper",
             "sliding_window_semantic",
             "sliding_window",
         ],
@@ -341,6 +374,11 @@ class TestNeedsSemanticModel:
     def test_semantic_stage_needs_model(self, chunk_type):
         config = [{"type": "paragraph"}, {"type": chunk_type, "config": {}}]
         assert needs_semantic_model(config) is True
+
+    @pytest.mark.parametrize("chunk_type", ["semantic", "pre_chunk_semantic_grouper"])
+    def test_types_without_a_chunker_load_no_model(self, chunk_type):
+        """The pipeline skips these stages, so a model would never be used."""
+        assert needs_semantic_model([{"type": chunk_type, "config": {}}]) is False
 
     def test_bare_type_names_are_accepted(self):
         assert needs_semantic_model(["paragraph", "sliding_window"]) is True

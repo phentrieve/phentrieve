@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,7 +46,9 @@ SLUG_TO_MODEL: dict[str, str] = {v: k for k, v in MODEL_SLUGS.items()}
 
 def get_model_slug(model_name: str) -> str:
     """
-    Get the short slug for a model name.
+    Get the short slug for a model name, as used in bundle file names.
+
+    Collection names use the longer ``phentrieve.utils.get_model_slug`` instead.
 
     Args:
         model_name: Full model name (e.g., "FremyCompany/BioLORD-2023-M")
@@ -71,6 +73,19 @@ def get_model_name(slug: str) -> str | None:
         Full model name or None if not found
     """
     return SLUG_TO_MODEL.get(slug)
+
+
+class BundleInstallError(ValueError):
+    """A bundle cannot be installed; the message tells the user what to do."""
+
+
+def _known_fields(cls: type, data: dict[str, Any]) -> dict[str, Any]:
+    """Drop keys added by later versions with the same major manifest version."""
+    names = {item.name for item in fields(cls)}
+    unknown = sorted(set(data) - names)
+    if unknown:
+        logger.info("Ignoring unknown manifest fields: %s", ", ".join(unknown))
+    return {key: value for key, value in data.items() if key in names}
 
 
 @dataclass
@@ -199,10 +214,20 @@ class BundleManifest:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BundleManifest:
         """Create manifest from dictionary."""
-        payload = dict(data)
+        version = str(data.get("manifest_version") or MANIFEST_VERSION)
+        if version.split(".")[0] != MANIFEST_VERSION.split(".")[0]:
+            raise BundleInstallError(
+                f"The data bundle uses manifest version {version}, but this version "
+                f"of Phentrieve reads version {MANIFEST_VERSION}. Update Phentrieve."
+            )
+        payload = _known_fields(cls, data)
         # Handle nested model dataclass
         model_data = payload.pop("model", None)
-        model = EmbeddingModelInfo(**model_data) if model_data else None
+        model = (
+            EmbeddingModelInfo(**_known_fields(EmbeddingModelInfo, model_data))
+            if model_data
+            else None
+        )
         return cls(model=model, **payload)
 
     @classmethod
@@ -234,35 +259,6 @@ class BundleManifest:
             return f"phentrieve-data-{self.hpo_version}-minimal.tar.gz"
         suffix = "-multivec" if self.model.multi_vector else ""
         return f"phentrieve-data-{self.hpo_version}-{self.model.slug}{suffix}.tar.gz"
-
-    def verify_checksum(self, file_path: Path, expected_key: str | None = None) -> bool:
-        """
-        Verify a file's checksum against stored value.
-
-        Args:
-            file_path: Path to file to verify
-            expected_key: Key in checksums dict (defaults to file name)
-
-        Returns:
-            True if checksum matches, False otherwise
-        """
-        key = expected_key or file_path.name
-        if key not in self.checksums:
-            logger.warning(f"No checksum stored for {key}")
-            return False
-
-        actual_hash = compute_file_checksum(file_path)
-        expected_hash = self.checksums[key]
-
-        if actual_hash != expected_hash:
-            logger.error(
-                f"Checksum mismatch for {key}: expected {expected_hash[:16]}..., "
-                f"got {actual_hash[:16]}..."
-            )
-            return False
-
-        logger.debug(f"Checksum verified for {key}")
-        return True
 
     def add_file_checksum(self, file_path: Path, key: str | None = None) -> str:
         """

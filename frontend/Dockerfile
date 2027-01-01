@@ -53,7 +53,7 @@ FROM nginxinc/nginx-unprivileged:${NGINX_VERSION} AS runtime
 ARG NGINX_APK_REPOSITORY=https://nginx.org/packages/alpine/v3.24/main
 ARG NGINX_SIGNING_KEY_URL=https://nginx.org/keys/nginx_signing.rsa.pub
 ARG NGINX_SIGNING_KEY_SHA256=ff7cf138acc09f2a5029300ab713fe6a1440605fca72e2bab76a4da9206fec87
-ARG NGINX_MIN_PATCHED=1.30.7
+ARG NGINX_MIN_PATCHED=1.30.9
 
 # Metadata labels (OCI standard)
 LABEL org.opencontainers.image.title="Phentrieve Frontend" \
@@ -64,12 +64,19 @@ LABEL org.opencontainers.image.title="Phentrieve Frontend" \
       org.opencontainers.image.documentation="https://github.com/phentrieve/phentrieve/blob/main/README.md" \
       org.opencontainers.image.authors="Bernt Popp <bernt.popp@gmail.com>"
 
+# CI sets this to a new value on every run, so the package layer below is rebuilt instead
+# of being replayed from the registry build cache. Without it, a CVE fixed in Alpine after
+# the layer was cached fails the image scan on every later build. Local builds keep the
+# default and the cached layer.
+ARG SECURITY_REFRESH=local
+
 # Remove default configs and apply security updates (need root temporarily)
 USER root
-RUN rm -f /etc/nginx/conf.d/*.conf.default && \
+RUN echo "Package refresh: ${SECURITY_REFRESH}" && \
+    rm -f /etc/nginx/conf.d/*.conf.default && \
     # Apply security updates to base image packages (addresses openssl CVE-2026-107494,
     # CVE-2026-124709 fixed in 3.5.10-r0 and busybox CVE-2026-140044 fixed in 1.37.0-r32).
-    # Pin minimum patched versions so warm BuildKit caches are busted and stale mirrors fail fast.
+    # Pin minimum patched versions so stale mirrors fail fast.
     apk update && apk upgrade --no-cache && \
     apk add --no-cache --upgrade \
         "busybox>=1.37.0-r32" \
@@ -79,7 +86,8 @@ RUN rm -f /etc/nginx/conf.d/*.conf.default && \
         "libssl3>=3.5.10-r0" && \
     # nginx comes from the nginx.org repo, which `apk upgrade` does not track, so the
     # base image's nginx stayed at 1.30.6 (CVE-2026-113425, -118899, -121810, -123007,
-    # -123633; fixed in 1.30.7). Upgrade it from nginx.org with its pinned signing key.
+    # -123633, fixed in 1.30.7; CVE-2026-137663, -141128, -141132, -141133, -141135,
+    # -141138, fixed in 1.30.9). Upgrade it from nginx.org with its pinned signing key.
     # The unprivileged nginx.conf is kept; apk writes the stock one as .apk-new.
     wget -qO /etc/apk/keys/nginx_signing.rsa.pub "${NGINX_SIGNING_KEY_URL}" && \
     echo "${NGINX_SIGNING_KEY_SHA256}  /etc/apk/keys/nginx_signing.rsa.pub" | sha256sum -c - && \

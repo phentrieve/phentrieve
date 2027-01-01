@@ -18,23 +18,24 @@ The easiest way to run Phentrieve is using the provided Docker configuration, wh
 git clone https://github.com/phentrieve/phentrieve.git
 cd phentrieve
 
-# Copy the environment template
-cp .env.docker.example .env.docker
+# Copy the environment template; Docker Compose reads .env
+cp .env.docker.template .env.docker
+ln -s .env.docker .env
 
-# Edit .env.docker to set your data directory
-# PHENTRIEVE_HOST_DATA_DIR=/absolute/path/to/your/data
-
-# Start the services
-docker-compose up -d
+# Start the services on this machine (frontend: port 8080, API: port 8001)
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
 
+On Linux, the data directory must be writable for the containers first; see
+[Local Docker](../deployment/local-docker.md).
+
 The Docker deployment includes:
-- **API Server**: FastAPI backend with automatic reloading
+- **API Server**: FastAPI backend, with HPO data and a vector index
 - **Frontend**: Vue 3 application served via Nginx
 - **Security Hardening**: Non-root users, read-only filesystems, dropped capabilities
 - **Resource Limits**: Memory and CPU constraints to prevent resource exhaustion
 
-See [Docker Deployment](../deployment/local-docker.md) for detailed configuration options.
+For servers behind a reverse proxy, see [Docker & NPM](../deployment/docker-npm.md).
 
 ## Method 2: Developer Installation (Local)
 
@@ -64,9 +65,8 @@ make install-dev
 ```
 
 This command runs `uv sync --all-extras`, installing:
-- Core package dependencies
-- API dependencies (FastAPI, ChromaDB, SQLite)
-- Text processing extras (spaCy models for multiple languages)
+- Core package dependencies, including ChromaDB and the English and German spaCy models
+- Optional extras (API, MCP server, LLM providers, benchmarks, and others)
 - Development tools (Ruff, mypy, pytest)
 
 ### 3. Verify Installation
@@ -78,7 +78,7 @@ uv run phentrieve --version
 
 You should see output like:
 ```
-Phentrieve version 0.1.0
+Phentrieve CLI version: X.Y.Z
 ```
 
 ## Alternative Installation Methods
@@ -93,10 +93,14 @@ fallback if needed:
 python -m venv venv
 
 # Install from source
-venv/bin/pip install -e ".[all]"  # Windows: venv\Scripts\pip install -e ".[all]"
+venv/bin/pip install -e .                 # Windows: venv\Scripts\pip install -e .
+venv/bin/pip install -e ".[api,mcp,llm]"  # with optional extras
 ```
 
-**Note**: This method is significantly slower and does not benefit from uv's advanced dependency resolution.
+Phentrieve is not published on PyPI. The available extras are listed under
+`[project.optional-dependencies]` in `pyproject.toml`.
+
+**Note**: This method is significantly slower and ignores the versions pinned in `uv.lock`.
 
 ## Next Steps
 
@@ -107,7 +111,7 @@ After successful installation:
 3. Review [Development Environment](../development/dev-environment.md) for contributing guidelines
 
 !!! note "GPU Acceleration"
-    Phentrieve supports GPU acceleration with CUDA for improved performance. If you have a compatible NVIDIA GPU, Phentrieve will automatically detect and use it. The Docker images include CUDA support when available.
+    Phentrieve supports GPU acceleration with CUDA for improved performance. If you have a compatible NVIDIA GPU, Phentrieve will automatically detect and use it. The Docker images run on the CPU only.
 
 !!! tip "Performance"
     Using `uv` for dependency management provides:

@@ -1,10 +1,19 @@
-"""Extraction metrics for document-level HPO extraction evaluation."""
+"""Extraction metrics for document-level HPO extraction evaluation.
+
+A document with no gold terms and no predictions is a correct result and scores
+precision = recall = F1 = 1.0 in every per-document metric (macro and weighted
+averages, significance tests), unless its extraction did not complete. Micro
+averages pool the counts of all documents, so such a document does not affect
+them; a corpus without any gold term or prediction has a micro score of 0.0.
+Changing these rules requires a new scoring contract, see
+``phentrieve.benchmark.comparability``.
+"""
 
 from __future__ import annotations
 
 import inspect
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from phentrieve.evaluation._extraction_types import ExtractionResult
@@ -34,8 +43,8 @@ def normalize_for_scoring(
             f"Unknown scoring mode: {mode!r} (expected strict|present-only)"
         )
     return [
-        ExtractionResult(
-            doc_id=r.doc_id,
+        replace(
+            r,
             predicted=[
                 (hid, "PRESENT") for hid, a in r.predicted if a in PROBAND_PRESENT
             ],
@@ -95,11 +104,19 @@ def _calculate_prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
     return precision, recall, f1
 
 
+def is_correct_silence(result: ExtractionResult) -> bool:
+    """Whether a fully processed document had nothing to find and reported nothing."""
+    return result.complete and not result.predicted and not result.gold
+
+
 def _doc_metrics(result: ExtractionResult) -> tuple[float, float, float, int]:
     """Calculate metrics for a single document.
 
     Returns: (precision, recall, f1, gold_count)
     """
+    if is_correct_silence(result):
+        return 1.0, 1.0, 1.0, 0
+
     pred_set = set(result.predicted)
     gold_set = set(result.gold)
 

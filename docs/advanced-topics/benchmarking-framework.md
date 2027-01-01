@@ -25,10 +25,10 @@ phentrieve benchmark run --model-name "FremyCompany/BioLORD-2023-M"
 phentrieve benchmark run --test-file path/to/test_cases.json
 
 # Set a custom output directory for results
-phentrieve benchmark run --output-dir path/to/results
+phentrieve benchmark run --results-dir path/to/results
 
-# Run benchmark with GPU acceleration
-phentrieve benchmark run --gpu
+# Run on the CPU even if a GPU is available
+phentrieve benchmark run --cpu
 ```
 
 ## Metrics
@@ -264,14 +264,17 @@ HP:0001250 "Seizure":
 ### Building Multi-Vector Indexes
 
 ```bash
-# Build multi-vector index
-phentrieve index build --multi-vector
+# Multi-vector index (default)
+phentrieve index build
 
-# Both indexes can coexist
-data/indexes/
-├── phentrieve_biolord_2023_m/       # Single-vector
-└── phentrieve_biolord_2023_m_multi/ # Multi-vector
+# Single-vector index: smaller, less accurate
+phentrieve index build --no-multi-vector
 ```
+
+Both indexes can coexist, as the collections `phentrieve_biolord_2023_m_multi` and
+`phentrieve_biolord_2023_m`. `index build`, `query`, `text process`, and `benchmark run`
+use multi-vector indexes by default; change `multi_vector.enabled` in `phentrieve.yaml`
+or pass `--no-multi-vector` to `index build`, `query`, and `benchmark run`.
 
 ### Aggregation Strategies
 
@@ -288,12 +291,11 @@ When querying multi-vector indexes, scores from different components must be agg
 ### Querying Multi-Vector Indexes
 
 ```bash
-# Query with multi-vector
-phentrieve query "seizures" --multi-vector
+# Query the default index (multi-vector)
+phentrieve query "seizures"
 
 # Specify aggregation strategy
-phentrieve query "seizures" --multi-vector \
-    --aggregation-strategy label_synonyms_max
+phentrieve query "seizures" --aggregation-strategy label_synonyms_max
 ```
 
 ### Benchmarking Multi-Vector Performance

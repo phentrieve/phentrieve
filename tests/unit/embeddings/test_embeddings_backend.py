@@ -11,6 +11,7 @@ from phentrieve.embeddings import (
     clear_model_registry,
     load_embedding_model,
 )
+from phentrieve.retrieval.model_policy import lookup_release_model_spec
 
 pytestmark = pytest.mark.unit
 
@@ -60,13 +61,18 @@ def test_non_torch_backend_passes_backend_and_skips_torch_only_steps(
         )
 
     assert loaded is mock_model
+    spec = lookup_release_model_spec("Alibaba-NLP/gte-multilingual-base")
+    assert spec is not None
+    inner_kwargs = {"code_revision": spec.code_revision}
+    if backend_name == "onnx":
+        inner_kwargs["provider"] = "CPUExecutionProvider"
     expected_kwargs: dict[str, object] = {
         "trust_remote_code": True,
         "device": "cpu",
         "backend": backend_name,
+        "revision": spec.revision,
+        "model_kwargs": inner_kwargs,
     }
-    if backend_name == "onnx":
-        expected_kwargs["model_kwargs"] = {"provider": "CPUExecutionProvider"}
     st.assert_called_once_with(
         "Alibaba-NLP/gte-multilingual-base",
         **expected_kwargs,

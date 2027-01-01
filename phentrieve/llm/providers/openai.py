@@ -18,6 +18,7 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TEMPERATURE,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
+from phentrieve.llm.pipeline_retry import LLMStructuredRefusalError
 from phentrieve.llm.providers.base import (
     LLMProvider,
     build_response_json_schema,
@@ -378,7 +379,9 @@ class OpenAIStructuredOutputProvider(LLMProvider):
     ) -> BaseModel:
         refusal = self._extract_refusal(response)
         if refusal is not None:
-            raise RuntimeError(f"OpenAI structured output refusal: {refusal}")
+            raise LLMStructuredRefusalError(
+                f"OpenAI structured output refusal: {refusal}"
+            )
         content = self._extract_text_content(response)
         if not content.strip():
             raise RuntimeError("OpenAI returned no structured response payload.")

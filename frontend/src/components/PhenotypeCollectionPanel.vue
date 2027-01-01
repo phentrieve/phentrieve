@@ -61,6 +61,9 @@
 
       <v-divider />
 
+      <!-- On small screens the open panel covers the one of the page -->
+      <StorageWarning v-if="$vuetify.display.smAndDown" />
+
       <v-list v-if="phenotypes.length > 0" class="pt-0">
         <v-list-subheader>
           {{
@@ -87,6 +90,15 @@
             >
               {{ assertionStatusLabel(phenotype.assertion_status) }}
             </v-chip>
+            <v-chip
+              v-if="phenotype.temporality === 'historical'"
+              size="x-small"
+              class="ml-1"
+              label
+              variant="outlined"
+            >
+              {{ $t('resultsDisplay.historical') }}
+            </v-chip>
           </v-list-item-title>
           <v-list-item-subtitle class="wrap-text">
             {{ phenotype.label }}
@@ -96,6 +108,7 @@
             :modifiers="phenotype.modifiers"
             class="mt-1"
           />
+          <ConflictNote :reports="phenotype.also_reported" class="mt-1" />
 
           <template #append>
             <v-tooltip
@@ -273,6 +286,17 @@
           >
             {{ $t('queryInterface.phenotypeCollection.exportPhenopacket') }}
           </v-btn>
+          <div
+            v-if="leftOutOfPhenopacket.length > 0"
+            class="text-caption mb-2"
+            data-testid="phenopacket-left-out"
+          >
+            {{
+              $t('queryInterface.phenotypeCollection.leftOutOfPhenopacket', {
+                terms: leftOutOfPhenopacket.join(', '),
+              })
+            }}
+          </div>
           <v-btn
             block
             variant="outlined"
@@ -335,18 +359,22 @@
 import { getActivePinia } from 'pinia';
 import DiseaseRankingPanel from './DiseaseRankingPanel.vue';
 import ModifierChips from './ModifierChips.vue';
+import ConflictNote from './ConflictNote.vue';
+import StorageWarning from './StorageWarning.vue';
 import {
   isAffirmed,
   isExcluded,
   normalizeAssertionStatus as normalizeStatus,
-} from '../composables/usePhenotypeCollection';
+} from '../utils/assertion';
 import { useDiseaseRankingStore } from '../stores/diseaseRanking';
 
 export default {
   name: 'PhenotypeCollectionPanel',
   components: {
+    StorageWarning,
     DiseaseRankingPanel,
     ModifierChips,
+    ConflictNote,
   },
   props: {
     phenotypes: { type: Array, default: () => [] },
@@ -383,6 +411,12 @@ export default {
     // Only affirmed terms belong in a bare ID list (read as "present" by tools like Exomiser)
     presentIds() {
       return this.phenotypes.filter((p) => isAffirmed(p.assertion_status)).map((p) => p.hpo_id);
+    },
+    // As in exportAsPhenopacket: a feature is either observed or excluded
+    leftOutOfPhenopacket() {
+      return this.phenotypes
+        .filter(({ assertion_status: s }) => !isAffirmed(s) && !isExcluded(s))
+        .map(({ label, hpo_id }) => label || hpo_id);
     },
   },
   watch: {

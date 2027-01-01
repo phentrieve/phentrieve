@@ -74,6 +74,7 @@ describe('FullTextResponseReceipt', () => {
           aggregated_hpo_terms: [],
           family_history_findings: [
             { hpo_id: 'HP:0001250', name: 'Seizure', status: 'negated', excluded: true },
+            { hpo_id: 'HP:0001251', name: 'Ataxia', status: 'uncertain' },
           ],
           other_person_findings: [
             {
@@ -91,6 +92,7 @@ describe('FullTextResponseReceipt', () => {
     const family = wrapper.get('[data-testid="full-text-related-findings-family"]');
     expect(family.text()).toContain('Seizure');
     expect(family.text()).toContain('Absent');
+    expect(family.text()).toMatch(/Ataxia.*Uncertain/s);
 
     const other = wrapper.get('[data-testid="full-text-related-findings-other"]');
     expect(other.text()).toContain('Hypothyroidism');

@@ -46,7 +46,8 @@ const i18n = createI18n({
   warnHtmlMessage: false, // Allow HTML in messages (e.g., for FAQ)
   missingWarn: import.meta.env.MODE !== 'production', // Show missing warnings only in dev
   fallbackWarn: import.meta.env.MODE !== 'production', // Show fallback warnings only in dev
-  escapeParameter: true, // Escape HTML in parameters for security
+  // No escapeParameter: Vue escapes text already, and escaping twice shows "suture&#x2F;fontanelle".
+  // Messages rendered with v-html must therefore not take parameters.
 });
 
 export async function loadLocale(code) {

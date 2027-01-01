@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 from collections import defaultdict, deque
 from datetime import UTC, date, datetime
@@ -30,6 +31,7 @@ from phentrieve.config import (
     HPO_BASE_URL,
     HPO_CHUNK_SIZE,
     HPO_DOWNLOAD_TIMEOUT,
+    HPO_VERSION,
 )
 from phentrieve.data_processing.hpo_database import HPODatabase
 from phentrieve.utils import (
@@ -473,47 +475,19 @@ def download_hpo_json(
         return False
 
 
-def load_hpo_json(
-    hpo_file_path: Path,
-    version: str | None = None,
-    expected_sha256: str | None = None,
-) -> dict | None:
-    """
-    Load the HPO JSON file, downloading if necessary.
-
-    Args:
-        hpo_file_path: Path to the HPO JSON file
-        version: HPO version to download if file doesn't exist.
-                 If None or "latest", fetches the latest version.
-        expected_sha256: Optional pinned digest required for a reproducible input.
-    """
+def load_hpo_json(hpo_file_path: Path) -> dict[str, Any] | None:
+    """Load the HPO JSON file, or return None if it cannot be read."""
     try:
-        if not os.path.exists(hpo_file_path):
-            logger.warning(
-                f"HPO JSON file not found at {hpo_file_path}. Attempting download."
-            )
-            if not download_hpo_json(
-                hpo_file_path,
-                version=version,
-                expected_sha256=expected_sha256,
-            ):
-                logger.error("Failed to download HPO JSON file.")
-                return None
-
-        if expected_sha256 is not None:
-            verify_hpo_json_sha256(hpo_file_path, expected_sha256)
         logger.info(f"Loading HPO JSON from {hpo_file_path}")
         with open(hpo_file_path, encoding="utf-8") as f:
             data = json.load(f)
         logger.info("HPO JSON file loaded successfully.")
         # Cast to dict to match return type annotation
         return dict(data) if isinstance(data, dict) else {}
-    except json.JSONDecodeError as e:
+    except ValueError as e:  # malformed JSON or not UTF-8
         logger.error(f"Error decoding HPO JSON file {hpo_file_path}: {e}")
         return None
-    except ValueError:
-        raise
-    except Exception as e:
+    except OSError as e:
         logger.error(f"Error loading HPO JSON file {hpo_file_path}: {e}")
         return None
 
@@ -1009,6 +983,108 @@ def _extract_term_aliases(
     return resolved
 
 
+def read_hpo_json_version(hpo_data: dict[str, Any]) -> str | None:
+    """Return the release tag recorded inside an hp.json, or None if absent.
+
+    Releases carry it as the graph's version IRI, e.g.
+    ``http://purl.obolibrary.org/obo/hp/releases/2025-11-24/hp.json``.
+    """
+    graphs = safe_get_list(hpo_data, "graphs")
+    if not graphs or not isinstance(graphs[0], dict):
+        return None
+    candidates = [safe_get_nested(graphs[0], "meta", "version", default="")]
+    candidates += [
+        prop.get("val", "")
+        for prop in safe_get_list(graphs[0], "meta", "basicPropertyValues")
+        if isinstance(prop, dict) and str(prop.get("pred", "")).endswith("versionInfo")
+    ]
+    for candidate in candidates:
+        match = re.search(r"\d{4}-\d{2}-\d{2}", str(candidate))
+        if match:
+            return f"v{match.group()}"
+    return None
+
+
+def _obtain_hpo_json(
+    hpo_file_path: Path,
+    requested_version: str | None,
+    force_download: bool,
+    expected_sha256: str | None,
+) -> tuple[dict[str, Any], str]:
+    """Return the HPO JSON content and the release it really is.
+
+    An installed file is used without network access unless another release is
+    requested explicitly. It is replaced only by a complete download.
+
+    Raises:
+        RuntimeError: If the wanted release cannot be determined or downloaded.
+        ValueError: If a file does not match ``expected_sha256``.
+    """
+    installed_version: str | None = None
+    if not force_download and hpo_file_path.exists():
+        hpo_data = load_hpo_json(hpo_file_path)
+        if not hpo_data:
+            raise RuntimeError(
+                f"{hpo_file_path} is not a readable HPO JSON file. "
+                "Use --force to download it again."
+            )
+        installed_version = read_hpo_json_version(hpo_data)
+        wants_latest = (requested_version or "").lower() == "latest"
+        if installed_version is None and (requested_version is None or wants_latest):
+            raise RuntimeError(
+                f"{hpo_file_path} does not say which HPO release it is. Pass "
+                "--hpo-version to name it, or --force to download a release."
+            )
+        if installed_version is None:
+            assert requested_version is not None
+            logger.warning(
+                "%s does not say which HPO release it is; recording it as %s.",
+                hpo_file_path,
+                requested_version,
+            )
+            wanted = version = requested_version
+        else:
+            version = installed_version
+            wanted = (
+                version
+                if requested_version is None
+                else resolve_hpo_version(requested_version)
+            )
+        if wanted.removeprefix("v") == version.removeprefix("v"):
+            if requested_version is None and HPO_VERSION.lower() not in (
+                "latest",
+                version,
+            ):
+                logger.warning(
+                    "Using the installed HPO release %s, but the configuration "
+                    "names %s. Use --force to download that one.",
+                    version,
+                    HPO_VERSION,
+                )
+            if expected_sha256 is not None:
+                verify_hpo_json_sha256(hpo_file_path, expected_sha256)
+            logger.info("Using existing HPO JSON: %s (%s)", hpo_file_path, version)
+            return hpo_data, version
+        logger.info("Replacing HPO %s with %s", version, wanted)
+    else:
+        wanted = resolve_hpo_version(requested_version or HPO_VERSION)
+
+    if not download_hpo_json(
+        hpo_file_path, version=wanted, expected_sha256=expected_sha256
+    ):
+        hint = (
+            f" The installed release {installed_version} was kept; leave out "
+            "--hpo-version to use it."
+            if installed_version
+            else ""
+        )
+        raise RuntimeError(f"Failed to download HPO {wanted}.{hint}")
+    downloaded = load_hpo_json(hpo_file_path)
+    if not downloaded:
+        raise RuntimeError(f"Failed to load HPO JSON from {hpo_file_path}")
+    return downloaded, wanted
+
+
 def prepare_hpo_data(
     force_update: bool = False,
     hpo_file_path: Path | None = None,
@@ -1026,8 +1102,9 @@ def prepare_hpo_data(
         db_path: Path to SQLite database file
         include_obsolete: If True, include obsolete terms (for analysis). Default False.
                          See Issue #133 for details on obsolete term filtering.
-        hpo_version: HPO version to download. If None or "latest", fetches the latest
-                    version from GitHub. Otherwise uses the specified version (e.g., "v2025-11-24").
+        hpo_version: HPO release to prepare (e.g., "v2025-11-24"), or "latest" for the
+                    newest one on GitHub. If None, an existing hp.json is used as it
+                    is, and a missing one is downloaded in the configured version.
         expected_sha256: Optional SHA-256 digest for the source hp.json. When set,
                          preparation rejects a file that differs from the release input.
 
@@ -1040,43 +1117,19 @@ def prepare_hpo_data(
     if db_path is None:
         return False, "db_path is required but was not provided", None
 
-    # Resolve HPO version early so we can use it throughout
+    # 1. Load the HPO JSON and find out which release it is
     try:
-        resolved_version = resolve_hpo_version(hpo_version)
-        logger.info(f"Using HPO version: {resolved_version}")
-    except RuntimeError as e:
-        return False, str(e), None
-
-    # 1. Download/Load HPO JSON
-    if force_update or not os.path.exists(hpo_file_path):
-        logger.info(
-            f"Force update or file missing. Downloading HPO JSON ({resolved_version}) to {hpo_file_path}..."
-        )
-        try:
-            downloaded = download_hpo_json(
-                hpo_file_path,
-                version=resolved_version,
-                expected_sha256=expected_sha256,
-            )
-        except ValueError as error:
-            return False, str(error), None
-        if not downloaded:
-            return False, f"Failed to download HPO JSON to {hpo_file_path}", None
-    else:
-        logger.info(f"Using existing HPO JSON: {hpo_file_path}")
-
-    try:
-        hpo_data = load_hpo_json(
+        hpo_data, resolved_version = _obtain_hpo_json(
             hpo_file_path,
-            version=resolved_version,
+            requested_version=hpo_version,
+            force_download=force_update,
             expected_sha256=expected_sha256,
         )
         hpo_source_sha256 = compute_file_sha256(hpo_file_path)
         hpo_release_date = get_hpo_release_date(resolved_version)
-    except ValueError as error:
+    except (RuntimeError, ValueError) as error:
         return False, str(error), None
-    if not hpo_data:
-        return False, f"Failed to load HPO JSON from {hpo_file_path}", None
+    logger.info(f"Using HPO version: {resolved_version}")
 
     # 2. Parse HPO JSON into structured graphs and node data
     # Filter obsolete terms by default (Issue #133)
@@ -1252,8 +1305,9 @@ def orchestrate_hpo_preparation(
         data_dir_override: Override default data directory
         include_obsolete: If True, include obsolete terms (for analysis). Default False.
                          See Issue #133 for details on obsolete term filtering.
-        hpo_version: HPO version to download. If None or "latest", fetches the latest
-                    version from GitHub. Otherwise uses the specified version (e.g., "v2025-11-24").
+        hpo_version: HPO release to prepare (e.g., "v2025-11-24"), or "latest" for the
+                    newest one on GitHub. If None, an existing hp.json is used as it
+                    is, and a missing one is downloaded in the configured version.
         expected_sha256: Optional SHA-256 digest for a pinned source hp.json.
 
     Returns:
@@ -1325,7 +1379,7 @@ if __name__ == "__main__":
         "--hpo-version",
         type=str,
         default=None,
-        help="HPO version to download (e.g., 'v2025-11-24'). Default: fetch latest from GitHub.",
+        help="HPO version to prepare (e.g., 'v2025-11-24'). Default: use an existing hp.json, else download the configured version.",
     )
     args = parser.parse_args()
 

@@ -75,12 +75,9 @@ def _resolve_hpo_db_path(db_path: str | None = None) -> str:
         Absolute path to HPO database file
     """
     if db_path is None:
-        # Try direct data directory first
-        if os.path.exists("data") and os.path.exists(f"data/{DEFAULT_HPO_DB_FILENAME}"):
-            db_path = f"data/{DEFAULT_HPO_DB_FILENAME}"
-        else:
-            data_dir = get_default_data_dir()
-            db_path = str(data_dir / DEFAULT_HPO_DB_FILENAME)
+        # Only the configured directory: the alias map, the index and the recorded
+        # HPO version come from there as well.
+        db_path = str(get_default_data_dir() / DEFAULT_HPO_DB_FILENAME)
 
     # Convert to absolute path for consistent cache keys
     return os.path.abspath(db_path)
@@ -671,37 +668,6 @@ def calculate_max_similarity(
         max_similarities.append(max_sim)
 
     return max_similarities
-
-
-def average_max_similarity(
-    expected_terms: list[str],
-    retrieved_terms: list[str] | list[dict[str, Any]],
-    top_k: int | None = None,
-    formula: SimilarityFormula = SimilarityFormula.HYBRID,
-) -> float:
-    """
-    Calculate average maximum similarity between expected terms and top retrieved terms.
-
-    This metric gives a score showing how similar, on average, the retrieved terms
-    are to the expected terms, based on ontology structure.
-
-    Args:
-        expected_terms: List of expected HPO term IDs
-        retrieved_terms: List of retrieved HPO term IDs (or list of dicts with 'hpo_id' key)
-        top_k: Only consider top K retrieved terms, if specified
-        formula: Which similarity formula to use (default: HYBRID)
-
-    Returns:
-        Average maximum similarity score (0-1)
-    """
-    # Get max similarities for each expected term
-    max_similarities = calculate_max_similarity(
-        expected_terms, retrieved_terms, top_k, formula
-    )
-    if not max_similarities:
-        return 0.0
-
-    return sum(max_similarities) / len(max_similarities)
 
 
 def calculate_test_case_max_ont_sim(

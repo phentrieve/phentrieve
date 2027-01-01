@@ -6,8 +6,11 @@ import pytest
 
 from phentrieve.config import DEFAULT_BIOLORD_MODEL
 from phentrieve.embeddings import clear_model_registry, load_embedding_model
+from phentrieve.retrieval.model_policy import lookup_release_model_spec
 
 pytestmark = pytest.mark.unit
+
+BIOLORD_REVISION = lookup_release_model_spec(DEFAULT_BIOLORD_MODEL).revision
 
 
 class TestLoadEmbeddingModel:
@@ -44,7 +47,9 @@ class TestLoadEmbeddingModel:
         load_embedding_model()
 
         # Assert
-        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL, device="cpu")
+        mock_st.assert_called_once_with(
+            DEFAULT_BIOLORD_MODEL, device="cpu", revision=BIOLORD_REVISION
+        )
         mock_model.to.assert_called_once_with("cpu")
 
     @patch("phentrieve.embeddings.SentenceTransformer")
@@ -97,7 +102,9 @@ class TestLoadEmbeddingModel:
         load_embedding_model(model_name=DEFAULT_BIOLORD_MODEL, device="cpu")
 
         # Assert
-        mock_st.assert_called_once_with(DEFAULT_BIOLORD_MODEL, device="cpu")
+        mock_st.assert_called_once_with(
+            DEFAULT_BIOLORD_MODEL, device="cpu", revision=BIOLORD_REVISION
+        )
 
     @patch("phentrieve.embeddings.SentenceTransformer")
     def test_trust_remote_code_parameter(self, mock_st):

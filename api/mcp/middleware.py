@@ -119,5 +119,11 @@ class ArgValidationMiddleware(Middleware):
             constraints=constraints,
             value_message=str(first.get("msg") or "") or None,
         )
-        logger.warning("mcp_arg_error tool=%s loc=%s type=%s", name, loc, error_type)
+        # An unknown argument name is caller text; log only names of real ones.
+        logger.warning(
+            "mcp_arg_error tool=%s loc=%s type=%s",
+            name,
+            loc if loc in valid else "<other>",
+            error_type,
+        )
         return error_tool_result(envelope)

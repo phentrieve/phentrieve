@@ -15,8 +15,7 @@ import pytest
 from phentrieve.evaluation.statistics import (
     bootstrap_confidence_interval,
     calculate_bootstrap_ci_for_metrics,
-    compare_models_with_significance,
-    paired_bootstrap_test,
+    paired_permutation_test,
 )
 
 pytestmark = pytest.mark.unit
@@ -128,89 +127,99 @@ def test_bootstrap_ci_high_variance_data():
 
 
 # ============================================================================
-# Paired Bootstrap Test
+# Paired Permutation Test
 # ============================================================================
 
 
-def test_paired_bootstrap_identical_distributions():
-    """Paired test should find no significant difference for identical data."""
-    values_a = [0.5, 0.6, 0.7, 0.8, 0.9]
-    values_b = [0.5, 0.6, 0.7, 0.8, 0.9]
+def test_paired_test_finds_no_difference_in_identical_scores():
+    values = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
 
-    p_value, significant = paired_bootstrap_test(values_a, values_b, n_bootstrap=1000)
+    result = paired_permutation_test(values, values)
 
-    # p-value should be high (close to 1.0)
-    assert p_value > 0.05
-    assert not significant
+    assert result.p_value == 1.0
+    assert result.significant is False
 
 
-def test_paired_bootstrap_clearly_different():
-    """Paired test should detect significant difference for clearly different data."""
-    values_a = [0.9, 0.95, 0.92, 0.93, 0.91]  # High performance
-    values_b = [0.1, 0.15, 0.12, 0.13, 0.11]  # Low performance
+def test_paired_test_exact_p_value_of_six_equal_differences():
+    """Only all-plus and all-minus of the 2**6 sign patterns are as extreme."""
+    result = paired_permutation_test([0.9] * 6, [0.1] * 6)
 
-    p_value, significant = paired_bootstrap_test(values_a, values_b, n_bootstrap=1000)
-
-    # p-value should be very low (close to 0.0)
-    assert p_value < 0.05
-    assert significant
+    assert result.exact
+    assert result.p_value == pytest.approx(2 / 64)
+    assert result.significant is True
 
 
-def test_paired_bootstrap_mismatched_lengths():
-    """Paired test should raise error for mismatched lengths."""
-    values_a = [0.5, 0.6, 0.7]
-    values_b = [0.5, 0.6]  # Different length
+def test_paired_test_exact_p_value_counts_every_sign_pattern():
+    """Differences 1..5 and -6 sum to 9 of 21.
 
+    For a pattern whose negative ranks sum to s the total is 21 - 2s, so at least
+    as extreme means s <= 6 or s >= 15. Subsets of {1..6} with sum 0..6 number
+    1, 1, 1, 2, 2, 3, 4 = 14, hence p = 2 * 14 / 64.
+    """
+    result = paired_permutation_test([1.0, 2.0, 3.0, 4.0, 5.0, 0.0], [0.0] * 5 + [6.0])
+
+    assert result.p_value == pytest.approx(28 / 64)
+    assert result.significant is False
+
+
+@pytest.mark.parametrize("n_pairs", [0, 1, 3, 5])
+def test_paired_test_gives_no_verdict_on_too_few_documents(n_pairs):
+    """Below six pairs even the clearest difference cannot reach p < 0.05."""
+    result = paired_permutation_test([1.0] * n_pairs, [0.0] * n_pairs)
+
+    assert not result.sufficient_data
+    assert result.p_value is None
+    assert result.significant is None
+    assert result.n_pairs == n_pairs
+
+
+def test_paired_test_rejects_mismatched_lengths():
     with pytest.raises(ValueError, match="Must have same number of queries"):
-        paired_bootstrap_test(values_a, values_b)
+        paired_permutation_test([0.5, 0.6, 0.7], [0.5, 0.6])
 
 
-def test_paired_bootstrap_empty_values():
-    """Paired test should handle empty inputs gracefully."""
-    p_value, significant = paired_bootstrap_test([], [], n_bootstrap=100)
+def test_paired_test_is_reproducible_and_symmetric_when_sampling():
+    rng = np.random.default_rng(1)
+    values_a = rng.normal(0.6, 0.1, 40).tolist()
+    values_b = rng.normal(0.5, 0.1, 40).tolist()
 
-    assert p_value == 1.0
-    assert not significant
+    first = paired_permutation_test(values_a, values_b, n_permutations=500)
 
-
-def test_paired_bootstrap_single_pair():
-    """Paired test should work with single paired observation."""
-    values_a = [0.9]
-    values_b = [0.5]
-
-    p_value, significant = paired_bootstrap_test(values_a, values_b, n_bootstrap=100)
-
-    # Should detect difference even with single pair
-    assert 0.0 <= p_value <= 1.0
-    assert isinstance(significant, bool)
+    assert not first.exact
+    assert first == paired_permutation_test(values_a, values_b, n_permutations=500)
+    swapped = paired_permutation_test(values_b, values_a, n_permutations=500)
+    assert swapped.p_value == first.p_value
 
 
-def test_paired_bootstrap_null_hypothesis():
-    """Paired test should correctly implement null hypothesis testing."""
-    # Small but consistent difference
-    values_a = [0.60, 0.61, 0.62, 0.63, 0.64]
-    values_b = [0.50, 0.51, 0.52, 0.53, 0.54]
+@pytest.mark.parametrize("n_pairs", [6, 10, 30])
+def test_paired_test_false_positive_rate_stays_at_the_nominal_level(n_pairs):
+    """Two equally good systems must differ "significantly" in at most ~5% of runs."""
+    rng = np.random.default_rng(7)
+    runs = 400
+    false_positives = 0
+    for _ in range(runs):
+        shared = rng.normal(0, 1, n_pairs)
+        outcome = paired_permutation_test(
+            shared + rng.normal(0, 1, n_pairs),
+            shared + rng.normal(0, 1, n_pairs),
+            n_permutations=500,
+        )
+        false_positives += bool(outcome.significant)
 
-    p_value, significant = paired_bootstrap_test(values_a, values_b, n_bootstrap=5000)
-
-    # Consistent 0.1 difference should be significant
-    assert p_value < 0.05
-    assert significant
+    # Three standard errors above 5% for 400 runs.
+    assert false_positives / runs <= 0.05 + 3 * (0.05 * 0.95 / runs) ** 0.5
 
 
-def test_paired_bootstrap_reproducibility():
-    """Paired test should be reproducible with same random seed."""
-    values_a = [0.5, 0.6, 0.7, 0.8, 0.9]
-    values_b = [0.4, 0.5, 0.6, 0.7, 0.8]
-
-    np.random.seed(42)
-    p1, sig1 = paired_bootstrap_test(values_a, values_b, n_bootstrap=100)
-
-    np.random.seed(42)
-    p2, sig2 = paired_bootstrap_test(values_a, values_b, n_bootstrap=100)
-
-    assert p1 == pytest.approx(p2, abs=1e-6)
-    assert sig1 == sig2
+def test_paired_test_detects_a_real_difference():
+    rng = np.random.default_rng(11)
+    detected = 0
+    for _ in range(100):
+        base = rng.normal(0.5, 0.1, 30)
+        better = base + rng.normal(0.1, 0.1, 30)
+        detected += bool(
+            paired_permutation_test(better, base, n_permutations=500).significant
+        )
+    assert detected >= 95
 
 
 # ============================================================================
@@ -351,139 +360,3 @@ def test_calculate_bootstrap_ci_all_metric_types(mock_benchmark_results):
 
     for metric in expected_metrics:
         assert metric in ci_results
-
-
-# ============================================================================
-# Model Comparison with Significance
-# ============================================================================
-
-
-@pytest.fixture
-def mock_results_model_a():
-    """Mock results for Model A (better performance)."""
-    return {
-        "mrr_dense": [0.7, 0.8, 0.9],
-        "ndcg_dense@1": [0.6, 0.7, 0.8],
-        "recall_dense@1": [0.5, 0.6, 0.7],
-    }
-
-
-@pytest.fixture
-def mock_results_model_b():
-    """Mock results for Model B (worse performance)."""
-    return {
-        "mrr_dense": [0.4, 0.5, 0.6],
-        "ndcg_dense@1": [0.3, 0.4, 0.5],
-        "recall_dense@1": [0.2, 0.3, 0.4],
-    }
-
-
-def test_compare_models_basic_structure(mock_results_model_a, mock_results_model_b):
-    """Model comparison should return proper structure."""
-    comparison = compare_models_with_significance(
-        mock_results_model_a,
-        mock_results_model_b,
-        model_a_name="BioLORD",
-        model_b_name="LaBSE",
-        k_values=(1,),
-        n_bootstrap=100,
-    )
-
-    # Check structure
-    assert "model_a" in comparison
-    assert "model_b" in comparison
-    assert "comparisons" in comparison
-
-    assert comparison["model_a"] == "BioLORD"
-    assert comparison["model_b"] == "LaBSE"
-
-
-def test_compare_models_significance_detection(
-    mock_results_model_a, mock_results_model_b
-):
-    """Model comparison should detect significant differences."""
-    comparison = compare_models_with_significance(
-        mock_results_model_a,
-        mock_results_model_b,
-        k_values=(1,),
-        n_bootstrap=1000,
-    )
-
-    # MRR difference should be significant (0.8 vs 0.5)
-    mrr_comp = comparison["comparisons"]["mrr_dense"]
-    assert mrr_comp["diff"] > 0  # Model A is better
-    assert mrr_comp["significant"]  # Difference is significant
-    assert mrr_comp["p_value"] < 0.05
-
-
-def test_compare_models_identical_results():
-    """Model comparison should find no significance for identical results."""
-    identical_results = {
-        "mrr_dense": [0.6, 0.7, 0.8],
-        "ndcg_dense@1": [0.5, 0.6, 0.7],
-    }
-
-    comparison = compare_models_with_significance(
-        identical_results,
-        identical_results,
-        k_values=(1,),
-        n_bootstrap=100,
-    )
-
-    # MRR should have p-value > 0.05 (not significant)
-    mrr_comp = comparison["comparisons"]["mrr_dense"]
-    assert abs(mrr_comp["diff"]) < 1e-6  # Difference should be ~0
-    assert not mrr_comp["significant"]
-    assert mrr_comp["p_value"] > 0.05
-
-
-def test_compare_models_missing_metrics():
-    """Model comparison should skip metrics not present in both models."""
-    results_a = {
-        "mrr_dense": [0.7, 0.8, 0.9],
-        "ndcg_dense@1": [0.6, 0.7, 0.8],
-    }
-    results_b = {
-        "mrr_dense": [0.4, 0.5, 0.6],
-        # Missing ndcg_dense@1
-    }
-
-    comparison = compare_models_with_significance(
-        results_a, results_b, k_values=(1,), n_bootstrap=100
-    )
-
-    # Should only compare MRR
-    assert "mrr_dense" in comparison["comparisons"]
-    assert "ndcg_dense@1" not in comparison["comparisons"]
-
-
-def test_compare_models_empty_results():
-    """Model comparison should handle empty metric lists gracefully."""
-    results_a = {"mrr_dense": []}
-    results_b = {"mrr_dense": []}
-
-    comparison = compare_models_with_significance(
-        results_a, results_b, k_values=(1,), n_bootstrap=100
-    )
-
-    # Should not include comparison for empty metrics
-    assert "mrr_dense" not in comparison["comparisons"]
-
-
-def test_compare_models_all_k_values(mock_results_model_a, mock_results_model_b):
-    """Model comparison should respect k_values parameter."""
-    # Add metrics for multiple k values
-    for k in [1, 3, 5, 10]:
-        mock_results_model_a[f"ndcg_dense@{k}"] = [0.6, 0.7, 0.8]
-        mock_results_model_b[f"ndcg_dense@{k}"] = [0.3, 0.4, 0.5]
-
-    comparison = compare_models_with_significance(
-        mock_results_model_a,
-        mock_results_model_b,
-        k_values=(1, 3, 5, 10),
-        n_bootstrap=100,
-    )
-
-    # Should have comparisons for all k values
-    for k in [1, 3, 5, 10]:
-        assert f"ndcg_dense@{k}" in comparison["comparisons"]

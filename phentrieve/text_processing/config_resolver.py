@@ -102,8 +102,6 @@ def resolve_chunking_config(
 # Chunker types that need a sentence-transformer model to run.
 SEMANTIC_CHUNKER_TYPES = frozenset(
     {
-        "semantic",
-        "pre_chunk_semantic_grouper",
         "sliding_window_semantic",
         "sliding_window",
     }
@@ -157,6 +155,22 @@ def _resolve_base_config(
     )
 
 
+def _normalize_stage(stage: Any) -> dict[str, Any]:
+    """Return a pipeline stage as ``{"type": ..., "config": {...}}``.
+
+    Config files may name a stage without parameters (``- paragraph``) or leave
+    its ``config`` out.
+    """
+    if isinstance(stage, str):
+        return {"type": stage, "config": {}}
+    if not isinstance(stage, dict) or not isinstance(stage.get("type"), str):
+        raise ChunkingConfigError(
+            "Each 'chunking_pipeline' stage must be a name or a mapping with a "
+            f"'type': {_sanitize(str(stage))}"
+        )
+    return {**stage, "config": stage.get("config") or {}}
+
+
 def _load_config_from_file(config_file: Path) -> list[dict[str, Any]]:
     """
     Load chunking configuration from YAML or JSON file.
@@ -204,7 +218,7 @@ def _load_config_from_file(config_file: Path) -> list[dict[str, Any]]:
                 f"Config file 'chunking_pipeline' must be a list: {_sanitize(str(config_file))}"
             )
 
-        return list(chunking_pipeline)
+        return [_normalize_stage(stage) for stage in chunking_pipeline]
 
     except (json.JSONDecodeError, yaml.YAMLError) as e:
         raise ChunkingConfigError(
@@ -272,8 +286,8 @@ def _apply_parameter_overrides(
     """
     Apply parameter overrides to sliding window components in config.
 
-    Modifies config in-place by updating parameters for any components
-    with type='sliding_window'.
+    Modifies config in-place by updating parameters for every sliding window
+    component, under its current or its legacy type name.
 
     Args:
         config: Chunking pipeline configuration (modified in-place)
@@ -296,10 +310,9 @@ def _apply_parameter_overrides(
     if min_segment_length is not None:
         overrides["min_split_segment_length_words"] = min_segment_length
 
-    # Apply overrides to all sliding_window components
     if overrides:
         for component in config:
-            if component.get("type") == "sliding_window" and "config" in component:
-                component["config"].update(overrides)
+            if component.get("type") in SEMANTIC_CHUNKER_TYPES:
+                component.setdefault("config", {}).update(overrides)
 
     return config

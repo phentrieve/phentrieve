@@ -58,22 +58,47 @@ def _aggregated_terms(n: int) -> list[dict[str, object]]:
     ]
 
 
-def test_after_extract_caps_and_compacts_prefill_under_lean_modes():
-    """R2: under minimal/compact the export prefill is capped to <=5 terms and
-    omits label (still executable -- _coerce_export_phenotype falls back to
-    hpo_id), so _meta does not carry the full 25-term copy."""
-    aggregated = _aggregated_terms(25)
+def test_after_extract_prefills_a_short_list_completely_under_lean_modes():
+    """R2: _meta stays small, but the ready-to-call export is always the whole list
+    and carries what the exporter writes (label, temporality, modifiers)."""
+    modifiers = [{"term_id": "HP:0012828", "label": "Severe"}]
+    aggregated = _aggregated_terms(5)
+    aggregated[0] |= {"temporality": "historical", "modifiers": modifiers}
+    aggregated[1] |= {"assertion": "negated", "excluded": True}
 
-    compact = after_extract(aggregated, mode="compact")
-    phenos = compact[0]["arguments"]["phenotypes"]
-    assert len(phenos) == 5
-    assert "label" not in phenos[0]
-    assert phenos[0]["hpo_id"] == "HP:0000000"
-    assert phenos[0]["assertion"] == "affirmed"
-    assert phenos[0]["score"] == 0.9
+    for mode in ("minimal", "compact"):
+        phenos = after_extract(aggregated, mode=mode)[0]["arguments"]["phenotypes"]
+        assert len(phenos) == 5
+        assert phenos[0] == {
+            "hpo_id": "HP:0000000",
+            "label": "term0",
+            "assertion": "affirmed",
+            "score": 0.9,
+            "temporality": "historical",
+            "modifiers": modifiers,
+        }
+        assert phenos[1]["assertion"] == "negated"
 
-    minimal = after_extract(aggregated, mode="minimal")
-    assert len(minimal[0]["arguments"]["phenotypes"]) == 5
+
+def test_after_extract_names_the_list_instead_of_prefilling_a_subset():
+    """Beyond the R2 cap a pre-filled export would silently drop findings."""
+    for mode, count in (("minimal", 6), ("compact", 25), ("standard", 26)):
+        hint = after_extract(_aggregated_terms(count), mode=mode)[0]
+        assert hint["tool"] == "export_phenopacket"
+        assert hint["arguments"]["phenotypes"] == "<result.aggregated_hpo_terms>"
+
+
+def test_after_extract_discloses_terms_the_response_does_not_hold():
+    for held in (0, 3):
+        hint = after_extract(_aggregated_terms(held), mode="compact", total=40)[0]
+        assert hint["tool"] == "export_phenopacket"
+        assert "all 40" in hint["arguments"]["phenotypes"]
+        assert f"only {held}" in hint["arguments"]["phenotypes"]
+
+
+def test_after_extract_does_not_turn_a_missing_assertion_into_affirmed():
+    hint = after_extract([{"id": "HP:0001250", "name": "Seizure"}])[0]
+    assert hint["arguments"]["phenotypes"][0]["assertion"] == "unknown"
 
 
 def test_after_extract_standard_keeps_full_list_with_label():

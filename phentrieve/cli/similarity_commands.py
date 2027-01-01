@@ -10,6 +10,7 @@ from typing import Annotated
 
 import typer
 
+from phentrieve.cli.utils import DefaultCommandGroup
 from phentrieve.config import DEFAULT_SIMILARITY_FORMULA  # Default formula
 from phentrieve.data_processing.document_creator import (
     load_hpo_terms,
@@ -25,7 +26,18 @@ from phentrieve.evaluation.metrics import (
 from phentrieve.utils import normalize_id, setup_logging_cli
 
 logger = logging.getLogger(__name__)
-app = typer.Typer(name="similarity", help="Tools for HPO term similarity calculations.")
+app = typer.Typer(
+    name="similarity",
+    cls=DefaultCommandGroup,
+    no_args_is_help=True,
+    help="Tools for HPO term similarity calculations.",
+)
+
+
+@app.callback()
+def _similarity_callback() -> None:
+    """Tools for HPO term similarity calculations."""
+
 
 # Simple in-memory cache for HPO labels for CLI (loaded once per command run if needed)
 _cli_hpo_label_cache: dict[str, str] | None = None

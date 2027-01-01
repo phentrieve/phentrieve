@@ -115,7 +115,10 @@ def main() -> None:
     parser.add_argument(
         "--hpo-terms",
         type=Path,
-        help="Path to data/hpo_core_data/hpo_terms.tsv",
+        help=(
+            "Tab-separated file with the columns id and name, see 'HPO terms file' "
+            "in scripts/README.md. Not needed with --hpo-json."
+        ),
     )
     parser.add_argument(
         "--output",

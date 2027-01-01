@@ -670,17 +670,24 @@ def test_reclaim_unverified_user_is_atomic_and_protects_verified_users(
         user_id=user.id,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    store.create_refresh_session(
-        "sess1",
-        user_id=user.id,
-        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    expires_at = datetime.now(UTC) + timedelta(hours=1)
+    assert store.complete_login_if_password_matches(
+        user.id, "hash-v1", token_hash="sess1", expires_at=expires_at
     )
 
     assert store.reclaim_unverified_user(user.id, "hash-v2") is True
     updated = store.get_by_id(user.id)
     assert updated is not None and updated.password_hash == "hash-v2"
-    assert store.consume_token("tok1", purpose="verify") is None
-    assert store.get_active_refresh_user("sess1") is None
+    assert store.verify_user_with_token("tok1") is False
+    assert (
+        store.rotate_refresh_session(
+            "sess1",
+            new_token_hash="sess2",
+            new_expires_at=expires_at,
+            reuse_grace_seconds=0,
+        )
+        is None
+    )
 
     # Once verified, reclaim must refuse and leave password untouched
     store.mark_verified(user.id)

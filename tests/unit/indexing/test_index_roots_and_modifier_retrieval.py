@@ -57,7 +57,9 @@ class _StubModel:
     def parameters(self):
         return iter([SimpleNamespace(device=SimpleNamespace(type="cpu"))])
 
-    def encode(self, texts: list[str], device: str = "cpu") -> np.ndarray:
+    def encode(
+        self, texts: list[str], device: str = "cpu", show_progress_bar: bool = False
+    ) -> np.ndarray:
         assert device == "cpu"
         self.encode_calls += 1
         vectors = [self._mapping.get(text, [1.0, 0.0, 0.0]) for text in texts]
@@ -407,9 +409,13 @@ class TestOrchestratorAndCliIndexRoots:
         assert "HP:0099201" not in indexed_ids
         assert "kept 4 of 7 terms" in caplog.text
 
-    def test_cli_build_index_normalizes_repeatable_and_csv_index_roots(self, mocker):
+    def test_cli_build_index_normalizes_repeatable_and_csv_index_roots(
+        self, mocker, tmp_path, monkeypatch
+    ):
         from phentrieve.cli.index_commands import build_index
 
+        # The command writes manifest.json into the configured data directory.
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
         mocker.patch("phentrieve.utils.setup_logging_cli")
         mock_orchestrate = mocker.patch(
             "phentrieve.indexing.chromadb_orchestrator.orchestrate_index_building",
@@ -869,7 +875,7 @@ class TestToolExecutorAllowedTermIdsAndCompatibility:
             def parameters(self):
                 yield SimpleNamespace(device=SimpleNamespace(type="cpu"))
 
-            def encode(self, texts, device="cpu"):
+            def encode(self, texts, device="cpu", show_progress_bar=False):
                 return [[1.0, 0.0] for _ in texts]
 
         retriever = DenseRetriever(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -13,10 +14,16 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from phentrieve.assertion_vocab import is_excluded
 from phentrieve.benchmark import energy
+from phentrieve.benchmark.comparability import SCORING_CONTRACT
 from phentrieve.benchmark.data_loader import (
     CANONICAL_ASSERTION_MAP,
+    HPOIdentifierMap,
+    canonicalize_document_gold,
+    gold_carries_assertions,
     load_benchmark_data,
+    load_hpo_identifier_map,
     normalize_benchmark_assertion,
     parse_gold_terms,
 )
@@ -33,6 +40,7 @@ from phentrieve.llm.pipeline import (
     TwoPhaseLLMPipeline,
     _render_phase1_user_prompt,
 )
+from phentrieve.llm.pipeline_trace import incomplete_extraction_signal
 from phentrieve.llm.preprocessing import (
     build_extraction_groups,
     build_grounded_chunks_from_text_pipeline,
@@ -50,7 +58,17 @@ DEFAULT_LLM_BENCHMARK_DATASET = "GeneReviews"
 DEFAULT_LLM_BENCHMARK_MODE = "two_phase"
 DEFAULT_METRIC_AVERAGING = "micro"
 DEFAULT_ID_ONLY_ASSERTION = "PRESENT"
-ASSERTION_PROJECTION_SCHEMA = "phentrieve-assertion-projection/v2"
+ASSERTION_PROJECTION_SCHEMA = "phentrieve-assertion-projection/v3"
+
+# Rule for gold that can only say "present". A correctly reported exclusion, doubt or
+# relative's finding cannot be in such gold, so it must not count as a false positive.
+PRESENT_ONLY_PROJECTION = "present_only"
+_PRESENT_ONLY_MAPPING: dict[str, str | None] = {
+    "PRESENT": "PRESENT",
+    "ABSENT": None,
+    "UNCERTAIN": None,
+    "FAMILY_HISTORY": None,
+}
 
 DATASET_ASSERTION_PROJECTION: dict[str, dict[str, str | None]] = {
     "GeneReviews": {
@@ -59,41 +77,59 @@ DATASET_ASSERTION_PROJECTION: dict[str, dict[str, str | None]] = {
         "UNCERTAIN": "PRESENT",
         "FAMILY_HISTORY": None,
     },
-    "CSC": {
-        "PRESENT": "PRESENT",
-        "ABSENT": None,
-        "UNCERTAIN": None,
-        "FAMILY_HISTORY": None,
-    },
-    "GSC": {
-        "PRESENT": "PRESENT",
-        "ABSENT": None,
-        "UNCERTAIN": None,
-        "FAMILY_HISTORY": None,
-    },
+    "CSC": _PRESENT_ONLY_MAPPING,
+    "GSC": _PRESENT_ONLY_MAPPING,
+    "GSC_plus": _PRESENT_ONLY_MAPPING,
+    "ID_68": _PRESENT_ONLY_MAPPING,
+    PRESENT_ONLY_PROJECTION: _PRESENT_ONLY_MAPPING,
 }
 
 
+def resolve_benchmark_dataset(
+    test_path: Path, dataset: str | None
+) -> tuple[str, str | None]:
+    """Return the dataset label of a run and the name of the projection to apply.
+
+    The projections adapt predictions to how specific corpora were annotated. A
+    directory is read as one of these corpora (GeneReviews by default). A plain
+    JSON file is labelled with its own name. It is scored as annotated, or
+    present-only if its gold carries no assertions. Naming a corpus explicitly
+    applies the projection of that corpus.
+    """
+    if dataset is not None and dataset in DATASET_ASSERTION_PROJECTION:
+        return dataset, dataset
+    if not test_path.is_file():
+        corpus = dataset or DEFAULT_LLM_BENCHMARK_DATASET
+        return corpus, corpus
+    payload = json.loads(test_path.read_text(encoding="utf-8"))
+    projection = (
+        dataset if gold_carries_assertions(payload) else PRESENT_ONLY_PROJECTION
+    )
+    if dataset is not None:
+        return dataset, projection
+    metadata = payload.get("metadata") if isinstance(payload, dict) else None
+    name = metadata.get("dataset_name") if isinstance(metadata, dict) else None
+    return str(name or test_path.stem), projection
+
+
 def resolve_dataset_assertion_projection(
-    dataset: str, source_dataset: str | None = None
+    dataset: str | None, source_dataset: str | None = None
 ) -> dict[str, str | None] | None:
     """Return the assertion projection used by runtime scoring."""
     effective_dataset = (
         source_dataset if dataset == "all" and source_dataset else dataset
     )
+    if effective_dataset is None:
+        return None
     return DATASET_ASSERTION_PROJECTION.get(effective_dataset)
 
 
-def describe_dataset_assertion_projection(dataset: str) -> dict[str, object]:
+def describe_dataset_assertion_projection(dataset: str | None) -> dict[str, object]:
     """Return a canonical identity payload for the runtime projection."""
     projection = resolve_dataset_assertion_projection(dataset)
     source_mappings = (
         {
-            name: (
-                dict(DATASET_ASSERTION_PROJECTION[name])
-                if name in DATASET_ASSERTION_PROJECTION
-                else None
-            )
+            name: dict(DATASET_ASSERTION_PROJECTION[name])
             for name in ("CSC", "GSC", "GeneReviews", "GSC_plus", "ID_68")
         }
         if dataset == "all"
@@ -104,6 +140,8 @@ def describe_dataset_assertion_projection(dataset: str) -> dict[str, object]:
         "mode": (
             "source_mapped"
             if source_mappings is not None
+            else "present_only"
+            if dataset == PRESENT_ONLY_PROJECTION
             else "mapped"
             if projection is not None
             else "normalized_passthrough"
@@ -113,9 +151,12 @@ def describe_dataset_assertion_projection(dataset: str) -> dict[str, object]:
         "normalization": {
             "algorithm": "strip_casefold_lookup_default_v1",
             "mapping": dict(CANONICAL_ASSERTION_MAP),
-            "unknown_prediction": DEFAULT_ID_ONLY_ASSERTION,
-            "other_prediction": "drop_when_mapped",
+            "unknown_prediction": normalize_benchmark_assertion(
+                "unknown", reject_unknown=False
+            ),
+            "other_prediction": "drop",
             "unknown_gold": "reject",
+            "ruled_out_in_relative": "drop",
         },
     }
 
@@ -234,7 +275,7 @@ def _build_energy_cost(
 
 
 def _checkpoint_record_is_reusable(record: dict[str, Any]) -> bool:
-    # Incomplete documents (unrecovered phase-1 groups) are retried on resume.
+    # Incomplete documents (lost findings or modifiers) are retried on resume.
     return str(record.get("status", "")).lower() not in {"failed", "incomplete"}
 
 
@@ -308,7 +349,7 @@ def run_llm_benchmark(
     llm_seed: int | None = None,
     llm_mode: str = DEFAULT_LLM_BENCHMARK_MODE,
     llm_internal_mode: str = "whole_document_grounded",
-    dataset: str = DEFAULT_LLM_BENCHMARK_DATASET,
+    dataset: str | None = None,
     doc_ids: list[str] | None = None,
     language: str = DEFAULT_LLM_LANGUAGE,
     prompt_templates_dir: str | None = None,
@@ -325,8 +366,14 @@ def run_llm_benchmark(
     _resolved_provider_request: ResolvedLLMProviderRequest | None = None,
     _retrieval_asset_identity: RetrievalAssetIdentity | None = None,
     _retrieval_index_dir: Path | None = None,
+    _data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run the LLM benchmark directly against the configured provider."""
+    """Run the LLM benchmark directly against the configured provider.
+
+    ``dataset`` selects a corpus of a directory ``test_file`` (default GeneReviews)
+    and its assertion projection. For a JSON file it is optional, see
+    :func:`resolve_benchmark_dataset`.
+    """
     if llm_mode != DEFAULT_LLM_BENCHMARK_MODE:
         raise ValueError(
             f"Unsupported llm_mode: {llm_mode!r}. Expected {DEFAULT_LLM_BENCHMARK_MODE!r}."
@@ -350,6 +397,7 @@ def run_llm_benchmark(
         validate_hpo_graph_available()
 
     test_path = Path(test_file)
+    dataset, projection_dataset = resolve_benchmark_dataset(test_path, dataset)
     logger.info(
         "Starting LLM benchmark: test_file=%s model=%s mode=%s internal_mode=%s dataset=%s",
         test_path,
@@ -373,6 +421,10 @@ def run_llm_benchmark(
                 "No benchmark documents matched the requested doc_ids: "
                 + ", ".join(doc_ids)
             )
+    identifiers = load_hpo_identifier_map(_data_dir)
+    documents, gold_canonicalization = canonicalize_document_gold(
+        documents, identifiers
+    )
     logger.info(
         "Loaded %d benchmark documents from %s",
         len(documents),
@@ -697,6 +749,7 @@ def run_llm_benchmark(
                                 doc_id=doc_id,
                                 predicted=[],
                                 gold=gold_terms,
+                                complete=False,
                             )
                         )
                         id_only_results.append(
@@ -704,6 +757,7 @@ def run_llm_benchmark(
                                 doc_id=doc_id,
                                 predicted=[],
                                 gold=gold_ids_only,
+                                complete=False,
                             )
                         )
                         continue
@@ -732,8 +786,26 @@ def run_llm_benchmark(
 
                 predicted_terms = _serialize_predicted_terms(
                     pipeline_result,
-                    dataset=dataset,
+                    dataset=projection_dataset,
                     source_dataset=document.get("source_dataset"),
+                    identifiers=identifiers,
+                )
+                unrecovered_groups = int(
+                    pipeline_result.meta.phase_counts.get(
+                        "phase1_unrecovered_groups", 0
+                    )
+                    or 0
+                )
+                # Lost modifiers make a document incomplete, so that it is retried on
+                # resume, but every finding that is scored is there.
+                incomplete = bool(
+                    incomplete_extraction_signal(pipeline_result.meta.phase_counts)
+                )
+                findings_lost = bool(
+                    unrecovered_groups
+                    or pipeline_result.meta.phase_counts.get(
+                        "negated_qualifier_failures"
+                    )
                 )
                 predicted_with_assertions = sorted(
                     _prediction_tuples_with_assertions(predicted_terms)
@@ -745,6 +817,7 @@ def run_llm_benchmark(
                         doc_id=doc_id,
                         predicted=predicted_with_assertions,
                         gold=gold_terms,
+                        complete=not findings_lost,
                     )
                 )
                 id_only_results.append(
@@ -752,15 +825,10 @@ def run_llm_benchmark(
                         doc_id=doc_id,
                         predicted=predicted_ids_only,
                         gold=gold_ids_only,
+                        complete=not findings_lost,
                     )
                 )
 
-                unrecovered_groups = int(
-                    pipeline_result.meta.phase_counts.get(
-                        "phase1_unrecovered_groups", 0
-                    )
-                    or 0
-                )
                 result_record = {
                     "case_index": index,
                     "doc_id": document["id"],
@@ -795,9 +863,6 @@ def run_llm_benchmark(
                     },
                     "estimated_cost": estimated_cost,
                 }
-                if unrecovered_groups:
-                    # Findings of the unrecovered groups are missing (#494).
-                    result_record["status"] = "incomplete"
                 prediction_record = _build_prediction_record(
                     document=document,
                     config=config,
@@ -810,9 +875,12 @@ def run_llm_benchmark(
                     prompt_templates_dir=prompt_templates_dir,
                     estimated_cost=estimated_cost,
                     estimated_energy_cost=doc_estimated_energy_cost,
-                    dataset=dataset,
+                    dataset=projection_dataset,
                 )
-                if unrecovered_groups:
+                if incomplete:
+                    # Both records, or a resumed run would keep one of them and then
+                    # add the retried document a second time.
+                    result_record["status"] = "incomplete"
                     prediction_record["status"] = "incomplete"
                 results.append(result_record)
                 prediction_records.append(prediction_record)
@@ -862,6 +930,7 @@ def run_llm_benchmark(
                             ontology_semantic_floor=ontology_semantic_floor,
                             ontology_similarity_formula=ontology_similarity_formula,
                             dataset_metadata=test_data.get("metadata", {}),
+                            gold_canonicalization=gold_canonicalization,
                             total_prompt_tokens=total_prompt_tokens,
                             total_completion_tokens=total_completion_tokens,
                             total_api_calls=total_api_calls,
@@ -938,6 +1007,7 @@ def run_llm_benchmark(
         ontology_semantic_floor=ontology_semantic_floor,
         ontology_similarity_formula=ontology_similarity_formula,
         dataset_metadata=test_data.get("metadata", {}),
+        gold_canonicalization=gold_canonicalization,
         total_prompt_tokens=total_prompt_tokens,
         total_completion_tokens=total_completion_tokens,
         total_api_calls=total_api_calls,
@@ -1222,6 +1292,7 @@ def _build_benchmark_payload(
     ontology_semantic_floor: float,
     ontology_similarity_formula: str,
     dataset_metadata: dict[str, Any],
+    gold_canonicalization: dict[str, Any],
     total_prompt_tokens: int,
     total_completion_tokens: int,
     total_api_calls: int,
@@ -1255,6 +1326,8 @@ def _build_benchmark_payload(
         "ontology_similarity_formula": ontology_similarity_formula,
         "requested_doc_ids": list(requested_doc_ids) if requested_doc_ids else None,
         "dataset_metadata": dataset_metadata,
+        "scoring_contract": SCORING_CONTRACT,
+        "gold_canonicalization": gold_canonicalization,
         "token_usage": {
             **_sum_token_usage(results),
             "prompt_tokens": total_prompt_tokens,
@@ -1273,6 +1346,9 @@ def _build_benchmark_payload(
         "estimated_energy_cost": estimated_energy_cost,
         "prediction_records": list(prediction_records),
         "results": list(results),
+        "failed_cases": sum(
+            1 for record in results if str(record.get("status", "")).lower() == "failed"
+        ),
         "incomplete_cases": sum(
             1
             for record in results
@@ -1366,7 +1442,7 @@ def _build_prediction_record(
     prompt_templates_dir: str | None,
     estimated_cost: dict[str, float] | None,
     estimated_energy_cost: dict[str, Any] | None,
-    dataset: str,
+    dataset: str | None,
 ) -> dict[str, Any]:
     token_usage = _normalize_token_usage(pipeline_result.meta)
     phase_timings = dict(pipeline_result.meta.phase_timings)
@@ -1459,19 +1535,32 @@ def _build_prediction_record(
 def _serialize_predicted_terms(
     pipeline_result: Any,
     *,
-    dataset: str,
+    dataset: str | None,
     source_dataset: str | None = None,
+    identifiers: HPOIdentifierMap | None = None,
 ) -> list[dict[str, str | None]]:
     predicted_terms: list[dict[str, str | None]] = []
-    for term in pipeline_result.terms:
+    scored_findings = [
+        (term, getattr(term, "assertion", None)) for term in pipeline_result.terms
+    ]
+    # Relatives' findings live in their own list. A relative who does NOT have the
+    # phenotype is no family-history finding, so negated ones are not scored.
+    scored_findings += [
+        (term, "family_history")
+        for term in getattr(pipeline_result, "family_history_findings", None) or []
+        if not is_excluded(getattr(term, "assertion", None))
+    ]
+    for term, assertion in scored_findings:
         projected_assertion = _project_assertion_for_dataset(
             dataset=dataset,
             source_dataset=source_dataset,
-            assertion=getattr(term, "assertion", None),
+            assertion=assertion,
         )
         if projected_assertion is None:
             continue
         term_id = str(term.term_id).strip() if term.term_id is not None else ""
+        if identifiers is not None:
+            term_id = identifiers.canonical(term_id)
         predicted_terms.append(
             {
                 "term_id": term_id,
@@ -1485,7 +1574,7 @@ def _serialize_predicted_terms(
 
 
 def _assertion_distribution(
-    pipeline_result: Any, *, dataset: str, source_dataset: str | None = None
+    pipeline_result: Any, *, dataset: str | None, source_dataset: str | None = None
 ) -> dict[str, Any]:
     """Count predicted findings by RAW assertion (pre-projection).
 
@@ -1651,13 +1740,14 @@ def _build_observability_counts(
 
 def _project_assertion_for_dataset(
     *,
-    dataset: str,
+    dataset: str | None,
     source_dataset: str | None = None,
     assertion: str | None,
 ) -> str | None:
     dataset_projection = resolve_dataset_assertion_projection(dataset, source_dataset)
     raw_assertion = assertion.strip().casefold() if assertion else ""
-    if dataset_projection is not None and raw_assertion == "other":
+    if raw_assertion == "other":
+        # Not a finding of the patient (e.g. an onset term): never score as present.
         return None
     normalized_assertion = normalize_benchmark_assertion(
         assertion, reject_unknown=False

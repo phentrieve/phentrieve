@@ -48,6 +48,26 @@ describe('ResultsDisplay', () => {
     expect(serviceDebugSpy).not.toHaveBeenCalled();
   });
 
+  // Log entries are reactive state: writing one while rendering re-renders without end.
+  it.each([undefined, 'org/test-model'])('does not log while rendering model %s', async (model) => {
+    const { logService } = await import('../../services/logService');
+    const spies = ['debug', 'info', 'warn'].map((level) => vi.spyOn(logService, level));
+    const component = (await import('../../components/ResultsDisplay.vue')).default;
+
+    const wrapper = mount(component, {
+      props: {
+        responseData: {
+          model_used_for_retrieval: model,
+          results: [{ hpo_id: 'HP:0001250', label: 'Seizure', similarity: 0.9 }],
+        },
+      },
+      global: { plugins: [vuetify, i18n], stubs: { ResultItem: true } },
+    });
+
+    spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+    expect(wrapper.get('.model-name').text()).toBe(model ? 'Model: test-model' : 'Model:');
+  });
+
   it('shows the default error for text processing results without a valid turn id', async () => {
     const component = (await import('../../components/ResultsDisplay.vue')).default;
     const wrapper = mount(component, {
@@ -165,5 +185,48 @@ describe('AdvancedOptionsPanel', () => {
       true
     );
     expect(llmModeSelect).toBeDefined();
+  });
+
+  describe('for a query about somebody', () => {
+    async function mountFor(experiencer) {
+      const component = (await import('../../components/ResultsDisplay.vue')).default;
+      return mount(component, {
+        props: {
+          responseData: {
+            query_assertion_status: 'affirmed',
+            ...(experiencer === undefined ? {} : { query_experiencer: experiencer }),
+            results: [{ hpo_id: 'HP:0002650', label: 'Scoliosis', similarity: 0.9 }],
+          },
+        },
+        global: { plugins: [vuetify, i18n] },
+      });
+    }
+
+    it.each([
+      ['family_history', 'Family history', 'not about the patient'],
+      ['other', 'Other people', 'not about the patient'],
+      ['unknown', 'Person unclear', 'not clear'],
+      ['a_new_value', 'Person unclear', 'not clear'],
+    ])('other than the patient (%s), says so and offers no adding', async (value, title, hint) => {
+      const wrapper = await mountFor(value);
+      const notice = wrapper.get('[data-testid="query-other-person"]').text();
+      expect(notice).toContain(title);
+      expect(notice).toContain(hint);
+      expect(wrapper.text()).toContain('Scoliosis');
+      expect(wrapper.find('.add-btn').exists()).toBe(false);
+    });
+
+    it.each([['proband'], [null], [undefined]])(
+      'who is the patient or not told (%s), adds results as before',
+      async (value) => {
+        const wrapper = await mountFor(value);
+        expect(wrapper.find('[data-testid="query-other-person"]').exists()).toBe(false);
+        await wrapper.get('.add-btn').trigger('click');
+        expect(wrapper.emitted('add-to-collection')[0][0]).toMatchObject({
+          hpo_id: 'HP:0002650',
+          assertion_status: 'affirmed',
+        });
+      }
+    );
   });
 });

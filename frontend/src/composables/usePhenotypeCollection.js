@@ -2,49 +2,7 @@ import { ref } from 'vue';
 import { useConversationStore } from '../stores/conversation';
 import { useFileDownload } from './useFileDownload';
 import { logService } from '../services/logService';
-
-// Mirrors the Python `is_excluded` set (B0 contract, phentrieve/assertion_vocab.py)
-// so an assertion_status of 'absent' -- and 'normal', a normalcy verdict that is a
-// ruled-out abnormality -- exports as excluded: true in the Phenopacket, not only
-// literal 'negated'.
-const EXCLUDED_ASSERTIONS = new Set([
-  'negated',
-  'negative',
-  'absent',
-  'excluded',
-  'no',
-  'denied',
-  'normal',
-]);
-export const isExcluded = (a) =>
-  EXCLUDED_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-// Mirrors the Python uncertain set: a hedged finding is neither observed nor
-// excluded, so it is left out of the Phenopacket (#399).
-const UNCERTAIN_ASSERTIONS = new Set(['uncertain', 'possible', 'suspected', 'probable']);
-export const isUncertain = (a) =>
-  UNCERTAIN_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-const AFFIRMED_ASSERTIONS = new Set(['', 'affirmed', 'present', 'yes', 'positive', 'confirmed']);
-export const isAffirmed = (a) =>
-  AFFIRMED_ASSERTIONS.has(
-    String(a ?? '')
-      .trim()
-      .toLowerCase()
-  );
-
-export function normalizeAssertionStatus(status) {
-  if (isExcluded(status)) return 'negated';
-  if (isUncertain(status)) return 'uncertain';
-  if (isAffirmed(status)) return 'affirmed';
-  return 'unknown';
-}
+import { isAffirmed, isExcluded, normalizeAssertionStatus, reportsOf } from '../utils/assertion';
 
 /**
  * Normalize and deduplicate clinical modifiers attached to a phenotype.
@@ -98,6 +56,23 @@ export function normalizeModifiers(modifiers) {
 }
 
 /**
+ * Export notes on temporality and on reports that disagree with the exported one,
+ * worded as in the backend's Phenopacket evidence (#399).
+ */
+function reportNotes(phenotype) {
+  const [lead, ...others] = reportsOf(phenotype);
+  const notes = [];
+  if (lead.temporality) notes.push(`Temporality: ${lead.temporality}`);
+  if (others.length > 0) {
+    const also = others.map(({ status, temporality }) =>
+      temporality ? `${status} (${temporality})` : status
+    );
+    notes.push(`Also reported: ${also.join(', ')}`);
+  }
+  return notes;
+}
+
+/**
  * Composable for managing phenotype collection state and actions.
  * Extracted from QueryInterface.vue to reduce component size.
  */
@@ -124,18 +99,29 @@ export function usePhenotypeCollection() {
       modifierCount: modifiers.length,
     });
 
+    const statusBefore = conversationStore.collectedPhenotypes.find(
+      (item) => item.hpo_id === phenotype.hpo_id
+    )?.assertion_status;
     const added = conversationStore.addPhenotype(normalizedPhenotype, queryAssertionStatus);
     if (added) {
       logService.debug('Phenotype added to collection via store', {
         hpo_id: phenotype.hpo_id,
       });
     } else {
+      const existing = conversationStore.collectedPhenotypes.find(
+        (item) => item.hpo_id === phenotype.hpo_id
+      );
+      // A merge that flipped the polarity leaves the old report's modifiers behind.
+      if (
+        existing &&
+        normalizeAssertionStatus(statusBefore) !==
+          normalizeAssertionStatus(existing.assertion_status)
+      ) {
+        delete existing.modifiers;
+      }
       // If the phenotype is already collected with the same polarity and the
       // new hit carries modifiers, merge any unseen modifiers onto the entry.
       if (modifiers.length > 0) {
-        const existing = conversationStore.collectedPhenotypes.find(
-          (item) => item.hpo_id === phenotype.hpo_id
-        );
         const incomingStatus = normalizedPhenotype.assertion_status || queryAssertionStatus;
         const polarityMatches =
           !incomingStatus || isExcluded(existing?.assertion_status) === isExcluded(incomingStatus);
@@ -200,9 +186,10 @@ export function usePhenotypeCollection() {
     logService.info('Exporting phenotypes as text', { count: phenotypes.length });
     let exportText = 'HPO Phenotypes Collection\n';
     exportText += 'Exported on: ' + new Date().toLocaleString() + '\n\n';
-    exportText += 'ID\tLabel\tAssertion Status\n';
+    exportText += 'ID\tLabel\tAssertion Status\tNotes\n';
     phenotypes.forEach((p) => {
-      exportText += `${p.hpo_id}\t${p.label}\t${p.assertion_status || 'affirmed'}\n`;
+      const notes = reportNotes(p).join(' | ');
+      exportText += `${p.hpo_id}\t${p.label}\t${p.assertion_status || 'affirmed'}\t${notes}\n`;
     });
     downloadText(exportText, 'hpo_phenotypes.txt');
   }
@@ -271,6 +258,18 @@ export function usePhenotypeCollection() {
             id: modifier.term_id,
             label: modifier.label,
           }));
+        }
+        const notes = reportNotes(cp);
+        if (notes.length > 0) {
+          feature.evidence = [
+            {
+              evidenceCode: {
+                id: 'ECO:0007636',
+                label: 'computational evidence used in automatic assertion',
+              },
+              reference: { id: 'phentrieve', description: notes.join(' | ') },
+            },
+          ];
         }
         phenopacket.phenotypicFeatures.push(feature);
       });

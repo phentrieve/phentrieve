@@ -43,7 +43,6 @@ async function mountQueryInterfaceWithAppVuetify() {
       plugins: [pinia, vuetify, i18n],
       stubs: {
         ResultsDisplay: true,
-        ConversationSkeleton: true,
         'v-navigation-drawer': true,
       },
       provide: {

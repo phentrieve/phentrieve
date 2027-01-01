@@ -29,10 +29,13 @@ Performance on 570 German clinical terms (BioLORD-2023-M model):
 
 ## Quick Start
 
-Install Phentrieve using pip:
+Install Phentrieve from source with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-pip install phentrieve
+git clone https://github.com/phentrieve/phentrieve.git
+cd phentrieve
+uv sync
+uv run phentrieve --help
 ```
 
 For detailed setup and usage instructions, including Docker deployment, please see our [Getting Started Guide](https://phentrieve.github.io/phentrieve/getting-started/installation/).
@@ -77,13 +80,18 @@ sudo ./scripts/setup-docker-volumes.sh
 
 # macOS/Windows: No setup needed, skip to next step
 
-# Start services
-docker-compose up -d
+# Create the configuration; Docker Compose reads .env
+cp .env.docker.template .env.docker && ln -s .env.docker .env
+
+# Start services on this machine
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 
 # Access the application
-# - API: http://localhost:8000
+# - API: http://localhost:8001
 # - Frontend: http://localhost:8080
 ```
+
+`docker-compose.yml` alone is for servers behind a reverse proxy: it publishes no ports.
 
 For detailed deployment instructions, security best practices, and troubleshooting, see the [Docker Deployment Guide](docs/DOCKER-DEPLOYMENT.md).
 

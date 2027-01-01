@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 AssertionAPI = Literal[
     "affirmed", "present", "negated", "absent", "excluded", "normal", "uncertain"
@@ -10,6 +10,9 @@ AssertionAPI = Literal[
 
 
 class ProfileTermAPI(BaseModel):
+    # An ignored field name would turn an excluded finding into a scored one.
+    model_config = ConfigDict(extra="forbid")
+
     hpo_id: str = Field(
         ...,
         pattern=r"^HP:\d{7}$",
@@ -18,10 +21,12 @@ class ProfileTermAPI(BaseModel):
     )
     assertion: AssertionAPI = Field(
         default="affirmed",
+        validation_alias=AliasChoices("assertion", "assertion_status"),
         description=(
             "affirmed/present terms are scored; negated/absent/excluded/normal terms "
             "never change the score and are reported as conflicts; uncertain terms are "
-            "scored only with include_uncertain."
+            "scored only with include_uncertain. `assertion_status`, the name used "
+            "by the phenopacket export, is accepted as well."
         ),
     )
 
@@ -37,6 +42,7 @@ class DiseaseRankingRequestAPI(BaseModel):
     )
 
     model_config = ConfigDict(
+        extra="forbid",
         json_schema_extra={
             "examples": [
                 {
@@ -49,7 +55,7 @@ class DiseaseRankingRequestAPI(BaseModel):
                     "top_k": 20,
                 }
             ]
-        }
+        },
     )
 
 

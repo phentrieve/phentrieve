@@ -13,11 +13,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from itertools import groupby
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
+from phentrieve.config import DEFAULT_ASSERTION_CONFIG
 from phentrieve.retrieval.utils import query_chunk_candidates
+
+if TYPE_CHECKING:
+    from phentrieve.text_processing.pipeline import TextProcessingPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -176,113 +181,232 @@ def assess_chunk_quality(
     )
 
 
+def _create_sentence_pipeline(
+    language: str, assertion_config: dict[str, Any] | None
+) -> TextProcessingPipeline:
+    """The normal text pipeline, but with sentences as chunks."""
+    # Lazy import: the pipeline pulls in the chunkers and the assertion detector.
+    from phentrieve.text_processing.pipeline import TextProcessingPipeline
+
+    return TextProcessingPipeline(
+        language=language,
+        chunking_pipeline_config=[{"type": "sentence"}],
+        assertion_config=(
+            DEFAULT_ASSERTION_CONFIG if assertion_config is None else assertion_config
+        ),
+        rejoin_line_break_hyphens=False,  # Done when the parent was made.
+    )
+
+
+def _status_value(chunk: dict[str, Any]) -> str | None:
+    status = chunk.get("status")
+    return None if status is None else str(getattr(status, "value", status)).lower()
+
+
+def _is_family(chunk: dict[str, Any]) -> bool:
+    from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+    details = chunk.get("assertion_details") or {}
+    return bool(details.get("experiencer") == FAMILY_EXPERIENCER)
+
+
+def _restore_outer_status(
+    parent: dict[str, Any], sentences: list[dict[str, Any]]
+) -> None:
+    """Give the first sentence a status that comes from text before the parent.
+
+    Chunking may cut the cue off ("No" | "seizures or ataxia. Short stature."),
+    so the parent is negated although its own text does not show why. A cue does
+    not reach past its sentence, so only the first one can depend on it.
+    """
+    from phentrieve.text_processing._hpo_extraction_helpers import (
+        _find_negated_scope_spans,
+    )
+
+    first = sentences[0]
+    status = _status_value(parent)
+    if status in (None, "affirmed", "unknown") or _status_value(first) == status:
+        return
+    details = parent.get("assertion_details") or {}
+    same_status = [s for s in sentences if _status_value(s) == status]
+    # Scopes that no sentence explains by itself.
+    outer_scopes = [
+        scope
+        for scope in details.get("negated_scope_texts") or []
+        if not any(_find_negated_scope_spans(s["text"], [scope]) for s in same_status)
+    ]
+    if (
+        not same_status
+        or details.get("propagated_negation")
+        or _find_negated_scope_spans(first["text"], outer_scopes)
+    ):
+        first["status"] = parent["status"]
+        first["assertion_details"] = {**details, "negated_scope_texts": outer_scopes}
+
+
+def _carry_family_experiencer(
+    parent: dict[str, Any], sentences: list[dict[str, Any]], language: str
+) -> None:
+    """Keep a relative as the owner of the sentences that follow ("Family history:
+    diabetes. Epilepsy."), if the whole parent was marked as the relative's.
+
+    Sentences before the relative, and from the patient's next mention on, are
+    the patient's.
+    """
+    from phentrieve.text_processing.family_context import mentions_patient
+    from phentrieve.text_processing.pipeline import FAMILY_EXPERIENCER
+
+    if not _is_family(parent):
+        return
+    # No relative in the text itself: the mark comes from text before the parent.
+    is_family = not any(_is_family(sentence) for sentence in sentences)
+    for sentence in sentences:
+        if _is_family(sentence):
+            is_family = True
+        elif mentions_patient(sentence["text"].lower(), language):
+            is_family = False
+        elif is_family:
+            sentence["assertion_details"] = {
+                **sentence["assertion_details"],
+                "experiencer": FAMILY_EXPERIENCER,
+            }
+
+
+def _sentence_windows(
+    sentences: list[dict[str, Any]], config: AdaptiveRechunkingConfig
+) -> list[tuple[int, int]]:
+    """Group sentences into ``(first, end)`` windows that cover every sentence.
+
+    A window has one status and one person, so it never mixes sentences that
+    differ in either. A window shorter than ``min_chunk_chars`` joins the one
+    before it, or the next one at the start, and stays alone if those differ. It
+    is never dropped: the children replace the parent, so a dropped sentence
+    would take its findings with it.
+    """
+    windows: list[tuple[int, int]] = []
+    keys = [(_status_value(s), _is_family(s)) for s in sentences]
+    run_end = 0
+    for _, run in groupby(keys):
+        run_start, run_end = run_end, run_end + len(list(run))
+        # Clamp strictly below len(sentences): one window must not be the parent.
+        window = min(
+            max(1, config.max_sentences_per_subchunk),
+            run_end - run_start,
+            len(sentences) - 1,
+        )
+        step = window - max(0, min(config.overlap_sentences, window - 1))
+
+        run_windows: list[tuple[int, int]] = []
+        pending_first: int | None = None
+        for first in range(run_start, run_end, step):
+            end = min(first + window, run_end)
+            if pending_first is not None:
+                first, pending_first = pending_first, None
+            length = len(" ".join(s["text"] for s in sentences[first:end]))
+            if length >= config.min_chunk_chars:
+                run_windows.append((first, end))
+            elif run_windows:
+                run_windows[-1] = (run_windows[-1][0], end)
+            else:
+                pending_first = first
+            if end >= run_end:
+                break
+        windows.extend(run_windows or [(run_start, run_end)])
+    return windows
+
+
+def _merged_details(sentences: list[dict[str, Any]]) -> dict[str, Any]:
+    """Assertion details of a child made of sentences with the same status."""
+    details = dict(sentences[0]["assertion_details"])
+    if len(sentences) > 1:
+        # No scope means that all of a negated sentence is in scope.
+        details["negated_scope_texts"] = [
+            scope
+            for s in sentences
+            for scope in s["assertion_details"].get("negated_scope_texts")
+            or ([s["text"]] if _status_value(s) == "negated" else [])
+        ]
+    return details
+
+
 def subdivide_parent_chunk(
     parent_chunk: dict[str, Any],
     language: str,
     config: AdaptiveRechunkingConfig,
     depth: int,
+    sentence_pipeline: TextProcessingPipeline | None = None,
 ) -> list[dict[str, Any]]:
     """Generate sentence-bounded sub-chunks from a parent chunk.
 
     Returns sub-chunks in the same dict shape as the upstream
-    ``TextProcessingPipeline`` output. Sub-chunks inherit the parent's
-    ``status`` / ``assertion_details`` (no re-detection in v1 - subdividing
-    a NEGATED parent must not flip non-negated tail clauses to AFFIRMED).
+    ``TextProcessingPipeline`` output. ``status`` and ``assertion_details`` are
+    detected again per sentence, because a parent has only one status: in "No
+    tremor. She has ataxia." the ataxia is not negated. A status or relative that
+    the sentence cannot show by itself is taken over from the parent.
+    The sub-chunks together cover all sentences of the parent.
     Returns ``[]`` if no useful subdivision is possible (single-sentence
-    parent, empty text, or every candidate would be dropped).
+    parent, empty text, or sentences too short to stand alone).
 
     Each sub-chunk's ``source_indices.processing_stages`` gets the parent's
     stages plus ``"adaptive_rechunker_depth_<N>"`` for traceability, and its
-    ``start_char`` / ``end_char`` are computed by linear search inside the
-    parent text and offset by the parent's ``start_char`` for absolute
-    document positions.
-    """
-    # Lazy import - SentenceChunker pulls in pysbd which is heavy.
-    from phentrieve.text_processing.chunkers import SentenceChunker
+    ``start_char`` / ``end_char`` are the sentence positions inside the parent
+    text offset by the parent's ``start_char`` for absolute document positions.
 
+    ``sentence_pipeline`` splits and judges the sentences; by default it is
+    created with the default assertion settings.
+    """
     parent_text = parent_chunk.get("text", "")
     if not parent_text:
         return []
 
-    chunker = SentenceChunker(language=language)
-    sentences = chunker.chunk([parent_text])
+    if sentence_pipeline is None:
+        sentence_pipeline = _create_sentence_pipeline(language, None)
+    sentences = sentence_pipeline.process(parent_text, include_positions=True)
     if len(sentences) <= 1:
         return []  # Single sentence - no useful subdivision.
+    _restore_outer_status(parent_chunk, sentences)
+    _carry_family_experiencer(parent_chunk, sentences, language)
 
-    # Sliding window: window=max_sentences_per_subchunk, step=window-overlap.
-    # Clamp window strictly below len(sentences) so 2-3 sentence parents subdivide
-    # instead of dropping the first window (identical to parent) and losing sentences.
-    window = min(max(1, config.max_sentences_per_subchunk), len(sentences) - 1)
-    overlap = max(0, min(config.overlap_sentences, window - 1))
-    step = window - overlap
-    if step <= 0:
-        step = 1
+    windows = _sentence_windows(sentences, config)
+    if len(windows) <= 1:
+        return []  # The only window is the whole parent.
 
     parent_start = parent_chunk.get("start_char")
     parent_end = parent_chunk.get("end_char")
-    parent_status = parent_chunk.get("status")
-    parent_details = parent_chunk.get("assertion_details")
     parent_stages = list(
         parent_chunk.get("source_indices", {}).get("processing_stages", [])
     )
-    parent_text_stripped = parent_text.strip()
-
-    # Precompute monotonic per-sentence spans so repeated sentences map forward.
-    sent_spans: list[tuple[int, int]] = []
-    cursor = 0
-    for s in sentences:
-        pos = parent_text.find(s, cursor)
-        if pos >= 0:
-            end_pos = pos + len(s)
-        else:
-            stripped = s.strip()
-            pos = parent_text.find(stripped, cursor) if stripped else -1
-            if pos >= 0:
-                end_pos = pos + len(stripped)
-            else:
-                pos = cursor
-                end_pos = min(cursor + len(s), len(parent_text))
-        sent_spans.append((pos, end_pos))
-        cursor = end_pos
 
     children: list[dict[str, Any]] = []
-    seen_texts: set[str] = set()
-    for i in range(0, len(sentences), step):
-        group = sentences[i : i + window]
-        if group:
-            sub_text = " ".join(group).strip()
-            if (
-                sub_text
-                and sub_text != parent_text_stripped
-                and sub_text not in seen_texts
-            ):
-                seen_texts.add(sub_text)
-                if len(sub_text) >= config.min_chunk_chars:
-                    if parent_start is None or parent_start < 0:
-                        start_char = parent_start
-                        end_char = parent_end
-                    else:
-                        start_char = parent_start + sent_spans[i][0]
-                        end_char = (
-                            parent_start
-                            + sent_spans[min(i + window, len(sentences)) - 1][1]
-                        )
+    seen: set[tuple[str, str | None, bool]] = set()
+    for first, end in windows:
+        members = sentences[first:end]
+        sub_text = " ".join(s["text"] for s in members)
+        # The same words about a relative and the patient are two findings.
+        key = (sub_text, _status_value(members[0]), _is_family(members[0]))
+        if key in seen:
+            continue
+        seen.add(key)
+        start_char, end_char = parent_start, parent_end
+        if parent_start is not None and parent_start >= 0:
+            if members[0]["start_char"] >= 0:
+                start_char = parent_start + members[0]["start_char"]
+            if members[-1]["end_char"] >= 0:
+                end_char = parent_start + members[-1]["end_char"]
 
-                    children.append(
-                        {
-                            "text": sub_text,
-                            "status": parent_status,
-                            "assertion_details": parent_details,
-                            "source_indices": {
-                                "processing_stages": parent_stages
-                                + [f"adaptive_rechunker_depth_{depth}"],
-                            },
-                            "start_char": start_char,
-                            "end_char": end_char,
-                        }
-                    )
-        if i + window >= len(sentences):
-            break
+        children.append(
+            {
+                "text": sub_text,
+                "status": members[0]["status"],
+                "assertion_details": _merged_details(members),
+                "source_indices": {
+                    "processing_stages": parent_stages
+                    + [f"adaptive_rechunker_depth_{depth}"],
+                },
+                "start_char": start_char,
+                "end_char": end_char,
+            }
+        )
 
     return children
 
@@ -337,14 +461,13 @@ def apply_score_improvement_gate(
 class AdaptiveRechunkingResult:
     """Return value of ``run_adaptive_rechunking``.
 
-    Mirrors the legacy 2-tuple ``(aggregated_results, chunk_results)`` that
-    callers expect from ``orchestrate_hpo_extraction`` while also exposing
-    the (possibly expanded / curated) ``processed_chunks`` and a ``meta``
-    dict with bookkeeping for telemetry / logging.
+    Holds the (possibly expanded / curated) ``processed_chunks`` with their
+    matches in ``chunk_results`` and a ``meta`` dict with bookkeeping for
+    telemetry / logging. Chunks are not aggregated here: only the caller knows
+    how to keep the findings of relatives apart from the patient's.
     """
 
     processed_chunks: list[dict[str, Any]]
-    aggregated_results: list[dict[str, Any]]
     chunk_results: list[dict[str, Any]]
     meta: dict[str, Any]
 
@@ -367,35 +490,26 @@ def _no_op_result(
     chunk_results: list[dict[str, Any]],
     meta: dict[str, Any],
 ) -> AdaptiveRechunkingResult:
-    """Return a result that mirrors the inputs without doing anything.
-
-    ``aggregated_results`` is left empty - the caller already holds the
-    aggregated output from the initial extraction pass and does not need
-    the rechunker to recompute it when adaptive re-chunking is disabled
-    or no chunks were flagged.
-    """
+    """Return a result that mirrors the inputs without doing anything."""
     return AdaptiveRechunkingResult(
         processed_chunks=list(processed_chunks),
-        aggregated_results=[],
         chunk_results=list(chunk_results),
         meta=meta,
     )
 
 
-def _aggregate(
+def _match_chunks(
     chunks: list[dict[str, Any]],
     raw: list[dict[str, Any]],
     retriever: Any,
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
     language: str,
-    min_confidence_for_aggregated: float,
-    include_details: bool,
     assertion_statuses: list[str | None] | None,
     top_term_per_chunk: bool = False,
-) -> Any:
-    """Re-aggregate via ``orchestrate_hpo_extraction`` with precomputed raw
-    results so retrieval is skipped (cost-model invariant).
+) -> list[dict[str, Any]]:
+    """Rebuild per-chunk matches via ``orchestrate_hpo_extraction`` with
+    precomputed raw results so retrieval is skipped (cost-model invariant).
     """
     # Lazy import to avoid an import cycle: the orchestrator depends on
     # the retriever module, and this module is imported from CLI / API
@@ -416,12 +530,11 @@ def _aggregate(
         chunk_retrieval_threshold=chunk_retrieval_threshold,
         language=language,
         top_term_per_chunk=top_term_per_chunk,
-        min_confidence_for_aggregated=min_confidence_for_aggregated,
         assertion_statuses=assertion_statuses,
-        include_details=include_details,
         precomputed_query_results=raw,  # KEY: skips query_batch.
         chunk_negated_scope_texts=chunk_negated_scope_texts,
-    )
+        skip_aggregation=True,
+    ).chunk_results
 
 
 def run_adaptive_rechunking(
@@ -433,16 +546,15 @@ def run_adaptive_rechunking(
     config: AdaptiveRechunkingConfig,
     num_results_per_chunk: int,
     chunk_retrieval_threshold: float,
-    min_confidence_for_aggregated: float,
-    include_details: bool,
     assertion_statuses: list[str | None] | None = None,
     top_term_per_chunk: bool = False,
+    assertion_config: dict[str, Any] | None = None,
 ) -> AdaptiveRechunkingResult:
     """Top-level adaptive re-chunking orchestration.
 
     Cost contract: at most ``config.max_depth`` additional retrieval calls
-    (one per recursion level where chunks flag as poor). Re-aggregation uses
-    ``orchestrate_hpo_extraction(precomputed_query_results=...)`` so
+    (one per recursion level where chunks flag as poor). The final matches come
+    from ``orchestrate_hpo_extraction(precomputed_query_results=...)`` so
     existing chunk results are not re-queried.
 
     The function:
@@ -455,8 +567,11 @@ def run_adaptive_rechunking(
       6. Rebuilds the flat chunk list (originals for non-flagged or
          reverted parents, accepted children for kept parents).
       7. Recurses on the new list up to ``config.max_depth``.
-      8. Re-aggregates once at the end via
-         ``orchestrate_hpo_extraction(precomputed_query_results=...)``.
+      8. Rebuilds the per-chunk matches once at the end. The caller
+         aggregates them, split by who the finding belongs to.
+
+    Sub-chunks get their own assertion status, detected with
+    ``assertion_config`` (the default settings if None).
     """
     meta: dict[str, Any] = {
         "enabled": config.enabled,
@@ -481,9 +596,7 @@ def run_adaptive_rechunking(
     meta["trigger_count"] = len(initial_poor)
 
     if not initial_poor:
-        # Nothing to subdivide - keep inputs as-is and skip aggregation
-        # (the caller already has aggregated_results from the initial
-        # extraction pass).
+        # Nothing to subdivide - keep inputs as-is.
         return _no_op_result(processed_chunks, chunk_results, meta)
 
     from phentrieve.text_processing.hpo_extraction_orchestrator import (
@@ -502,6 +615,7 @@ def run_adaptive_rechunking(
         getattr(s, "value", s) for s in raw_assertions
     ]
 
+    sentence_pipeline = _create_sentence_pipeline(language, assertion_config)
     any_kept = False
     reverted_mask: list[bool] = [False] * len(current_chunks)
     for depth in range(1, config.max_depth + 1):
@@ -537,7 +651,9 @@ def run_adaptive_rechunking(
                 new_raw.append(current_raw[idx])
                 new_reverted.append(reverted_mask[idx])
                 continue
-            children = subdivide_parent_chunk(parent, language, config, depth)
+            children = subdivide_parent_chunk(
+                parent, language, config, depth, sentence_pipeline
+            )
             if not children:
                 # Subdivision impossible - keep parent as-is.
                 new_chunks.append(parent)
@@ -549,7 +665,7 @@ def run_adaptive_rechunking(
             for child in children:
                 slot_indices.append(len(new_chunks))
                 new_chunks.append(child)
-                new_assertions.append(current_assertions[idx])
+                new_assertions.append(_status_value(child))
                 new_raw.append(_placeholder_raw())
                 new_reverted.append(False)
                 children_texts.append(child["text"])
@@ -656,27 +772,19 @@ def run_adaptive_rechunking(
 
     if not any_kept:
         # Nothing accepted - the flat list is unchanged from the input.
-        # Skip re-aggregation; caller already has the original aggregate.
         return _no_op_result(processed_chunks, chunk_results, meta)
-
-    # Final re-aggregation using ``precomputed_query_results`` - no
-    # retrieval call.
-    final = _aggregate(
-        current_chunks,
-        current_raw,
-        retriever,
-        num_results_per_chunk,
-        chunk_retrieval_threshold,
-        language,
-        min_confidence_for_aggregated,
-        include_details,
-        current_assertions,
-        top_term_per_chunk=top_term_per_chunk,
-    )
 
     return AdaptiveRechunkingResult(
         processed_chunks=current_chunks,
-        aggregated_results=final.aggregated_results,
-        chunk_results=final.chunk_results,
+        chunk_results=_match_chunks(
+            current_chunks,
+            current_raw,
+            retriever,
+            num_results_per_chunk,
+            chunk_retrieval_threshold,
+            language,
+            current_assertions,
+            top_term_per_chunk=top_term_per_chunk,
+        ),
         meta=meta,
     )

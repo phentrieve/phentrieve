@@ -6,19 +6,22 @@ package for tasks like file handling, string processing, and configuration.
 """
 
 import functools
-import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from phentrieve.config_schema import ConfigCheck, check_config
+
 try:
-    from langdetect import DetectorFactory, LangDetectException, detect
+    from langdetect import DetectorFactory, LangDetectException, detect_langs
 
     DetectorFactory.seed = 0
     LANGDETECT_AVAILABLE = True
@@ -26,6 +29,8 @@ except ImportError:
     LANGDETECT_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+# Problems in phentrieve.yaml. The CLI switches it off and prints them itself.
+config_file_logger = logging.getLogger("phentrieve.config_file")
 
 # A hyphen that splits a word across a line break ("Haemo-\nglobin"), as in
 # text pasted from PDFs; it is dropped together with the line break. Shared by
@@ -254,13 +259,56 @@ def get_default_data_dir() -> Path:
     return get_user_config_dir() / "data"
 
 
-def get_default_index_dir() -> Path:
-    """Gets the default path for storing ChromaDB indexes.
+def list_index_collections(index_dir: Path) -> set[str]:
+    """Return the names of the vector collections stored in an index directory.
 
-    Prioritizes environment variables in this order:
+    Reads ``chroma.sqlite3`` directly and read-only, because opening the
+    directory with a Chroma client writes to it. Returns an empty set when there
+    is no readable index.
+
+    Raises:
+        sqlite3.OperationalError: If the database is locked, since "no
+            collections" would then be a wrong answer.
+    """
+    names = {
+        path.name.removesuffix(".vectors.npy")
+        for path in index_dir.glob("*.vectors.npy")
+    }
+    database = index_dir / "chroma.sqlite3"
+    if not database.is_file():
+        return names
+    try:
+        connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = connection.execute("SELECT name FROM collections").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.DatabaseError as error:
+        if "locked" in str(error) or "busy" in str(error):
+            raise
+        logger.warning("Could not read collections from %s: %s", database, error)
+        return names
+    return names | {str(name) for (name,) in rows}
+
+
+@functools.lru_cache(maxsize=8)
+def _warn_legacy_index_dir(legacy_dir: Path, current_dir: Path) -> None:
+    """Warn once per process that indexes are read from the old default path."""
+    logger.warning(
+        "Using vector indexes in the old default location %s. The default is now "
+        "%s: move the indexes there, or set 'index_dir' in phentrieve.yaml.",
+        legacy_dir,
+        current_dir,
+    )
+
+
+def get_build_index_dir() -> Path:
+    """Gets the default path in which new indexes are built.
+
+    Prioritizes sources in this order:
     1. PHENTRIEVE_INDEX_DIR - specific index directory
     2. PHENTRIEVE_DATA_ROOT_DIR/indexes - subfolder of root data directory
-    3. User home directory fallback (~/.phentrieve/hpo_chroma_index)
+    3. <data directory>/indexes, where 'data download' installs bundles
     """
     # Check for specific index directory environment variable
     env_specific = os.getenv("PHENTRIEVE_INDEX_DIR")
@@ -272,8 +320,36 @@ def get_default_index_dir() -> Path:
     if env_root:
         return Path(env_root) / "indexes"
 
-    # Fallback to user config directory
-    return get_user_config_dir() / "hpo_chroma_index"
+    return get_default_data_dir() / "indexes"
+
+
+def get_default_index_dir(collection_name: str | None = None) -> Path:
+    """Gets the default path from which vector indexes are read.
+
+    This is :func:`get_build_index_dir`, except for collections that exist only
+    in ~/.phentrieve/hpo_chroma_index, the default of earlier versions. Those keep
+    working, with a warning.
+
+    Args:
+        collection_name: Collection about to be opened. Without it, any
+            collection counts, so pass it whenever it is known.
+    """
+    current_dir = get_build_index_dir()
+    if os.getenv("PHENTRIEVE_INDEX_DIR") or os.getenv("PHENTRIEVE_DATA_ROOT_DIR"):
+        return current_dir
+
+    def is_installed(index_dir: Path) -> bool:
+        try:
+            collections = list_index_collections(index_dir)
+        except sqlite3.OperationalError:  # locked, so it is in use
+            return True
+        return collection_name in collections if collection_name else bool(collections)
+
+    legacy_dir = get_user_config_dir() / "hpo_chroma_index"
+    if is_installed(current_dir) or not is_installed(legacy_dir):
+        return current_dir
+    _warn_legacy_index_dir(legacy_dir, current_dir)
+    return legacy_dir
 
 
 def get_default_results_dir() -> Path:
@@ -299,29 +375,44 @@ def get_default_results_dir() -> Path:
 
 
 @functools.lru_cache(maxsize=1)  # Cache the config for a single run
-def load_user_config() -> dict:
-    """Loads the user configuration from the YAML file."""
+def load_user_config() -> dict[str, Any]:
+    """Load the user configuration from the YAML file.
+
+    Never raises, because it runs while ``phentrieve.config`` is imported.
+    Invalid settings are logged and left out, so their defaults apply; see
+    :func:`get_config_check` for the list of problems.
+    """
+    global _last_config_check
+    _last_config_check = ConfigCheck()
     config_path = get_config_file_path()
-    config = {}
-    if config_path and config_path.exists():
-        try:
-            with open(config_path) as f:
-                config = yaml.safe_load(f)
-            if not isinstance(config, dict):
-                logging.warning(
-                    f"Config file {config_path} is not a valid dictionary. "
-                    f"Using defaults."
-                )
-                config = {}
-            logging.info(f"Loaded user configuration from {config_path}")
-        except Exception as e:
-            logging.warning(
-                f"Could not load user config file {config_path}: {e}. Using defaults."
-            )
-            config = {}
-    else:
-        logging.debug(f"User config file not found at {config_path}. Using defaults.")
-    return config if config else {}  # Ensure returning dict
+    if config_path is None:
+        logger.debug("No user config file found. Using defaults.")
+        return {}
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            _last_config_check = check_config(yaml.safe_load(f))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        _last_config_check.errors.append(f"The file could not be read: {e}")
+    for message in _last_config_check.warnings:
+        config_file_logger.warning("%s: %s", config_path, message)
+    if _last_config_check.errors:
+        config_file_logger.error(
+            "Ignoring invalid settings in %s: %s",
+            config_path,
+            "; ".join(_last_config_check.errors),
+        )
+    logger.debug("Loaded user configuration from %s", config_path)
+    return _last_config_check.data
+
+
+# Result of the most recent load_user_config() run.
+_last_config_check = ConfigCheck()
+
+
+def get_config_check() -> ConfigCheck:
+    """Return the settings, errors and warnings of the active config file."""
+    load_user_config()
+    return _last_config_check
 
 
 _CONFIG_KEY_ENV_MAP: dict[str, tuple[str, str | None]] = {
@@ -341,7 +432,7 @@ def resolve_data_path(
     # 1. CLI Argument
     if cli_path:
         path = Path(cli_path).expanduser().resolve()
-        logging.debug(f"Using path from CLI arg '{cli_path}': {path}")
+        logger.debug(f"Using path from CLI arg '{cli_path}': {path}")
         if ensure_exists:
             os.makedirs(path, exist_ok=True)
         return path
@@ -358,7 +449,7 @@ def resolve_data_path(
             env_path = Path(env_root) / root_subdir if root_subdir else Path(env_root)
         if env_path is not None:
             path = env_path.expanduser().resolve()
-            logging.debug(f"Using path from environment for '{config_key}': {path}")
+            logger.debug(f"Using path from environment for '{config_key}': {path}")
             if ensure_exists:
                 os.makedirs(path, exist_ok=True)
             return path
@@ -369,12 +460,12 @@ def resolve_data_path(
         path_str = user_config[config_key]
         if isinstance(path_str, str):
             path = Path(path_str).expanduser().resolve()
-            logging.debug(f"Using path from config file key '{config_key}': {path}")
+            logger.debug(f"Using path from config file key '{config_key}': {path}")
             if ensure_exists:
                 os.makedirs(path, exist_ok=True)
             return path
         else:
-            logging.warning(
+            logger.warning(
                 f"Invalid path value '{path_str}' for key '{config_key}' "
                 f"in config file. Using default."
             )
@@ -385,25 +476,55 @@ def resolve_data_path(
         path = (
             Path(result).resolve() if result else Path.cwd()
         )  # Call function to get Path object
-        logging.debug(
-            f"Using default path from function {default_func.__name__}: {path}"
-        )
+        logger.debug(f"Using default path from function {default_func!r}: {path}")
         if ensure_exists:
             try:
                 os.makedirs(path, exist_ok=True)
             except OSError as e:
-                logging.error(f"Could not create default directory {path}: {e}")
+                logger.error(f"Could not create default directory {path}: {e}")
                 raise OSError(
                     f"Failed to establish default data directory: {path}"
                 ) from e
         return path
 
     # Fallback
-    logging.error(
+    logger.error(
         "Could not resolve data path: No CLI arg, config key, "
         "or default function provided."
     )
     raise ValueError("Unable to resolve data path")
+
+
+def get_active_index_dir(collection_name: str) -> Path:
+    """Directory in which commands look for a collection by default."""
+    return resolve_data_path(
+        None,
+        "index_dir",
+        lambda: get_default_index_dir(collection_name),
+        ensure_exists=False,
+    )
+
+
+def select_installed_index_type(model_name: str, default_multi_vector: bool) -> bool:
+    """Return whether to use the multi-vector index of a model.
+
+    That is the default, unless only the other index type is installed.
+    """
+
+    def is_installed(multi_vector: bool) -> bool:
+        collection_name = generate_collection_name(model_name)
+        if multi_vector:
+            collection_name = f"{collection_name}_multi"
+        index_dir = get_active_index_dir(collection_name)
+        return collection_name in list_index_collections(index_dir)
+
+    try:
+        only_other = not is_installed(default_multi_vector) and is_installed(
+            not default_multi_vector
+        )
+    except sqlite3.OperationalError:  # locked: let the retriever report it
+        return default_multi_vector
+    return default_multi_vector is not only_other
 
 
 def generate_collection_name(model_name: str) -> str:
@@ -491,114 +612,112 @@ def normalize_id(term_id: str) -> str:
     return term_id
 
 
-def load_translation_text(hpo_id: str, translation_dir: str) -> str | None:
-    """
-    Load translation text for a given HPO ID from a JSON file.
-
-    The function extracts the translated label and synonyms in the target language
-    (not the original English terms).
-
-    Args:
-        hpo_id: HPO ID (e.g., "HP:0004241")
-        translation_dir: Path to directory containing translation JSON files
-
-    Returns:
-        Formatted translation text or None if not found/error
-        Format: "[Translated Label]. Synonyms: [Synonym 1]; [Synonym 2]; ..."
-    """
-    # Convert HPO ID format from HP:NNNNNNN to HP_NNNNNNN for filename
-    file_id = hpo_id.replace(":", "_")
-    json_path = os.path.join(translation_dir, f"{file_id}.json")
-
-    if not os.path.exists(json_path):
-        logger.warning(f"Translation file not found for {hpo_id} at {json_path}")
-        return None
-
-    try:
-        with open(json_path, encoding="utf-8") as f:
-            translation_data = json.load(f)
-
-        # Extract translated label (required field)
-        translated_label = str(translation_data.get("lbl", ""))
-        if not translated_label:
-            logger.warning(f"Missing label in translation for {hpo_id}")
-            return None
-
-        # Get translated synonyms if available (optional field)
-        translated_synonyms: list[str] = []
-        if "meta" in translation_data and "synonyms" in translation_data["meta"]:
-            # Extract ONLY the translated synonym values ("val" field)
-            for syn in translation_data["meta"]["synonyms"]:
-                if "val" in syn:
-                    translated_synonyms.append(str(syn["val"]))
-
-        # Construct the combined translation text
-        result: str = translated_label
-        if translated_synonyms:
-            # Add synonyms separated by semicolons
-            synonyms_text = "; ".join(translated_synonyms)
-            result += f". Synonyms: {synonyms_text}"
-
-        return result
-
-    except (OSError, json.JSONDecodeError) as e:
-        logger.error(f"Error loading translation for {hpo_id}: {str(e)}")
-        return None
-
-
 SUPPORTED_DETECTION_LANGUAGES: frozenset[str] = frozenset(
     {"en", "de", "fr", "es", "nl"}
 )
 
 
+# Common words that belong to one supported language only. langdetect is certain
+# but wrong on short notes ("Patient mit Epilepsie, Ataxie" is French to it), and
+# such a word tells more there. Left out: words shared by two of the languages
+# ("is", "ja", "no") and those found in terms and names of the others ("von
+# Willebrand", "cafe au lait", "et al.", "para 2", "bundle of His").
+_LANGUAGE_WORDS: dict[str, frozenset[str]] = {
+    "en": frozenset(
+        "and are by denied denies excluded from had has have not she since the there this "
+        "were which with without yes".split()
+    ),
+    "de": frozenset(
+        "auch auf aus ausgeschlossen bei beim dem durch ein eine einem einen einer hat im ist "
+        "jedoch kein keine keinem keinen keiner mit nach nein nicht ohne seine "
+        "seit sie sind sowie trotz und verneint wegen weder wird wurde wurden "
+        "zum zur".split()
+    ),
+    "fr": frozenset(
+        "aucun aucune aux avec chez dans depuis elle exclu exclue malgré ont ou oui pas "
+        "qui sans sont sur une était été".split()
+    ),
+    "es": frozenset(
+        "con descartada descartado desde el fue hay los muy niega ningún ninguna pero por presenta "
+        "sin su sus sí tiene una".split()
+    ),
+    "nl": frozenset(
+        "bij een geen heeft het maar naar nee niet nog ondanks ontkent ook sinds "
+        "uit uitgesloten voor werd wordt zijn zonder".split()
+    ),
+}
+_MIN_DETECTION_LENGTH = 40
+_MIN_DETECTION_PROBABILITY = 0.99
+
+
+def _language_from_words(text: str) -> tuple[str | None, bool]:
+    """The language most of the typical words in ``text`` belong to.
+
+    Returns ``(language, any words found)``; the language is None on a tie.
+    """
+    words = {
+        word.lower()
+        for word in re.findall(r"[^\W\d_]+", text)
+        # PAS, HER, MET, LES: acronyms, unless everything is in capitals
+        if not (len(word) > 1 and word.isupper()) or text.isupper()
+    }
+    counts = {lang: len(words & typical) for lang, typical in _LANGUAGE_WORDS.items()}
+    most = max(counts.values())
+    leading = [lang for lang, count in counts.items() if count == most]
+    return (leading[0] if most and len(leading) == 1 else None), most > 0
+
+
 def detect_language(text: str, default_lang: str = "en") -> str:
     """
-    Detect the language of a given text string.
+    Detect the language of a text, or return the configured one when in doubt.
+
+    A wrong language loses negations, so ``default_lang`` is overridden only by
+    clear evidence: typical words of one supported language, or, if there are
+    none, a certain langdetect result for a text of at least 40 characters.
 
     Args:
         text: The text to analyze for language detection
-        default_lang: Fallback language code if detection fails or is unavailable
+        default_lang: The configured language, used for short or ambiguous texts
 
     Returns:
         ISO 639-1 language code from Phentrieve's supported language set, or ``default_lang``
-
-    Note:
-        Requires langdetect package to be installed. If not available, returns default_lang.
-        For very short texts or ambiguous content (e.g. Latinate medical term lists
-        mis-classified as an unsupported language), falls back to default_lang.
     """
-    # Check if langdetect is available
+    stripped = (text or "").strip()
+    from_words, words_found = _language_from_words(stripped)
+    if from_words is not None:
+        logger.info("Detected language: %s", from_words)
+        return from_words
+    if words_found or len(stripped) < _MIN_DETECTION_LENGTH:
+        logger.info("Text language is not clear, using default: %s", default_lang)
+        return default_lang
+
     if not LANGDETECT_AVAILABLE:
         logger.warning(
-            "langdetect package not installed. Defaulting to '" + default_lang + "'. "
-            "Install with 'pip install langdetect' for automatic language detection."
+            "langdetect package not installed. Defaulting to '%s'.", default_lang
         )
         return default_lang
-
-    # Text must be long enough for reliable detection
-    if not text or len(text.strip()) < 20:
-        logger.info(
-            f"Text too short for reliable language detection, using default language: {default_lang}"
-        )
-        return default_lang
-
     try:
-        # Detect language
-        detected = normalize_language_code(str(detect(text)), default=default_lang)
-        if detected not in SUPPORTED_DETECTION_LANGUAGES:
-            logger.info(
-                "Detected unsupported language '%s'; falling back to default '%s'",
-                detected,
-                default_lang,
-            )
-            return default_lang
-        logger.info(f"Detected language: {detected}")
-        return detected
+        best = detect_langs(stripped)[0]
     except LangDetectException as e:
         logger.warning(
-            f"Language detection failed: {str(e)}. Using default: {default_lang}"
+            "Language detection failed: %s. Using default: %s", e, default_lang
         )
         return default_lang
+    detected = normalize_language_code(str(best.lang), default=default_lang)
+    if (
+        detected not in SUPPORTED_DETECTION_LANGUAGES
+        or best.prob < _MIN_DETECTION_PROBABILITY
+    ):
+        logger.info(
+            "Detected language '%s' (%.2f) is unsupported or uncertain, "
+            "using default: %s",
+            detected,
+            best.prob,
+            default_lang,
+        )
+        return default_lang
+    logger.info("Detected language: %s", detected)
+    return detected
 
 
 def normalize_language_code(lang: str | None, default: str = "en") -> str:

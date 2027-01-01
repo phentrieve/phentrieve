@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import shutil
 import subprocess
@@ -30,9 +31,9 @@ def _test_fingerprints(
     fingerprints = build_run_fingerprints(
         build_dataset_identity(
             test_file,
-            "GeneReviews",
+            test_file.stem,
             projection=llm_benchmark.describe_dataset_assertion_projection(
-                "GeneReviews"
+                "present_only"
             ),
         ),
         build_prompt_bundle_identity("two_phase", "en"),
@@ -52,13 +53,13 @@ def _test_fingerprints(
             manifest_sha256="a" * 64,
         ),
         scoring={
-            "schema_version": "phentrieve-scoring-contract/v2",
+            "schema_version": "phentrieve-scoring-contract/v3",
             "ontology_enabled": False,
             "ontology_semantic_floor": 0.3,
             "ontology_similarity_formula": "hybrid",
             "evaluation_hpo_version": "v2026-06-23",
             "assertion_projection": llm_benchmark.describe_dataset_assertion_projection(
-                "GeneReviews"
+                "present_only"
             ),
         },
         producer_source_sha256=source_sha256,
@@ -2799,10 +2800,13 @@ def test_checkpoint_resume_is_bound_to_producer_source(tmp_path, monkeypatch) ->
 def test_assertion_projection_descriptor_matches_passthrough_runtime() -> None:
     descriptor = llm_benchmark.describe_dataset_assertion_projection("all")
 
-    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v2"
+    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v3"
     assert descriptor["mode"] == "source_mapped"
     assert descriptor["mapping"] is None
     assert descriptor["normalization"]["unknown_gold"] == "reject"
+    assert descriptor["normalization"][
+        "unknown_prediction"
+    ] == llm_benchmark._project_assertion_for_dataset(dataset=None, assertion="???")
     assert (
         llm_benchmark._project_assertion_for_dataset(dataset="all", assertion="negated")
         == "ABSENT"
@@ -2812,10 +2816,14 @@ def test_assertion_projection_descriptor_matches_passthrough_runtime() -> None:
 def test_all_projection_descriptor_binds_source_specific_runtime_rules() -> None:
     descriptor = llm_benchmark.describe_dataset_assertion_projection("all")
 
-    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v2"
+    assert descriptor["schema_version"] == "phentrieve-assertion-projection/v3"
     assert descriptor["source_mappings"]["CSC"]["ABSENT"] is None
     assert descriptor["source_mappings"]["GSC"]["UNCERTAIN"] is None
-    assert descriptor["source_mappings"]["GSC_plus"] is None
+    # Their gold is polarity-blind as well: it only says "affirmed".
+    for corpus in ("GSC_plus", "ID_68"):
+        assert descriptor["source_mappings"][corpus]["PRESENT"] == "PRESENT"
+        assert descriptor["source_mappings"][corpus]["ABSENT"] is None
+        assert descriptor["source_mappings"][corpus]["FAMILY_HISTORY"] is None
 
 
 def test_all_projection_uses_document_source_for_predictions() -> None:
@@ -2825,12 +2833,13 @@ def test_all_projection_uses_document_source_for_predictions() -> None:
         )
         is None
     )
-    assert (
-        llm_benchmark._project_assertion_for_dataset(
-            dataset="all", source_dataset="GSC_plus", assertion="absent"
+    for assertion, scored in (("absent", None), ("present", "PRESENT")):
+        assert (
+            llm_benchmark._project_assertion_for_dataset(
+                dataset="all", source_dataset="GSC_plus", assertion=assertion
+            )
+            == scored
         )
-        == "ABSENT"
-    )
 
 
 def test_persisted_payload_sanitizes_nested_base_url_credentials(monkeypatch) -> None:
@@ -2956,6 +2965,18 @@ def test_runtime_source_hash_matches_built_wheel(tmp_path) -> None:
     uv_executable = shutil.which("uv")
     assert uv_executable is not None
     wheel_dir = tmp_path / "wheel"
+    # Build from a copy: setuptools packs modules left over in the repository's
+    # git-ignored build/ directory, even after they were deleted from the source.
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copy(repository / name, source_dir / name)
+    for package in ("phentrieve", "api"):
+        shutil.copytree(
+            repository / package,
+            source_dir / package,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
     subprocess.run(  # noqa: S603 - executable resolved by shutil.which
         [
             uv_executable,
@@ -2963,7 +2984,7 @@ def test_runtime_source_hash_matches_built_wheel(tmp_path) -> None:
             "--wheel",
             "--out-dir",
             str(wheel_dir),
-            str(repository),
+            str(source_dir),
         ],
         check=True,
         capture_output=True,
@@ -3083,7 +3104,7 @@ def test_run_llm_benchmark_cli_resumes_checkpoint_without_ontology_keys(
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3223,7 +3244,7 @@ def test_run_llm_benchmark_cli_resumes_checkpoint_missing_capture_phase1_debug_k
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3297,7 +3318,7 @@ def test_run_llm_benchmark_cli_reuses_completed_checkpoint_when_overwriting_exis
                 "accounting_config": llm_benchmark.BenchmarkAccountingConfig().model_dump(
                     mode="json"
                 ),
-                "dataset": "GeneReviews",
+                "dataset": "cases",
                 "llm_provider": "gemini",
                 "llm_model": "gemini-2.5-flash",
                 "llm_base_url": None,
@@ -3993,7 +4014,7 @@ def test_derive_run_status_and_manifest_metadata_handle_incomplete(tmp_path) -> 
     assert metadata["counts"]["failed"] == 1
 
 
-def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
+def test_checkpoint_progress_appends_new_records_and_throttles_manifest_flush(
     tmp_path, monkeypatch
 ) -> None:
     test_file = tmp_path / "cases.json"
@@ -4007,7 +4028,7 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
         return orig_publish(layout, metadata, inventory)
 
     monkeypatch.setattr(llm_cli, "publish_manifest_v2", spy_publish)
-    checkpoint_texts: list[str] = []
+    journal_texts: list[str] = []
 
     def fake_run_llm_benchmark(**kwargs):
         cb = kwargs["progress_callback"]
@@ -4026,8 +4047,8 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
                     "results": [{"doc_id": f"doc-{i}"} for i in range(1, idx + 1)],
                 }
             )
-            cp = next(output_dir.rglob("checkpoint.json"))
-            checkpoint_texts.append(cp.read_text(encoding="utf-8"))
+            journal = next(output_dir.rglob("checkpoint.jsonl"))
+            journal_texts.append(journal.read_text(encoding="utf-8"))
         return {
             "status": "completed",
             "cases": 5,
@@ -4055,8 +4076,13 @@ def test_checkpoint_progress_writes_compact_json_and_throttles_manifest_flush(
         output_dir=str(output_dir),
     )
 
-    # Progress checkpoints are compact (no newline indentation)
-    assert all("\n" not in text for text in checkpoint_texts)
+    # A tick only appends its own document; what is on disk is not rewritten.
+    for previous, current in itertools.pairwise(journal_texts):
+        assert current.startswith(previous)
+    tick_lines = [json.loads(line) for line in journal_texts[-1].splitlines()[1:]]
+    assert [line["results"] for line in tick_lines] == [
+        [{"doc_id": f"doc-{i}"}] for i in range(1, 6)
+    ]
     # 5 progress ticks -> flushed on tick 1 only + 1 final publish = 2 total
     assert publish_calls == ["partial", "complete"]
 

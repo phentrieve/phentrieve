@@ -269,6 +269,7 @@ def test_run_llm_backend_adapts_grounded_chunks_and_text_attributions(mocker):
             "name": "Recurrent seizures",
             "score": 0.0,
             "assertion_status": "present",
+            "experiencer": "proband",
         }
     ]
     assert isinstance(chunk["text"], str) and "recurrent seizures" in chunk["text"]
@@ -1668,8 +1669,8 @@ def test_run_standard_backend_skips_adaptive_when_config_disabled(mocker):
 def test_run_standard_backend_invokes_adaptive_when_enabled(mocker):
     """When adaptive_rechunking is enabled, the rechunker is called and its
     meta is surfaced under meta.adaptive_rechunking. The post-rechunk
-    processed_chunks / aggregated_results / chunk_results replace the
-    initial pass outputs.
+    processed_chunks / chunk_results replace the initial pass outputs and are
+    what gets aggregated.
     """
     from phentrieve.retrieval.adaptive_rechunker import (
         AdaptiveRechunkingConfig,
@@ -1703,12 +1704,13 @@ def test_run_standard_backend_invokes_adaptive_when_enabled(mocker):
         {"text": "child a", "status": "AFFIRMED", "start_char": 0, "end_char": 7},
         {"text": "child b", "status": "AFFIRMED", "start_char": 8, "end_char": 15},
     ]
-    post_aggregated = [
-        {"id": "HP:0002", "name": "Better", "score": 0.85, "chunks": [0]},
-    ]
     post_chunks = [
-        {"chunk_idx": 0, "matches": []},
-        {"chunk_idx": 1, "matches": []},
+        {
+            "chunk_idx": 0,
+            "chunk_text": "child a",
+            "matches": [{"id": "HP:0002", "name": "Better", "score": 0.85}],
+        },
+        {"chunk_idx": 1, "chunk_text": "child b", "matches": []},
     ]
     adaptive_meta = {
         "enabled": True,
@@ -1722,7 +1724,6 @@ def test_run_standard_backend_invokes_adaptive_when_enabled(mocker):
         "phentrieve.retrieval.adaptive_rechunker.run_adaptive_rechunking",
         return_value=AdaptiveRechunkingResult(
             processed_chunks=post_processed,
-            aggregated_results=post_aggregated,
             chunk_results=post_chunks,
             meta=adaptive_meta,
         ),
@@ -1749,13 +1750,11 @@ def test_run_standard_backend_invokes_adaptive_when_enabled(mocker):
     assert call_kwargs["config"] is cfg
     assert call_kwargs["num_results_per_chunk"] == 10
     assert call_kwargs["chunk_retrieval_threshold"] == 0.3
-    assert call_kwargs["min_confidence_for_aggregated"] == 0.4
-    assert call_kwargs["include_details"] is False
 
     assert result["meta"]["adaptive_rechunking"] == adaptive_meta
     assert result["meta"]["num_processed_chunks"] == 2
     assert result["meta"]["num_aggregated_hpo_terms"] == 1
-    # The aggregated terms come from the rechunker output, not the initial pass.
+    # The aggregated terms come from the rechunked chunks, not the initial pass.
     assert [t["id"] for t in result["aggregated_hpo_terms"]] == ["HP:0002"]
 
 
@@ -1801,7 +1800,7 @@ def test_run_llm_backend_reuses_supplied_retriever_and_model(mocker) -> None:
     from_model_name.assert_not_called()
 
 
-def test_run_llm_backend_without_retriever_keeps_default_tool_executor(mocker):
+def test_run_llm_backend_without_retriever_uses_requested_model(mocker):
     pipeline = mocker.Mock()
     pipeline.run.return_value = LLMExtractionResult(
         terms=[],
@@ -1813,11 +1812,15 @@ def test_run_llm_backend_without_retriever_keeps_default_tool_executor(mocker):
         text="Patient has seizures.",
         llm_model="gemini-2.5-flash",
         llm_internal_mode="whole_document_legacy",
+        retrieval_model_name="some/model",
         provider_factory=mocker.Mock(return_value=mocker.Mock()),
         pipeline_factory=pipeline_factory,
     )
 
-    assert "tool_executor" not in pipeline_factory.call_args.kwargs
+    tool_executor = pipeline_factory.call_args.kwargs["tool_executor"]
+    assert tool_executor.model_name == "some/model"
+    assert tool_executor.multi_vector is True
+    assert tool_executor._retriever is None
 
 
 def test_build_grounded_chunks_uses_supplied_semantic_model(mocker) -> None:

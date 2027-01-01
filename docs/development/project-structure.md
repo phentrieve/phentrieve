@@ -34,7 +34,7 @@ phentrieve/
 ├── docker-compose.yml            # Production Docker deployment
 ├── docker-compose.dev.yml        # Local development overrides
 ├── setup_phentrieve.sh           # Automated deployment setup script
-├── .env.docker.example           # Docker environment template
+├── .env.docker.template          # Docker environment template
 │
 ├── benchmark_results/            # Benchmark Outputs
 │   ├── summaries/                # JSON summaries per run/model

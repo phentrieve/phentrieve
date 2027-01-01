@@ -83,19 +83,6 @@ class FakeRetriever:
         ]
 
 
-class FakeTextProcessor:
-    def process(self, text: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "hpo_id": "HP:0001250",
-                "term_name": "Seizure",
-                "assertion": "present",
-                "score": 0.95,
-                "evidence_text": text,
-            }
-        ]
-
-
 def _fake_ollama_response(
     *,
     content: str,
@@ -989,14 +976,11 @@ def test_llm_provider_complete_signature_is_message_only() -> None:
     assert list(signature.parameters) == ["self", "messages"]
 
 
-def test_tool_executor_caps_query_results_and_formats_matches() -> None:
+def test_tool_executor_formats_matches() -> None:
     retriever = FakeRetriever()
-    executor = ToolExecutor(retriever=retriever, max_num_results=3, multi_vector=False)
+    executor = ToolExecutor(retriever=retriever, multi_vector=False)
 
-    result = executor.execute(
-        "query_hpo_terms",
-        {"query": "seizures", "num_results": 10},
-    )
+    result = executor.query_hpo_terms(query="seizures", num_results=3)
 
     assert retriever.calls == [("seizures", 3, False)]
     assert result == [{"hpo_id": "HP:0001250", "term_name": "Seizure", "score": 0.95}]
@@ -1010,7 +994,6 @@ def test_tool_executor_handles_empty_retriever_metadata_outer_list() -> None:
 
     executor = ToolExecutor(
         retriever=EmptyMetadataRetriever(),
-        max_num_results=3,
         multi_vector=False,
     )
 
@@ -1050,25 +1033,6 @@ def test_tool_executor_query_only_batch_fallback_queries_each_phrase_once() -> N
             "metadatas": [[{"hpo_id": "HP:0000002", "label": "ataxia"}]],
             "similarities": [[0.9]],
         },
-    ]
-
-
-def test_tool_executor_process_clinical_text_uses_injected_processor() -> None:
-    executor = ToolExecutor(text_processor=FakeTextProcessor())
-
-    result = executor.execute(
-        "process_clinical_text",
-        {"text": "Patient has recurrent seizures.", "language": "en"},
-    )
-
-    assert result == [
-        {
-            "hpo_id": "HP:0001250",
-            "term_name": "Seizure",
-            "assertion": "present",
-            "score": 0.95,
-            "evidence_text": "Patient has recurrent seizures.",
-        }
     ]
 
 
@@ -1183,52 +1147,6 @@ def test_tool_executor_threads_manifest_model_and_index_configuration(
         "index_dir": Path(tmp_path / "indexes"),
         "multi_vector": False,
     }
-
-
-def test_process_clinical_text_defaults_come_from_config(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_process_clinical_text(
-        self,
-        *,
-        text: str,
-        language: str = "auto",
-        num_results_per_chunk: int = 0,
-        chunk_retrieval_threshold: float = 0.0,
-    ) -> list[dict[str, Any]]:
-        captured.update(
-            {
-                "text": text,
-                "language": language,
-                "num_results_per_chunk": num_results_per_chunk,
-                "chunk_retrieval_threshold": chunk_retrieval_threshold,
-            }
-        )
-        return []
-
-    monkeypatch.setattr(
-        ToolExecutor,
-        "_process_clinical_text",
-        fake_process_clinical_text,
-        raising=True,
-    )
-
-    executor = ToolExecutor()
-    executor.execute("process_clinical_text", {"text": "patient has fever"})
-
-    assert captured["num_results_per_chunk"] == (
-        llm_config.DEFAULT_PROCESS_CLINICAL_TEXT_NUM_RESULTS_PER_CHUNK
-    )
-    assert captured["chunk_retrieval_threshold"] == (
-        llm_config.DEFAULT_PROCESS_CLINICAL_TEXT_CHUNK_RETRIEVAL_THRESHOLD
-    )
-
-
-def test_tool_executor_rejects_unknown_tool() -> None:
-    executor = ToolExecutor()
-
-    with pytest.raises(ValueError, match="Unknown tool"):
-        executor.execute("not_a_tool", {})
 
 
 def test_llm_provider_tracks_usage_per_thread() -> None:
@@ -2844,9 +2762,8 @@ def test_ollama_reuses_httpx_client_lazily_and_closes(monkeypatch) -> None:
 
 
 def test_tool_executor_batch_retrieval_uses_the_requested_count() -> None:
-    # The tool-call cap must not shrink the pipeline's batch retrieval (#492).
     retriever = FakeRetriever()
-    executor = ToolExecutor(retriever=retriever, max_num_results=3)
+    executor = ToolExecutor(retriever=retriever)
 
     executor.query_batch_hpo_terms(phrases=["term-a"], language="en", n_results=50)
 

@@ -14,6 +14,7 @@ This gives API consumers a single stable error shape regardless of the
 failure mode.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -57,3 +58,43 @@ class ErrorResponse(BaseModel):
         default=None,
         description="Optional request correlation ID, if the server attaches one.",
     )
+
+
+_MAX_LOCATION_CHARS = 100
+_INVALID_EMAIL = "value is not a valid email address"
+
+
+def public_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
+    """Reduce Pydantic errors to type, location and message.
+
+    ``input`` and ``ctx`` hold the rejected value and are dropped. The location
+    can contain field names chosen by the client (unknown fields, dict keys), so
+    those are shortened and made encodable.
+    """
+    return [
+        {
+            "type": error["type"],
+            "loc": [
+                part
+                if isinstance(part, int)
+                else str(part)
+                .encode("utf-8", "backslashreplace")
+                .decode("utf-8")[:_MAX_LOCATION_CHARS]
+                for part in error["loc"]
+            ],
+            "msg": _public_message(error),
+        }
+        for error in errors
+    ]
+
+
+def _public_message(error: dict[str, Any]) -> str:
+    message = str(error["msg"])
+    if error["type"] not in {"value_error", "assertion_error"}:
+        return message  # Pydantic's own templates describe the constraint only
+    if message.startswith(_INVALID_EMAIL):
+        return f"{_INVALID_EMAIL}."  # the reason can quote the address
+    rejected = error.get("input")
+    if isinstance(rejected, str) and rejected.strip() and rejected.strip() in message:
+        return "Value error, the submitted value is not valid."
+    return message

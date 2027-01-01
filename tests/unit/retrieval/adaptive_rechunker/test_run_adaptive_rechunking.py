@@ -114,8 +114,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=6,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
 
         retriever.query_batch_multi_vector.assert_called_once()
@@ -160,8 +158,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=6,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
 
         mock_retriever.query_batch.assert_called_once()
@@ -182,8 +178,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=10,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
         assert isinstance(out, AdaptiveRechunkingResult)
         assert out.processed_chunks == chunks
@@ -226,8 +220,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=10,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
         child_retrieval_calls = (
             mock_retriever.query_batch.call_count
@@ -283,8 +275,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=10,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
 
         # Exactly one retrieval call for the children at this single
@@ -352,8 +342,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=10,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
 
         # AT MOST 2 retrieval calls (depth 1 + depth 2). Hard invariant.
@@ -399,8 +387,6 @@ class TestRunAdaptiveRechunking:
             config=config,
             num_results_per_chunk=10,
             chunk_retrieval_threshold=0.7,
-            min_confidence_for_aggregated=0.0,
-            include_details=False,
         )
 
         child_retrieval_calls = (

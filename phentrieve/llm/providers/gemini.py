@@ -24,6 +24,7 @@ from phentrieve.llm.config import (
     DEFAULT_PROVIDER_TIMEOUT_SECONDS,
     DEFAULT_PROVIDER_TRANSIENT_RETRIES,
 )
+from phentrieve.llm.pipeline_retry import LLMStructuredRefusalError
 from phentrieve.llm.providers.base import (
     LLMProvider,
     _render_messages,
@@ -294,7 +295,9 @@ class GeminiStructuredOutputProvider(LLMProvider):
     ) -> BaseModel:
         block_reason = cls._extract_block_reason(response)
         if block_reason is not None:
-            raise RuntimeError(f"Gemini structured output refusal ({block_reason}).")
+            raise LLMStructuredRefusalError(
+                f"Gemini structured output refusal ({block_reason})."
+            )
         parsed: Any = getattr(response, "parsed", None)
         if isinstance(parsed, response_model):
             return parsed
@@ -319,24 +322,6 @@ class GeminiStructuredOutputProvider(LLMProvider):
             if candidate_finish_reason is not None:
                 return str(candidate_finish_reason)
         return None
-
-    @staticmethod
-    def _is_retryable_structured_error(exc: Exception) -> bool:
-        message = str(exc).lower()
-        if any(
-            token in message
-            for token in ("refusal", "safety", "prohibited", "blocked", "recitation")
-        ):
-            return False
-        return (
-            "invalid json" in message
-            or ("json" in message and "eof" in message)
-            or "unterminated" in message
-            or "expecting value" in message
-            or "extra data" in message
-            or "expecting property name enclosed in double quotes" in message
-            or "no structured response payload" in message
-        )
 
     def _generate_with_transient_retry(
         self,

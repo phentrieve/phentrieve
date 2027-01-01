@@ -28,6 +28,11 @@ pytestmark = pytest.mark.unit
 class TestPrepareHpoData:
     """Test prepare_hpo_data() command."""
 
+    @pytest.fixture(autouse=True)
+    def _isolated_data_dir(self, tmp_path, monkeypatch):
+        """The command updates manifest.json in the configured data directory."""
+        monkeypatch.setenv("PHENTRIEVE_DATA_DIR", str(tmp_path))
+
     def test_prepares_data_successfully_with_defaults(self, mocker):
         """Test successful HPO data preparation with default parameters."""
         # Import inside test to avoid slow collection
@@ -47,7 +52,7 @@ class TestPrepareHpoData:
 
         # Assert
         mock_setup_logging.assert_called_once_with(debug=False)
-        mock_echo.assert_called_once_with("Starting HPO data preparation (latest)...")
+        mock_echo.assert_called_once_with("Starting HPO data preparation...")
         mock_orchestrate.assert_called_once_with(
             debug=False,
             force_update=False,
@@ -127,7 +132,7 @@ class TestPrepareHpoData:
 
         assert mock_orchestrate.call_args.kwargs["expected_sha256"] == expected_sha256
 
-    def test_prepares_data_with_custom_data_dir(self, mocker):
+    def test_prepares_data_with_custom_data_dir(self, mocker, tmp_path):
         """Test data preparation with custom data directory."""
         from phentrieve.cli.data_commands import prepare_hpo_data
 
@@ -141,20 +146,20 @@ class TestPrepareHpoData:
         mocker.patch("typer.secho")
 
         # Act
-        prepare_hpo_data(data_dir="/custom/data/path")
+        prepare_hpo_data(data_dir=str(tmp_path))
 
         # Assert
         mock_setup_logging.assert_called_once()
         mock_orchestrate.assert_called_once_with(
             debug=False,
             force_update=False,
-            data_dir_override="/custom/data/path",
+            data_dir_override=str(tmp_path),
             include_obsolete=False,  # Issue #133: Default filters obsolete terms
             hpo_version=None,  # Default to latest
             expected_sha256=None,
         )
 
-    def test_prepares_data_with_all_options(self, mocker):
+    def test_prepares_data_with_all_options(self, mocker, tmp_path):
         """Test data preparation with all optional parameters."""
         from phentrieve.cli.data_commands import prepare_hpo_data
 
@@ -171,7 +176,7 @@ class TestPrepareHpoData:
         prepare_hpo_data(
             debug=True,
             force=True,
-            data_dir="/custom/path",
+            data_dir=str(tmp_path),
             include_obsolete=True,  # Issue #133: Test include_obsolete flag
         )
 
@@ -180,7 +185,7 @@ class TestPrepareHpoData:
         mock_orchestrate.assert_called_once_with(
             debug=True,
             force_update=True,
-            data_dir_override="/custom/path",
+            data_dir_override=str(tmp_path),
             include_obsolete=True,  # Issue #133: Passed through
             hpo_version=None,  # Default to latest
             expected_sha256=None,
@@ -313,3 +318,18 @@ class TestGetDefaultDataDir:
             assert get_default_data_dir() == env_dir
         finally:
             load_user_config.cache_clear()
+
+
+def test_bundle_create_without_index_says_how_to_build_it(mocker):
+    from chromadb.errors import NotFoundError
+    from typer.testing import CliRunner
+
+    from phentrieve.cli.data_commands import app
+
+    mocker.patch(
+        "phentrieve.data_processing.bundle_packager.create_bundle",
+        side_effect=NotFoundError("no collection"),
+    )
+    result = CliRunner().invoke(app, ["bundle", "create", "-m", "BAAI/bge-m3"])
+    assert result.exit_code == 1
+    assert "index build --model-name BAAI/bge-m3" in result.stderr

@@ -169,7 +169,7 @@ def test_phase1_dedup_key_backward_compatible_without_experiencer():
 
 class _CannedPhase1Provider(LLMProvider):
     """Provider stub whose structured prompt returns preset phase-1 phenotype
-    objects, so the parse step in ``_extract_phase1_phenotypes`` can be driven
+    objects, so the parse step in ``Phase1Runner.extract`` can be driven
     without a model.
 
     Crucially it returns the constructed Pydantic phenotypes verbatim, so each
@@ -212,7 +212,7 @@ def _parse_phase1(*phenotypes):
         provider=_CannedPhase1Provider(phenotypes),
         tool_executor=_StubToolExecutor(),
     )
-    parsed, _usage, _requests, _debug = pipeline._extract_phase1_phenotypes(
+    parsed, _usage, _requests, _debug = pipeline._phase1_runner().extract(
         text="clinical note",
         grounded_chunks=[],
         extraction_prompt=get_prompt(AnnotationMode.TWO_PHASE, "en"),

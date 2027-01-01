@@ -93,7 +93,7 @@ Assertion detection uses both keyword-based and dependency-based approaches with
 phentrieve text process "The patient exhibits microcephaly and frequent seizures."
 
 # Process a text file
-phentrieve text process --input-file clinical_notes.txt --output-file results.json
+phentrieve text process --input-file clinical_notes.txt > results.jsonl
 ```
 
 ### Filtering Options
@@ -124,11 +124,11 @@ stricter filtering again, raise the value.
 ### Output Formats
 
 ```bash
-# Output as JSON (default)
-phentrieve text process --output-format json "Patient text here..."
+# One JSON object per line (default)
+phentrieve text process --output-format json_lines "Patient text here..."
 
-# Output as CSV
-phentrieve text process --output-format csv "Patient text here..."
+# CSV list of the HPO terms
+phentrieve text process --output-format csv_hpo_list "Patient text here..."
 ```
 
 ## Example Output

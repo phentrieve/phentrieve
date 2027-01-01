@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import threading
 from collections.abc import Callable
 from contextlib import suppress
@@ -7,7 +8,11 @@ from typing import Any
 import anyio
 from fastapi.concurrency import run_in_threadpool
 
-from api.config import PHENTRIEVE_MAX_CONCURRENT_INFERENCE
+from api.config import (
+    PHENTRIEVE_MAX_CONCURRENT_INFERENCE,
+    PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS,
+    PHENTRIEVE_MAX_CONCURRENT_QUERIES,
+)
 from api.dependencies import get_dense_retriever_dependency
 from api.schemas.text_processing_schemas import (
     AggregatedHPOTermAPI,
@@ -42,19 +47,27 @@ from phentrieve.text_processing.full_text_service import (
     run_full_text_service,
 )
 
+logger = logging.getLogger(__name__)
+
 # anyio's Semaphore binds to the running loop lazily, so module level is safe.
+# Separate pools, so one kind of work cannot use up the slots of another. An MCP
+# LLM run that falls back waits for an inference slot; nothing waits the other
+# way round, so the pools cannot deadlock.
 inference_slots = anyio.Semaphore(PHENTRIEVE_MAX_CONCURRENT_INFERENCE)
+query_slots = anyio.Semaphore(PHENTRIEVE_MAX_CONCURRENT_QUERIES)
+llm_slots = anyio.Semaphore(PHENTRIEVE_MAX_CONCURRENT_LLM_RUNS)
 
 
-async def _run_with_inference_slot(
+async def _run_with_slot(
+    slots: anyio.Semaphore,
     runner: Callable[..., Any],
     fn: Callable[..., Any],
     /,
     *args: Any,
     **kwargs: Any,
 ) -> Any:
-    """Acquire an inference slot and hold it until the worker thread exits."""
-    await inference_slots.acquire()
+    """Acquire one of ``slots`` and hold it until the worker thread exits."""
+    await slots.acquire()
     loop = asyncio.get_running_loop()
     loop_thread_id = threading.get_ident()
     state_lock = threading.Lock()
@@ -62,12 +75,12 @@ async def _run_with_inference_slot(
 
     def _release_slot() -> None:
         if threading.get_ident() == loop_thread_id:
-            inference_slots.release()
+            slots.release()
             return
         # Loop may close concurrently between is_closed() and call_soon_threadsafe().
         with suppress(RuntimeError):
             if not loop.is_closed():
-                loop.call_soon_threadsafe(inference_slots.release)
+                loop.call_soon_threadsafe(slots.release)
 
     def _worker(*w_args: Any, **w_kwargs: Any) -> Any:
         nonlocal state
@@ -91,13 +104,13 @@ async def _run_with_inference_slot(
                 state = "cancelled"
                 release_here = True
         if release_here:
-            inference_slots.release()
+            slots.release()
 
 
 async def _run_full_text_service_limited(**service_kwargs: Any) -> Any:
     """Run the CPU-bound service in a thread, capped at N concurrent runs."""
-    return await _run_with_inference_slot(
-        run_in_threadpool, run_full_text_service, **service_kwargs
+    return await _run_with_slot(
+        inference_slots, run_in_threadpool, run_full_text_service, **service_kwargs
     )
 
 
@@ -107,8 +120,13 @@ async def run_inference_in_thread(
     timeout_seconds: float | None = None,
     cancel_event: Any = None,
     use_slot: bool = True,
+    slots: anyio.Semaphore | None = None,
 ) -> Any:
-    """Run a blocking callable in a worker thread, optionally under inference_slots."""
+    """Run a blocking callable in a worker thread, optionally under a slot.
+
+    ``slots`` selects the pool (default: ``inference_slots``); ``use_slot=False``
+    runs without one.
+    """
 
     async def _dispatch(worker: Callable[[], Any]) -> Any:
         return await anyio.to_thread.run_sync(
@@ -118,7 +136,9 @@ async def run_inference_in_thread(
 
     async def _execute() -> Any:
         if use_slot:
-            return await _run_with_inference_slot(_dispatch, fn)
+            return await _run_with_slot(
+                inference_slots if slots is None else slots, _dispatch, fn
+            )
         return await _dispatch(fn)
 
     if timeout_seconds is not None:
@@ -213,10 +233,7 @@ def validate_response_chunk_references(
     aggregated_terms: list[AggregatedHPOTermAPI],
 ) -> None:
     """
-    Validate chunk ID references in API response for internal consistency.
-
-    This is called under __debug__ to catch response adaptation regressions
-    during development/testing without production overhead.
+    Assert that the chunk ID references in an API response are consistent.
     """
     total_chunks = len(processed_chunks)
     chunk_ids = {chunk.chunk_id for chunk in processed_chunks}
@@ -246,6 +263,21 @@ def validate_response_chunk_references(
                 f"HPO term {term.id} has invalid top_evidence_chunk_id "
                 f"{term.top_evidence_chunk_id} (valid range: 1-{total_chunks})"
             )
+
+
+def _log_dangling_chunk_references(response: TextProcessingResponseAPI) -> None:
+    """Report inconsistent chunk references without failing a finished result."""
+    # Family and other-person terms share the aggregated-term shape and the same
+    # chunk index space (B2fix).
+    for terms in (
+        response.aggregated_hpo_terms,
+        response.family_history_findings,
+        response.other_person_findings,
+    ):
+        try:
+            validate_response_chunk_references(response.processed_chunks, terms)
+        except AssertionError as exc:
+            logger.error("API: Inconsistent chunk references in response: %s", exc)
 
 
 def adapt_shared_service_response_to_api(
@@ -280,6 +312,8 @@ def adapt_shared_service_response_to_api(
                         hpo_id=str(match.get("hpo_id") or match.get("id") or ""),
                         name=match.get("name", ""),
                         score=match.get("score", 0.0),
+                        assertion_status=match.get("assertion_status"),
+                        experiencer=match.get("experiencer"),
                     )
                     for match in _coerce_response_items(chunk.get("hpo_matches"))
                     if isinstance(match, dict)
@@ -310,7 +344,9 @@ def adapt_shared_service_response_to_api(
     if standard_context is not None:
         meta.update(
             {
-                "request_parameters": request.model_dump(exclude_none=True),
+                "request_parameters": request.model_dump(
+                    exclude_none=True, exclude={"text"}
+                ),
                 "effective_language": standard_context["actual_language"],
                 "effective_chunking_strategy_config": standard_context[
                     "chunking_pipeline_config"
@@ -336,18 +372,7 @@ def adapt_shared_service_response_to_api(
         }
     )
 
-    if __debug__:
-        validate_response_chunk_references(
-            response.processed_chunks, response.aggregated_hpo_terms
-        )
-        # Family terms share the aggregated-term shape and the same chunk index
-        # space, so give them the same dangling-chunk-ref sanity check (B2fix).
-        validate_response_chunk_references(
-            response.processed_chunks, response.family_history_findings
-        )
-        validate_response_chunk_references(
-            response.processed_chunks, response.other_person_findings
-        )
+    _log_dangling_chunk_references(response)
 
     return response
 
@@ -355,6 +380,7 @@ def adapt_shared_service_response_to_api(
 async def execute_standard_text_processing(
     context: dict[str, Any],
     request: TextProcessingRequest,
+    cancel_event: LLMCancelToken | None = None,
 ) -> TextProcessingResponseAPI:
     """Execute the shared full-text service for the standard backend."""
     service_kwargs: dict[str, Any] = {
@@ -396,6 +422,7 @@ async def execute_standard_text_processing(
             request.include_details if request.include_details is not None else False
         ),
         "include_positions": request.include_chunk_positions,
+        "cancel_event": cancel_event,
     }
     if request.adaptive_rechunking is not None:
         service_kwargs["adaptive_rechunking"] = adaptive_config_from_profile_block(
@@ -451,7 +478,9 @@ async def execute_llm_text_processing(
         "cancel_event": cancel_event,
     }
 
-    service_result = await run_in_threadpool(run_full_text_service, **service_kwargs)
+    service_result = await _run_with_slot(
+        llm_slots, run_in_threadpool, run_full_text_service, **service_kwargs
+    )
     return adapt_shared_service_response_to_api(service_result, request=request)
 
 
@@ -462,6 +491,6 @@ async def process_text_via_shared_service(
     """Process text through the shared full-text service for all API requests."""
     if request.extraction_backend == "standard":
         context = await prepare_standard_text_processing_context(request)
-        return await execute_standard_text_processing(context, request)
+        return await execute_standard_text_processing(context, request, cancel_event)
 
     return await execute_llm_text_processing(request, cancel_event)

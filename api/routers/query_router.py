@@ -5,13 +5,17 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
-from api.dependencies import get_dense_retriever_dependency
+from api.dependencies import (
+    get_dense_retriever_dependency,
+    resolve_serving_model_policy,
+)
 from api.research_use import (
     RESEARCH_USE_LIMITATION,
     require_research_use_acknowledgement,
     research_ack_openapi_parameter,
 )
 from api.schemas.query_schemas import QueryRequest, QueryResponse
+from api.services import text_processing_execution
 from api.services.text_processing_execution import run_inference_in_thread
 from phentrieve.config import (
     DEFAULT_AGGREGATION_STRATEGY,
@@ -25,7 +29,6 @@ from phentrieve.config import (
 )
 from phentrieve.retrieval.api_helpers import execute_hpo_retrieval_for_api
 from phentrieve.retrieval.dense_retriever import DenseRetriever
-from phentrieve.retrieval.model_policy import resolve_retrieval_model_policy
 from phentrieve.utils import detect_language
 from phentrieve.utils import sanitize_log_value as _sanitize
 
@@ -40,7 +43,8 @@ def _resolve_query_language(
 ) -> str:
     """Resolve the language for a query text.
 
-    If language is provided, use it. Otherwise auto-detect.
+    If a concrete language is provided, use it. Otherwise ("auto" or none)
+    auto-detect.
     Falls back to default_language if detection fails.
 
     Args:
@@ -51,7 +55,7 @@ def _resolve_query_language(
     Returns:
         ISO 639-1 language code
     """
-    if language:
+    if language and language.lower() != "auto":
         return language
 
     try:
@@ -71,7 +75,7 @@ def _resolve_query_language(
 async def get_retriever_for_request(request: QueryRequest) -> DenseRetriever:
     """Extract model name from request and get retriever dependency"""
     try:
-        model_policy = resolve_retrieval_model_policy(request.model_name)
+        model_policy = resolve_serving_model_policy(request.model_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await get_dense_retriever_dependency(
@@ -87,8 +91,10 @@ async def get_retriever_for_request(request: QueryRequest) -> DenseRetriever:
     summary="Query HPO terms from research text",
     description=(
         f"{RESEARCH_USE_LIMITATION} Extract relevant HPO terms from research "
-        "text using semantic search."
+        "text using semantic search. Deprecated: the text becomes part of the URL, "
+        "which proxies and browsers record. Use POST instead."
     ),
+    deprecated=True,
     openapi_extra={"parameters": [research_ack_openapi_parameter()]},
 )
 async def run_hpo_query_get(
@@ -194,7 +200,7 @@ async def run_hpo_query(
         )
 
     # Call the core HPO retrieval logic
-    # Blocking model inference: keep it off the event loop and bounded by inference_slots.
+    # Blocking model inference: keep it off the event loop and bounded by query_slots.
     timeout_seconds = 30.0 if len(request.text) < 500 else 60.0
     try:
         query_results_dict = await run_inference_in_thread(
@@ -219,6 +225,7 @@ async def run_hpo_query(
                 custom_formula=request.custom_formula,
             ),
             timeout_seconds=timeout_seconds,
+            slots=text_processing_execution.query_slots,
         )
     except TimeoutError as exc:
         logger.error(
@@ -231,7 +238,12 @@ async def run_hpo_query(
             detail=f"HPO query timed out after {int(timeout_seconds)} seconds.",
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # The message can quote the request, so it is neither returned nor logged.
+        logger.warning("API: Query rejected by retrieval: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=422,
+            detail="The query could not be processed with these parameters.",
+        ) from exc
 
     # Convert results to QueryResponse schema
     return QueryResponse(
@@ -241,5 +253,6 @@ async def run_hpo_query(
         query_assertion_status=query_results_dict.get(
             "original_query_assertion_status"
         ),
+        query_experiencer=query_results_dict.get("original_query_experiencer"),
         results=query_results_dict.get("results", []),
     )

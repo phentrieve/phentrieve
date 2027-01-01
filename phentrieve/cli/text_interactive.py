@@ -9,10 +9,25 @@ import time
 import traceback
 from typing import Annotated, Any
 
+import click
 import typer
 
+from phentrieve.assertion_vocab import (
+    AFFIRMED,
+    FAMILY_HISTORY,
+    OTHER_PERSON,
+    PROBAND,
+    UNKNOWN,
+    canonicalize_assertion,
+    is_excluded,
+    parse_experiencer,
+)
 from phentrieve.cli._profile import apply_profile_callback
-from phentrieve.cli.utils import resolve_chunking_pipeline_config
+from phentrieve.cli.utils import (
+    export_phenopacket,
+    resolve_chunking_pipeline_config,
+    resolve_multi_vector,
+)
 from phentrieve.config import (
     DEFAULT_CHUNK_RETRIEVAL_THRESHOLD,
     DEFAULT_LANGUAGE,
@@ -20,13 +35,34 @@ from phentrieve.config import (
     DEFAULT_MODEL,
     DEFAULT_TOP_K,
 )
+from phentrieve.phenopackets.utils import findings_for_export
 from phentrieve.retrieval.dense_retriever import DenseRetriever
 from phentrieve.text_processing.config_resolver import needs_semantic_model
 from phentrieve.text_processing.full_text_service import run_full_text_service
 from phentrieve.text_processing.pipeline import TextProcessingPipeline
-from phentrieve.utils import setup_logging_cli
+from phentrieve.utils import resolve_language, setup_logging_cli
 
 logger = logging.getLogger(__name__)
+
+
+def _finding_note(chunk: dict[str, Any], match: dict[str, Any]) -> str:
+    """Rich markup that says how a match differs from "present in the patient"."""
+    status = canonicalize_assertion(
+        match.get("assertion_status") or chunk.get("status")
+    )
+    details = chunk.get("assertion_details") or {}
+    person = parse_experiencer(match.get("experiencer") or details.get("experiencer"))
+    notes = []
+    if is_excluded(status):
+        notes.append("[bold red]ABSENT[/bold red]")
+    elif status != AFFIRMED:
+        notes.append(f"[bold yellow]{status.upper()}[/bold yellow]")
+    if person != PROBAND:
+        label = {FAMILY_HISTORY: "RELATIVE", OTHER_PERSON: "OTHER PERSON"}.get(
+            person or UNKNOWN, "PERSON UNCLEAR"
+        )
+        notes.append(f"[bold magenta]{label}, not the patient[/bold magenta]")
+    return " ".join(notes)
 
 
 def _display_interactive_text_results(
@@ -85,14 +121,19 @@ def _display_interactive_text_results(
 
         # Build annotation text (compact format)
         annotation_lines = []
+        has_patient_finding = False
         if matches:
             for match in matches[:5]:  # Limit to top 5 matches per chunk
                 hpo_id = match.get("id", "")
                 name = match.get("name", "")
                 score = match.get("score", 0.0)
-                # Format: "HP:0001234 Term Name (0.85)"
+                note = _finding_note(chunk_data, match)
+                has_patient_finding = has_patient_finding or not note
+                name_markup = name if note else f"[green]{name}[/green]"
+                # Format: "HP:0001234 Term Name (0.85) ABSENT"
                 annotation_lines.append(
-                    f"[cyan]{hpo_id}[/cyan] [green]{name}[/green] [dim]({score:.2f})[/dim]"
+                    f"[cyan]{hpo_id}[/cyan] {name_markup} [dim]({score:.2f})[/dim]"
+                    + (f" {note}" if note else "")
                 )
 
         # Create annotation text
@@ -104,8 +145,8 @@ def _display_interactive_text_results(
         # Create chunk text
         styled_chunk = Text(chunk_text)
 
-        # Determine panel style based on matches
-        if matches:
+        # Green only for what is present in the patient
+        if has_patient_finding:
             border_style = "green"
         else:
             border_style = "dim"
@@ -179,7 +220,11 @@ def interactive_text_mode(
     ] = "interactive",
     language: Annotated[
         str | None,
-        typer.Option("--language", "-l", help="Language of the text (en, de, etc.)"),
+        typer.Option(
+            "--language",
+            "-l",
+            help="Language of the text (en, de, etc.). Default: detected per input.",
+        ),
     ] = None,
     strategy: Annotated[
         str,
@@ -304,12 +349,11 @@ def interactive_text_mode(
         phentrieve text interactive -s semantic
     """
     # Optional: print resolved configuration to stderr for debugging.
-    import click as _click
     from rich.console import Console
     from rich.panel import Panel
     from rich.prompt import Prompt
 
-    _ctx = _click.get_current_context(silent=True)
+    _ctx = click.get_current_context(silent=True)
     if (
         _ctx is not None
         and isinstance(_ctx.obj, dict)
@@ -323,7 +367,6 @@ def interactive_text_mode(
     # callback has already populated ctx.default_map (and Click has resolved
     # commandline overrides on top), so a None at this point means no flag,
     # no profile entry, and no YAML supplied a value.
-    language = language if language is not None else DEFAULT_LANGUAGE
     chunk_retrieval_threshold = (
         chunk_retrieval_threshold
         if chunk_retrieval_threshold is not None
@@ -430,7 +473,9 @@ def interactive_text_mode(
             )
 
         retriever = DenseRetriever.from_model_name(
-            model=st_model, model_name=retrieval_model_name
+            model=st_model,
+            model_name=retrieval_model_name,
+            multi_vector=resolve_multi_vector(retrieval_model_name),
         )
 
         if not retriever:
@@ -443,14 +488,23 @@ def interactive_text_mode(
     console.print("[green]Models loaded successfully![/green]")
     console.print()
 
-    # Build the text processing pipeline once and reuse it across prompts
+    # Segmentation and negation rules are per language, so keep one pipeline for
+    # every language seen and reuse it across prompts.
+    pipelines: dict[str, TextProcessingPipeline] = {}
+
+    def pipeline_for(text_language: str) -> TextProcessingPipeline:
+        if text_language not in pipelines:
+            pipelines[text_language] = TextProcessingPipeline(
+                language=text_language,
+                chunking_pipeline_config=chunking_pipeline_config,
+                assertion_config=assertion_config,
+                sbert_model_for_semantic_chunking=sbert_model_for_chunking,
+            )
+        return pipelines[text_language]
+
     try:
-        pipeline = TextProcessingPipeline(
-            language=language,
-            chunking_pipeline_config=chunking_pipeline_config,
-            assertion_config=assertion_config,
-            sbert_model_for_semantic_chunking=sbert_model_for_chunking,
-        )
+        # Report configuration problems before the first prompt
+        pipeline_for(resolve_language(language, "", default_lang=DEFAULT_LANGUAGE))
     except Exception as e:
         console.print(f"[red]Error creating pipeline: {e}[/red]")
         if debug:
@@ -461,8 +515,7 @@ def interactive_text_mode(
     show_annotations_above = annotations_above
 
     # Store last results for export
-    last_chunk_results = None
-    last_processed_chunks = None
+    last_aggregated_results: list[dict[str, Any]] | None = None
     last_input_text: str | None = None
 
     # Interactive loop
@@ -485,7 +538,7 @@ def interactive_text_mode(
                 continue
 
             if user_input.lower() == "!p":
-                if last_chunk_results is None or last_processed_chunks is None:
+                if last_aggregated_results is None:
                     console.print(
                         "[yellow]No results to export. Process some text first.[/yellow]"
                     )
@@ -493,34 +546,17 @@ def interactive_text_mode(
 
                 # Export as phenopacket JSON
                 try:
-                    from phentrieve.phenopackets.utils import format_as_phenopacket_v2
-
-                    # Build chunk_results with chunk_text for phenopacket export
-                    chunk_results_with_text = []
-                    for i, chunk_result in enumerate(last_chunk_results):
-                        chunk_text = ""
-                        if i < len(last_processed_chunks):
-                            chunk_data = last_processed_chunks[i]
-                            if isinstance(chunk_data, str):
-                                chunk_text = chunk_data
-                            else:
-                                chunk_text = chunk_data.get("text", str(chunk_data))
-
-                        chunk_results_with_text.append(
-                            {
-                                "chunk_idx": chunk_result.get("chunk_idx", i),
-                                "chunk_text": chunk_text,
-                                "matches": chunk_result.get("matches", []),
-                            }
-                        )
-
-                    phenopacket_json = format_as_phenopacket_v2(
-                        chunk_results=chunk_results_with_text,
-                        embedding_model=retrieval_model,
+                    # The aggregated lists, not the per-chunk matches, which also
+                    # hold rejected candidates. Other people's findings are only
+                    # named as left out.
+                    phenopacket_json = export_phenopacket(
+                        last_aggregated_results,
+                        embedding_model=retrieval_model_name,
                         input_text=last_input_text,
-                    )
+                    )["phenopacket_json"]
                     console.print("[green]Phenopacket JSON:[/green]")
-                    console.print(phenopacket_json)
+                    # Plain output: rich would wrap lines and read [..] as markup
+                    typer.echo(phenopacket_json)
                 except Exception as e:
                     console.print(f"[red]Error exporting phenopacket: {e}[/red]")
                     if debug:
@@ -533,7 +569,10 @@ def interactive_text_mode(
                 )
                 lines = []
                 while True:
-                    line = Prompt.ask("", default="")
+                    try:
+                        line = Prompt.ask("", default="")
+                    except EOFError:  # analyze what was entered so far
+                        break
                     if line == "":
                         break
                     lines.append(line)
@@ -544,15 +583,18 @@ def interactive_text_mode(
 
             # Process the text
             start_time = time.time()
+            text_language = resolve_language(
+                language, user_input, default_lang=DEFAULT_LANGUAGE
+            )
 
             # Process the text and extract HPO terms via the shared service
             try:
                 service_result = run_full_text_service(
                     text=user_input,
                     extraction_backend="standard",
-                    text_pipeline=pipeline,
+                    text_pipeline=pipeline_for(text_language),
                     retriever=retriever,
-                    language=language,
+                    language=text_language,
                     num_results_per_chunk=num_results,
                     chunk_retrieval_threshold=chunk_retrieval_threshold,
                     top_term_per_chunk=top_term_per_chunk,
@@ -582,8 +624,11 @@ def interactive_text_mode(
             elapsed_time = time.time() - start_time
 
             # Store results for export
-            last_chunk_results = chunk_results
-            last_processed_chunks = processed_chunks
+            last_aggregated_results = findings_for_export(
+                aggregated_results,
+                service_result.get("family_history_findings"),
+                service_result.get("other_person_findings"),
+            )
             last_input_text = user_input
 
             # Display the results with rich formatting
@@ -596,10 +641,11 @@ def interactive_text_mode(
             )
 
             console.print(
-                f"[dim]Processed {len(processed_chunks)} chunks in {elapsed_time:.2f}s[/dim]"
+                f"[dim]Processed {len(processed_chunks)} chunks "
+                f"(language: {text_language}) in {elapsed_time:.2f}s[/dim]"
             )
 
-        except KeyboardInterrupt:
+        except (EOFError, KeyboardInterrupt, click.Abort):
             console.print("\n[dim]Exiting...[/dim]")
             break
         except Exception as e:

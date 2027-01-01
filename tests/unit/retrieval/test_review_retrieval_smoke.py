@@ -264,8 +264,6 @@ def test_run_adaptive_rechunking_enum_status_overfetch_and_top_term_per_chunk() 
         config=cfg,
         num_results_per_chunk=5,
         chunk_retrieval_threshold=0.5,
-        min_confidence_for_aggregated=0.0,
-        include_details=False,
         top_term_per_chunk=True,
     )
 
@@ -274,7 +272,11 @@ def test_run_adaptive_rechunking_enum_status_overfetch_and_top_term_per_chunk() 
         == 5 + _NON_PHENOTYPE_OVERFETCH
     )
     assert all(len(c["matches"]) == 1 for c in out.chunk_results)
-    assert out.aggregated_results[0]["assertion_status"] == "negated"
+    assert all(
+        match["assertion_status"] == "negated"
+        for c in out.chunk_results
+        for match in c["matches"]
+    )
 
 
 # ---------------------------------------------------------------------------

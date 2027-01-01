@@ -501,6 +501,11 @@ def group_results_by_hpo_id(
             grouped[hpo_id]["matched_text"] = matched_text
             grouped[hpo_id]["matched_score"] = score
 
+    # Best first, whatever the order of the results: a formula with a bare
+    # "synonyms" uses the first one.
+    for components in grouped.values():
+        components["synonyms"].sort(reverse=True)
+
     return grouped
 
 

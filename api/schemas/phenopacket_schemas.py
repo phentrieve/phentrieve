@@ -92,7 +92,12 @@ class ExportSubjectRequest(BaseModel):
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         else:
-            parsed = parsed.astimezone(UTC)
+            try:
+                parsed = parsed.astimezone(UTC)
+            except OverflowError as exc:  # e.g. year 1 with a positive offset
+                raise ValueError(
+                    "subject.dateOfBirth must be a valid ISO 8601 date or datetime."
+                ) from exc
 
         return parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -272,6 +277,23 @@ class AnnotationSidecarResponse(BaseModel):
     annotations: list[AnnotationSidecarAnnotationResponse] = Field(default_factory=list)
 
 
+class DroppedPhenotypeResponse(BaseModel):
+    hpo_id: str
+    reason: str = Field(
+        description=(
+            "family_history, other_person, unknown_experiencer, uncertain or "
+            "unknown_assertion."
+        )
+    )
+
+
 class PhenopacketExportResponse(BaseModel):
     phenopacket_json: str
+    dropped_phenotypes: list[DroppedPhenotypeResponse] = Field(
+        default_factory=list,
+        description=(
+            "Submitted findings that are not in the packet, because they are not an "
+            "observed or excluded finding of the patient."
+        ),
+    )
     annotation_sidecar: AnnotationSidecarResponse | None = None

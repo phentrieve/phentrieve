@@ -179,12 +179,16 @@ def enforce_budget(
     *,
     list_field: str,
     budget_override: int | None = None,
+    reserved_share: float = 0.0,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Truncate ``payload[list_field]`` until under the mode's char budget.
 
     Returns ``(payload, truncation_info_or_None)`` where ``truncation_info`` is
     ``{"field", "returned", "total"}``. ``full`` mode is never truncated unless
     ``budget_override`` is explicitly provided (e.g. to enforce the 256 KiB cap).
+    With ``reserved_share`` the list keeps at least its first item and as many as fit
+    into that share of the budget, even if the payload is then still over budget:
+    the caller trims another list afterwards.
     """
     if budget_override is None:
         if mode == "full":
@@ -193,7 +197,7 @@ def enforce_budget(
     else:
         budget = budget_override
     items = payload.get(list_field)
-    if _chars(payload) <= budget or not isinstance(items, list):
+    if not isinstance(items, list) or not items or _chars(payload) <= budget:
         return payload, None
     total = len(items)
     lo, hi = 0, total
@@ -203,5 +207,16 @@ def enforce_budget(
             lo = mid
         else:
             hi = mid - 1
+    if reserved_share:
+        reserved = 1
+        used = len(json.dumps(items[0], default=str))
+        while reserved < total:
+            used += len(json.dumps(items[reserved], default=str)) + 2
+            if used > budget * reserved_share:
+                break
+            reserved += 1
+        lo = max(lo, reserved)
+        if lo == total:
+            return payload, None
     payload = {**payload, list_field: items[:lo]}
     return payload, {"field": list_field, "returned": lo, "total": total}

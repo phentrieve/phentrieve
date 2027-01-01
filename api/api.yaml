@@ -1,22 +1,9 @@
 # Phentrieve API Configuration
 # FastAPI backend configuration for the Phentrieve HPO term mapping service
 
-# =============================================================================
-# SERVER SETTINGS
-# =============================================================================
-
-server:
-  # Port to run the API server on
-  port: 8734
-
-  # Host to bind to (0.0.0.0 for all interfaces, 127.0.0.1 for localhost only)
-  host: "0.0.0.0"
-
-  # Enable hot reload during development (auto-restart on code changes)
-  reload: true
-
-  # Number of worker processes (set to 1 for development, increase for production)
-  workers: 1
+# Host, port, reload and workers are not set here: they belong to the process
+# that starts uvicorn (API_HOST and API_PORT for run_api_local.py, the container
+# command in Docker).
 
 # =============================================================================
 # LOGGING CONFIGURATION

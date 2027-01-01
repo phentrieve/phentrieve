@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import phentrieve.llm.pipeline as pipeline_module
+from phentrieve.llm.phase1_dedup import should_merge_phase1_extractions
 from phentrieve.llm.pipeline_phase1 import phase1_extraction_dedup_key
 from phentrieve.llm.provider import LLMProvider, ToolExecutor
 from phentrieve.llm.types import LLMPipelineConfig
@@ -146,13 +147,13 @@ def test_dedup_key_silent_assertion_is_uniform() -> None:
 def test_should_merge_refuses_differing_experiencer() -> None:
     proband = _phase1_item(experiencer="proband")
     family = _phase1_item(experiencer="family_history")
-    assert not TwoPhaseLLMPipeline._should_merge_phase1_extractions(proband, family)
+    assert not should_merge_phase1_extractions(proband, family)
 
 
 def test_should_merge_refuses_differing_assertion() -> None:
     present = _phase1_item(assertion="present")
     absent = _phase1_item(assertion="absent")
-    assert not TwoPhaseLLMPipeline._should_merge_phase1_extractions(present, absent)
+    assert not should_merge_phase1_extractions(present, absent)
 
 
 def test_should_merge_allows_identical_axes() -> None:
@@ -166,7 +167,7 @@ def test_should_merge_allows_identical_axes() -> None:
         experiencer="proband",
         assertion="present",
     )
-    assert TwoPhaseLLMPipeline._should_merge_phase1_extractions(existing, incoming)
+    assert should_merge_phase1_extractions(existing, incoming)
 
 
 def test_should_merge_allows_silent_assertion_duplicates() -> None:
@@ -174,7 +175,7 @@ def test_should_merge_allows_silent_assertion_duplicates() -> None:
     # model-silent on assertion -- still merges.
     existing = _phase1_item(assertion=None)
     incoming = _phase1_item(assertion=None)
-    assert TwoPhaseLLMPipeline._should_merge_phase1_extractions(existing, incoming)
+    assert should_merge_phase1_extractions(existing, incoming)
 
 
 # ---------------------------------------------------------------------------

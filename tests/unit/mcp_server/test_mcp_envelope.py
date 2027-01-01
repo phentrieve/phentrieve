@@ -52,7 +52,11 @@ def test_error_code_for_exception():
         quota_used=5, quota_limit=5, quota_remaining=0, usage_date_utc="2026-06-13"
     )
     assert error_code_for_exception(exc) == "rate_limited"
-    assert error_code_for_exception(ValueError("bad")) == "invalid_input"
+    # A bare ValueError is a server fault; input errors are raised as McpToolError.
+    assert error_code_for_exception(ValueError("bad")) == "internal"
+    assert error_code_for_exception(McpToolError("invalid_input", "x")) == (
+        "invalid_input"
+    )
     assert error_code_for_exception(RuntimeError("x")) == "internal"
 
 

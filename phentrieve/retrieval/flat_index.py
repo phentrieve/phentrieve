@@ -9,15 +9,17 @@ SQLite overhead.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import numpy as np
 
@@ -26,6 +28,7 @@ from phentrieve.utils import sanitize_log_value as _sanitize
 
 FLAT_INDEX_FORMAT_VERSION = 2
 _EXPORT_BATCH_SIZE = 5000
+_WRITE_BATCH_ROWS = 4096
 _COMPONENT_ORDER: dict[str, int] = {
     "label": 0,
     "synonym": 1,
@@ -119,6 +122,7 @@ class FlatVectorCollection:
         metadatas: list[dict[str, Any]],
         documents: list[str],
     ) -> None:
+        self._state_lock = threading.Lock()
         self.name = name
         self.metadata = metadata
         self.vectors = vectors
@@ -162,25 +166,28 @@ class FlatVectorCollection:
     def count(self) -> int:
         return len(self._ids)
 
+    def snapshot(self) -> FlatVectorCollection:
+        """Return a consistent view that stays usable after ``close()``."""
+        with self._state_lock:
+            return copy.copy(self)
+
     def close(self) -> None:
-        """Drop the mmap reference and clear in-memory tables cleanly (idempotent)."""
-        mmap_obj = getattr(self.vectors, "_mmap", None)
-        self._ids = []
-        self._metadatas = []
-        self._documents = []
-        self._id_to_row = {}
-        self._hpo_id_rows = {}
-        self._normalized_alias_rows = {}
-        self._component_rows = {}
-        self._component_slices = {}
-        self.vectors = np.empty((0, 0), dtype=np.float32)
-        if mmap_obj is not None:
-            try:
-                mmap_obj.close()
-            except Exception as exc:
-                logging.debug(
-                    "Ignoring error closing flat index mmap: %s", _sanitize(exc)
-                )
+        """Release the vectors and in-memory tables (idempotent, thread-safe).
+
+        The file is unmapped when the last reference to it goes away. It must
+        not be unmapped here: a query running in another thread still reads the
+        mapped pages, and unmapping them under it kills the process.
+        """
+        with self._state_lock:
+            self._ids = []
+            self._metadatas = []
+            self._documents = []
+            self._id_to_row = {}
+            self._hpo_id_rows = {}
+            self._normalized_alias_rows = {}
+            self._component_rows = {}
+            self._component_slices = {}
+            self.vectors = np.empty((0, 0), dtype=np.float32)
 
     def exact_alias_matches(
         self,
@@ -194,10 +201,11 @@ class FlatVectorCollection:
         if not norm_query:
             return []
 
-        alias_rows = self._normalized_alias_rows
-        metadatas = self._metadatas
-        documents = self._documents
-        ids = self._ids
+        with self._state_lock:
+            alias_rows = self._normalized_alias_rows
+            metadatas = self._metadatas
+            documents = self._documents
+            ids = self._ids
         if not ids or not alias_rows:
             return []
 
@@ -391,10 +399,11 @@ class FlatVectorCollection:
         """Return sorted unique row indices matching ``allowed_term_ids`` and optional ``where``."""
         if not allowed_term_ids:
             return np.empty(0, dtype=np.intp)
-        metadatas = self._metadatas
-        hpo_id_rows = self._hpo_id_rows
-        component_rows = self._component_rows
-        component_slices = self._component_slices
+        with self._state_lock:
+            metadatas = self._metadatas
+            hpo_id_rows = self._hpo_id_rows
+            component_rows = self._component_rows
+            component_slices = self._component_slices
         if not metadatas:
             return np.empty(0, dtype=np.intp)
 
@@ -436,13 +445,14 @@ class FlatVectorCollection:
         where: Mapping[str, Any] | None = None,
         include: Sequence[str] | None = None,
     ) -> dict[str, list[Any]]:
-        vectors = self.vectors
-        ids = self._ids
-        metadatas = self._metadatas
-        documents = self._documents
-        hpo_id_rows = self._hpo_id_rows
-        component_rows = self._component_rows
-        component_slices = self._component_slices
+        with self._state_lock:
+            vectors = self.vectors
+            ids = self._ids
+            metadatas = self._metadatas
+            documents = self._documents
+            hpo_id_rows = self._hpo_id_rows
+            component_rows = self._component_rows
+            component_slices = self._component_slices
 
         include_set = (
             set(include)
@@ -568,13 +578,14 @@ class FlatVectorCollection:
         offset: int | None = None,
         include: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        vectors = self.vectors
-        ids_all = self._ids
-        metadatas = self._metadatas
-        documents = self._documents
-        id_to_row = self._id_to_row
-        hpo_id_rows = self._hpo_id_rows
-        component_rows = self._component_rows
+        with self._state_lock:
+            vectors = self.vectors
+            ids_all = self._ids
+            metadatas = self._metadatas
+            documents = self._documents
+            id_to_row = self._id_to_row
+            hpo_id_rows = self._hpo_id_rows
+            component_rows = self._component_rows
 
         include_set = (
             set(include) if include is not None else {"metadatas", "documents"}
@@ -634,6 +645,88 @@ class FlatVectorCollection:
         return result
 
 
+def _write_npy_header(handle: IO[bytes], shape: tuple[int, int]) -> None:
+    """Write the header ``np.save`` writes for a C-contiguous float32 matrix."""
+    np.lib.format.write_array_header_1_0(
+        handle,
+        {
+            "descr": np.lib.format.dtype_to_descr(np.dtype(np.float32)),
+            "fortran_order": False,
+            "shape": shape,
+        },
+    )
+
+
+@contextmanager
+def flat_export_lock(index_dir: Path | str, collection_name: str) -> Iterator[None]:
+    """Let only one process at a time write a collection's sidecar (best effort).
+
+    Without it every API worker that starts before the sidecar exists exports
+    the whole index at once. Exports stay safe without the lock (unique part
+    files, atomic rename), so platforms without ``fcntl`` and read-only index
+    directories simply go on unlocked.
+
+    Whoever gets the lock removes the part files of writers that were killed: the
+    live ones all hold this lock.
+    """
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        yield
+        return
+
+    vectors_path, _ = flat_index_paths(Path(index_dir), collection_name)
+    # The ".vectors.npy.*.part" name keeps the file out of bundle checksums.
+    lock_path = vectors_path.with_name(f"{vectors_path.name}.lock.part")
+    handle: IO[bytes] | None = None
+    try:
+        while handle is None:
+            handle = lock_path.open("a+b")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            if not _is_same_file(handle, lock_path):
+                # The last holder removed the file while this one waited for it.
+                handle.close()
+                handle = None
+        _remove_part_files(Path(index_dir), collection_name, keep=lock_path)
+    except OSError as exc:  # e.g. read-only, or a network file system
+        logging.debug("Flat index export runs unlocked: %s", _sanitize(exc))
+        if handle is not None:
+            handle.close()
+            with suppress(OSError):
+                lock_path.unlink(missing_ok=True)
+        yield
+        return
+    with handle:
+        try:
+            yield
+        finally:
+            with suppress(OSError):
+                lock_path.unlink(missing_ok=True)
+
+
+def _is_same_file(handle: IO[bytes], path: Path) -> bool:
+    try:
+        return os.path.samestat(os.fstat(handle.fileno()), path.stat())
+    except FileNotFoundError:
+        return False
+
+
+def _remove_part_files(index_dir: Path, collection_name: str, *, keep: Path) -> None:
+    """Remove what killed writers left; each file can be as large as the index."""
+    prefixes = tuple(
+        f"{path.name}." for path in flat_index_paths(index_dir, collection_name)
+    )
+    for path in index_dir.iterdir():
+        if (
+            path.name.startswith(prefixes)
+            and path.name.endswith(".part")
+            and path != keep
+        ):
+            logging.info("Removing unfinished flat index file '%s'", path.name)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 def write_flat_index(
     index_dir: Path | str,
     collection_name: str,
@@ -644,7 +737,11 @@ def write_flat_index(
     documents: Sequence[str],
     collection_metadata: Mapping[str, Any] | None = None,
 ) -> tuple[Path, Path]:
-    """Atomically write L2-normalized vectors and JSON metadata sidecar."""
+    """Atomically write L2-normalized vectors and JSON metadata sidecar.
+
+    ``embeddings`` may be a read-only memmap: rows are normalized, reordered and
+    written in small batches, so no second copy of the matrix is held in memory.
+    """
     emb = np.asarray(embeddings, dtype=np.float32)
     if emb.ndim != 2:
         raise ValueError(f"Expected 2D embeddings array, got shape {emb.shape}")
@@ -656,7 +753,6 @@ def write_flat_index(
             f"metadatas={len(metadatas)}, documents={len(documents)}"
         )
 
-    norm_emb = _l2_normalize(emb)
     ids_list = list(ids)
     norm_metas = [dict(m) if isinstance(m, Mapping) else {} for m in metadatas]
     norm_docs = [d if isinstance(d, str) else "" for d in documents]
@@ -664,8 +760,8 @@ def write_flat_index(
     # Store components in contiguous blocks (label, synonym, definition, other)
     # so component-filtered queries run zero-copy SGEMM on mmap slices.
     order = sorted(range(n_rows), key=lambda i: _component_rank(norm_metas[i]))
-    if any(idx != pos for pos, idx in enumerate(order)):
-        norm_emb = np.ascontiguousarray(norm_emb[order], dtype=np.float32)
+    reordered = any(idx != pos for pos, idx in enumerate(order))
+    if reordered:
         ids_list = [ids_list[i] for i in order]
         norm_metas = [norm_metas[i] for i in order]
         norm_docs = [norm_docs[i] for i in order]
@@ -679,7 +775,11 @@ def write_flat_index(
 
     try:
         with vectors_part.open("wb") as fh:
-            np.save(fh, norm_emb, allow_pickle=False)
+            _write_npy_header(fh, (n_rows, emb.shape[1]))
+            for start in range(0, n_rows, _WRITE_BATCH_ROWS):
+                end = start + _WRITE_BATCH_ROWS
+                rows = emb[order[start:end]] if reordered else emb[start:end]
+                fh.write(_l2_normalize(rows).data)
         vectors_sha256 = _sha256_file(vectors_part)
         payload = {
             "format_version": FLAT_INDEX_FORMAT_VERSION,
@@ -810,7 +910,11 @@ def export_flat_index_from_chroma(
     collection: Any,
     index_dir: Path | str,
 ) -> FlatVectorCollection | None:
-    """Paginate a ChromaDB collection into a flat sidecar and load it."""
+    """Paginate a ChromaDB collection into a flat sidecar and load it.
+
+    Embeddings are spooled to a temporary file next to the index instead of
+    memory, because their final order depends on the metadata of all rows.
+    """
     raw_name = getattr(collection, "name", None)
     if not isinstance(raw_name, str) or not raw_name:
         return None
@@ -831,9 +935,17 @@ def export_flat_index_from_chroma(
     ids_acc: list[str] = []
     metas_acc: list[dict[str, Any]] = []
     docs_acc: list[str] = []
-    emb_chunks: list[np.ndarray] = []
+    spool_path: Path | None = None
+    spool: IO[bytes] | None = None
+    dim = 0
 
     try:
+        Path(index_dir).mkdir(parents=True, exist_ok=True)
+        vectors_path, _ = flat_index_paths(Path(index_dir), raw_name)
+        spool_path = vectors_path.with_name(
+            f"{vectors_path.name}.{os.getpid()}.{threading.get_ident()}.spool.part"
+        )
+        spool = spool_path.open("wb")
         offset = 0
         while offset < total:
             part = collection.get(
@@ -854,6 +966,11 @@ def export_flat_index_from_chroma(
             emb_arr = np.asarray(part_embs, dtype=np.float32)
             if emb_arr.ndim != 2 or emb_arr.shape[0] != len(part_ids):
                 return None
+            if not ids_acc:
+                dim = emb_arr.shape[1]
+                _write_npy_header(spool, (total, dim))
+            elif emb_arr.shape[1] != dim:
+                return None
 
             raw_metas = part.get("metadatas")
             raw_docs = part.get("documents")
@@ -871,19 +988,20 @@ def export_flat_index_from_chroma(
             ids_acc.extend(str(i) for i in part_ids)
             metas_acc.extend(part_metas)
             docs_acc.extend(part_docs)
-            emb_chunks.append(emb_arr)
+            spool.write(np.ascontiguousarray(emb_arr).data)
             offset += len(part_ids)
             if len(part_ids) < _EXPORT_BATCH_SIZE:
                 break
 
-        if not emb_chunks or len(ids_acc) != total:
+        if len(ids_acc) != total:
             return None
+        spool.close()
 
         col_meta = getattr(collection, "metadata", None)
         write_flat_index(
             index_dir,
             raw_name,
-            embeddings=np.vstack(emb_chunks),
+            embeddings=np.load(spool_path, mmap_mode="r", allow_pickle=False),
             ids=ids_acc,
             metadatas=metas_acc,
             documents=docs_acc,
@@ -903,5 +1021,11 @@ def export_flat_index_from_chroma(
             _sanitize(exc),
         )
         return None
+    finally:
+        if spool is not None:
+            spool.close()
+        if spool_path is not None:
+            with suppress(OSError):
+                spool_path.unlink(missing_ok=True)
 
     return load_flat_index(index_dir, raw_name)

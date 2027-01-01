@@ -1,3 +1,10 @@
+import {
+  disagreeingReports,
+  normalizeFindingStatus,
+  normalizeTemporality,
+  selectReport,
+} from '../utils/assertion';
+
 export function summarizeDocumentQuery(query) {
   if (typeof query !== 'string') {
     return '';
@@ -51,13 +58,28 @@ export function resolveChunkOffsetsInNote(noteText, chunks) {
   return offsets;
 }
 
+/** Whether text[start, end) is not part of a longer word (\b only knows ASCII letters). */
+function isWholeWord(text, start, end) {
+  return (
+    !/[\p{L}\p{M}\p{N}_]$/u.test(text.slice(Math.max(0, start - 2), start)) &&
+    !/^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end, end + 2))
+  );
+}
+
 /**
  * First case-insensitive match of matchedText within noteText[from, to). The
  * search runs on the original note, because lowering it first can change its
  * length ("İ" lowers to two code points) and shift the offsets (#411). Any
  * whitespace run matches any other, since chunk text has its whitespace collapsed.
+ * With wholeWord, "Pain" matches "pain" or "pains" but not "painting".
  */
-export function resolveMatchedTextRange(noteText, matchedText, from = 0, to = noteText.length) {
+export function resolveMatchedTextRange(
+  noteText,
+  matchedText,
+  from = 0,
+  to = noteText.length,
+  { wholeWord = false } = {}
+) {
   if (typeof matchedText !== 'string' || matchedText.trim() === '') {
     return null;
   }
@@ -69,29 +91,13 @@ export function resolveMatchedTextRange(noteText, matchedText, from = 0, to = no
     .join('\\s+');
   // Every word is escaped; only literal words joined by \s+ reach the RegExp.
   // eslint-disable-next-line security/detect-non-literal-regexp
-  const match = new RegExp(pattern, 'iu').exec(noteText.slice(from, to));
-  if (!match) {
-    return null;
+  const expression = new RegExp(wholeWord ? `${pattern}(?:e?s)?` : pattern, 'giu');
+  for (const match of noteText.slice(from, to).matchAll(expression)) {
+    const start = from + match.index;
+    const end = start + match[0].length;
+    if (!wholeWord || isWholeWord(noteText, start, end)) return { start, end };
   }
-
-  return {
-    start: from + match.index,
-    end: from + match.index + match[0].length,
-  };
-}
-
-/**
- * Map an API aggregated-term assertion status onto the curation model's
- * affirmed/negated/uncertain/unknown vocabulary. A 'normal' verdict (e.g.
- * "normal intellect") rules the abnormality out, so it maps to 'negated', as
- * does any term the API already flags with excluded === true.
- */
-export function normalizeAnnotationStatus(status, excluded = false) {
-  if (excluded === true) return 'negated';
-  if (status === 'absent' || status === 'negated' || status === 'normal') return 'negated';
-  if (status === 'uncertain') return 'uncertain';
-  if (status === 'unknown') return 'unknown';
-  return 'affirmed';
+  return null;
 }
 
 function parseConfidence(value) {
@@ -175,11 +181,13 @@ export function seedAnnotationsFromResponse({ note, response }) {
   // Text searched within the given chunks, or within the whole note only when
   // none of them has a note position: a whole-note search takes the first
   // occurrence, which may be another sentence (#411).
-  function findInChunks(text, chunkIds) {
+  function findInChunks(text, chunkIds, options) {
     const ranges = chunkIds.map(chunkRange).filter(Boolean);
-    if (ranges.length === 0) return resolveMatchedTextRange(noteText, text);
+    if (ranges.length === 0) {
+      return resolveMatchedTextRange(noteText, text, 0, noteText.length, options);
+    }
     for (const { start, end } of ranges) {
-      const found = resolveMatchedTextRange(noteText, text, start, end);
+      const found = resolveMatchedTextRange(noteText, text, start, end, options);
       if (found) return found;
     }
     return null;
@@ -214,14 +222,16 @@ export function seedAnnotationsFromResponse({ note, response }) {
     // findings list (e.g. inferred terms without offsets). Such annotations
     // simply produce no highlight in the note.
     const confidence = parseConfidence(term.confidence);
+    const temporality = normalizeTemporality(term.temporality);
     return {
       id: `auto-${term.hpo_id}-${index}`,
       hpoId: term.hpo_id,
       label: term.name,
-      status: normalizeAnnotationStatus(term.status, term.excluded),
+      status: normalizeFindingStatus(term.status, term.excluded),
       spans,
       origin: 'auto',
       confidence,
+      ...(temporality ? { temporality } : {}),
       ...(Array.isArray(term.modifiers) && term.modifiers.length > 0
         ? { modifiers: term.modifiers }
         : {}),
@@ -271,7 +281,7 @@ export function seedAnnotationsFromResponse({ note, response }) {
         term.top_evidence_chunk_id,
         ...(Array.isArray(term.source_chunk_ids) ? term.source_chunk_ids : []),
       ].filter((id) => id != null);
-      const byLabel = findInChunks(term.name, sourceIds);
+      const byLabel = findInChunks(term.name, sourceIds, { wholeWord: true });
       if (byLabel) {
         spans.push({
           start: byLabel.start,
@@ -471,67 +481,57 @@ function collectModifierRanges(text, annotations, findingRanges) {
   return merged;
 }
 
+function uniqueBy(items, keyOf) {
+  const byKey = new Map();
+  items.forEach((item) => {
+    const key = keyOf(item);
+    if (key && !byKey.has(key)) byKey.set(key, item);
+  });
+  return [...byKey.values()];
+}
+
 /**
  * Collapse the annotation model into a deduped, term-level findings list for the
- * response receipt. A term is marked 'manual' if any of its annotations is
- * manual. Annotations with no spans are excluded.
+ * response receipt. A term reported with different assertions becomes one finding
+ * by the export rule (see selectReport), with the other reports in `also_reported`.
+ * A manual annotation overrides the automatic ones, and marks the term 'manual'.
  */
 export function deriveFindingsFromAnnotations(annotations) {
   const byTerm = new Map();
-
   (Array.isArray(annotations) ? annotations : []).forEach((ann) => {
     if (!ann || typeof ann.hpoId !== 'string') return;
-    const existing = byTerm.get(ann.hpoId);
-    if (!existing) {
-      byTerm.set(ann.hpoId, {
-        hpo_id: ann.hpoId,
-        name: ann.label,
-        label: ann.label,
-        status: ann.status,
-        confidence: ann.confidence ?? null,
-        origin: ann.origin,
-        ...(Array.isArray(ann.modifiers) && ann.modifiers.length > 0
-          ? { modifiers: [...ann.modifiers] }
-          : {}),
-        ...(Array.isArray(ann.warnings) && ann.warnings.length > 0
-          ? { warnings: [...ann.warnings] }
-          : {}),
-      });
-    } else {
-      if (ann.origin === 'manual') {
-        existing.origin = 'manual';
-        existing.status = ann.status;
-      }
-      if (Array.isArray(ann.modifiers) && ann.modifiers.length > 0) {
-        const current = Array.isArray(existing.modifiers) ? existing.modifiers : [];
-        const seenModIds = new Set(current.map((m) => m?.term_id).filter(Boolean));
-        const merged = [...current];
-        ann.modifiers.forEach((mod) => {
-          if (mod?.term_id && !seenModIds.has(mod.term_id)) {
-            seenModIds.add(mod.term_id);
-            merged.push(mod);
-          }
-        });
-        existing.modifiers = merged;
-      }
-      if (Array.isArray(ann.warnings) && ann.warnings.length > 0) {
-        const current = Array.isArray(existing.warnings) ? existing.warnings : [];
-        const warnKey = (w) => `${w?.code || ''}|${w?.term_id || ''}|${w?.message || ''}`;
-        const seenWarnKeys = new Set(current.map(warnKey));
-        const merged = [...current];
-        ann.warnings.forEach((warning) => {
-          const key = warnKey(warning);
-          if (!seenWarnKeys.has(key)) {
-            seenWarnKeys.add(key);
-            merged.push(warning);
-          }
-        });
-        existing.warnings = merged;
-      }
-    }
+    if (!byTerm.has(ann.hpoId)) byTerm.set(ann.hpoId, []);
+    byTerm.get(ann.hpoId).push(ann);
   });
 
-  return [...byTerm.values()];
+  return [...byTerm.values()].map((group) => {
+    const manual = group.filter((ann) => ann.origin === 'manual');
+    const candidates = manual.length > 0 ? manual : group;
+    const lead = candidates.at(selectReport(candidates).index);
+    const alsoReported = disagreeingReports(lead.status, group);
+    // Modifiers qualify the reported polarity, so an excluded twin does not lend its own.
+    const modifiers = uniqueBy(
+      group.filter((ann) => ann.status === lead.status).flatMap((ann) => ann.modifiers ?? []),
+      (modifier) => modifier?.term_id
+    );
+    const warnings = uniqueBy(
+      group.flatMap((ann) => ann.warnings ?? []),
+      (warning) =>
+        warning && `${warning.code || ''}|${warning.term_id || ''}|${warning.message || ''}`
+    );
+    return {
+      hpo_id: lead.hpoId,
+      name: lead.label,
+      label: lead.label,
+      status: lead.status,
+      confidence: lead.confidence ?? null,
+      origin: manual.length > 0 ? 'manual' : lead.origin,
+      ...(lead.temporality ? { temporality: lead.temporality } : {}),
+      ...(alsoReported.length > 0 ? { also_reported: alsoReported } : {}),
+      ...(modifiers.length > 0 ? { modifiers } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  });
 }
 
 /**

@@ -358,27 +358,3 @@ def get_batch_modifier_mapping_prompt(
         variant=MODIFIER_MAPPING_BATCH_VARIANT,
     )
     return replace(template, language=safe_language)
-
-
-def list_available_prompts() -> dict[str, list[str]]:
-    available: dict[str, list[str]] = {}
-    active_mode_dirs = {"direct_text", "tool_guided", "two_phase", "postprocess"}
-
-    for templates_dir in [PACKAGE_TEMPLATES_DIR, USER_TEMPLATES_DIR]:
-        if not templates_dir.exists():
-            continue
-
-        for mode_dir in templates_dir.iterdir():
-            if not mode_dir.is_dir() or mode_dir.name not in active_mode_dirs:
-                continue
-
-            mode_name = mode_dir.name
-            if mode_name not in available:
-                available[mode_name] = []
-
-            for yaml_file in mode_dir.glob("*.yaml"):
-                language = yaml_file.stem.split("_")[0]
-                if language not in available[mode_name]:
-                    available[mode_name].append(language)
-
-    return available

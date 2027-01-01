@@ -112,12 +112,10 @@ Phentrieve supports several multilingual embedding models optimized for differen
 
 ## 4. Language Resources (Text Processing)
 
-If using text processing features, ensure language resources (spaCy models) are installed. If you used `make install-dev` or the Docker image, these are already included.
+If using text processing features, ensure language resources (spaCy models) are installed. The English and German models are part of every installation.
 
-Otherwise, you can manually install them:
+Install the models for other languages manually:
 ```bash
-python -m spacy download en_core_web_sm  # English
-python -m spacy download de_core_news_sm # German
 python -m spacy download es_core_news_sm # Spanish
 python -m spacy download fr_core_news_sm # French
 python -m spacy download nl_core_news_sm # Dutch
@@ -132,7 +130,6 @@ data/
 ├── hpo_data.db           # SQLite database (HPO terms and graph)
 ├── hp.json               # Source HPO JSON file
 ├── indexes/              # ChromaDB persistent storage
-│   └── {model_name}/    # Per-model vector stores
 ├── results/              # Benchmark results
 ├── hf_cache/             # HuggingFace model cache
 └── hpo_translations/     # Translation files (if used)
@@ -166,7 +163,7 @@ ls -lh data/hpo_data.db
 phentrieve query --interactive
 
 # Try a simple query
-phentrieve query --text "seizures and small head"
+phentrieve query "seizures and small head"
 ```
 
 If everything is working, you should see HPO term suggestions like:

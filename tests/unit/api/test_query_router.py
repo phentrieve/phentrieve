@@ -133,7 +133,7 @@ class TestQueryRequestValidation:
         # Verify error message is clear
         error = str(exc_info.value)
         assert "Maximum 20 results allowed when include_details=true" in error
-        assert "Requested: 50" in error
+        assert "50" not in error  # submitted values are not echoed
 
     def test_error_message_provides_guidance(self):
         """Test that error message provides actionable guidance."""

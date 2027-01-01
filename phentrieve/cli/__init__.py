@@ -5,6 +5,7 @@ subcommands eagerly while lazily loading heavy command groups.
 """
 
 import importlib
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +14,11 @@ import typer
 from typer.core import TyperGroup
 from typer.main import get_command
 
+# Set before the imports below read phentrieve.yaml: _check_config_file() and
+# 'config validate' report its problems, once.
+logging.getLogger("phentrieve.config_file").disabled = True
+
+# ruff: noqa: E402
 # Falls back to pyproject.toml when the package metadata is not installed.
 from phentrieve import __version__
 
@@ -71,14 +77,40 @@ class _LazyTyperProxy(click.Group):
         parent: click.Context | None = None,
         **extra: object,
     ) -> click.Context:
-        # Delegate to the real Typer command/group so single-command apps like
-        # `similarity` keep Click's Command parsing (interspersed options, strict extra args).
+        # Delegate to the real Typer group so its own parsing rules apply. Every
+        # lazy app must be a group: Typer collapses an app with a single command
+        # and no callback into a bare command, which cannot parse its sub-name.
         loaded = self._load()
         return loaded.make_context(info_name, args, parent=parent, **extra)
 
     def invoke(self, ctx: click.Context) -> object:
         loaded = self._load()
         return loaded.invoke(ctx)
+
+
+def _check_config_file() -> None:
+    """Report problems in phentrieve.yaml and stop if a setting is invalid."""
+    from phentrieve.utils import get_config_check, get_config_file_path
+
+    check = get_config_check()
+    for message in check.warnings:
+        typer.secho(
+            f"Warning: {get_config_file_path()}: {message}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    errors = check.errors
+    if not errors:
+        return
+    typer.secho(
+        f"Error: invalid configuration in {get_config_file_path()}:",
+        fg=typer.colors.RED,
+        err=True,
+    )
+    for message in errors:
+        typer.echo(f"  {message}", err=True)
+    typer.echo("Check the file with 'phentrieve config validate'.", err=True)
+    raise typer.Exit(code=1)
 
 
 class _LazyRootGroup(TyperGroup):
@@ -135,6 +167,16 @@ class _LazyRootGroup(TyperGroup):
             ),
         ),
     ]
+
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        name, command, rest = super().resolve_command(ctx, args)
+        # Help and the `config` group must work with a broken phentrieve.yaml.
+        asks_for_help = not set(rest).isdisjoint(ctx.help_option_names)
+        if not (ctx.resilient_parsing or asks_for_help or name == "config"):
+            _check_config_file()
+        return name, command, rest
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         names = super().list_commands(ctx)
@@ -289,7 +331,7 @@ app.add_typer(
 app.add_typer(
     config_commands.config_app,
     name="config",
-    help="Inspect and validate phentrieve.yaml configuration profiles.",
+    help="Inspect and validate phentrieve.yaml configuration.",
 )
 
 # Main command for query

@@ -106,7 +106,6 @@ describe('diseaseRanking store', () => {
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(store.result).toEqual(response());
     expect(store.uncertainCount).toBe(1);
-    expect(store.presentCount).toBe(1);
   });
 
   it('debounces reruns while open and does nothing while closed', async () => {
