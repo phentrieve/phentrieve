@@ -392,7 +392,10 @@ jobs:
 
           body="$(curl -fsS http://127.0.0.1:18080/)"
           printf '%s' "$body" | grep -qi '<!doctype html'
-          ! printf '%s' "$body" | grep -qi 'Welcome to nginx'
+          if printf '%s' "$body" | grep -qi 'Welcome to nginx'; then
+            echo "::error::nginx serves its default page"
+            exit 1
+          fi
           echo "Frontend read-only container smoke verified"
 
       - name: Push verified Frontend image & buildcache

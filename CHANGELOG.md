@@ -33,6 +33,8 @@ together:
 
 ### Security
 
+- npm development dependencies are updated to patched releases (glob 15, minimatch, postcss-selector-parser, ws). Rejected MCP calls no longer log their arguments, and repeated `X-Forwarded-For` headers no longer bypass the anonymous quota.
+- Signing out also clears drafts, patient metadata and running requests in other tabs.
 - Submitted text, LLM answers and account email addresses no longer appear in warning and error logs. Query strings are redacted from the API access log and the nginx logs, browsers no longer send them in the `Referer` header, and validation errors no longer return submitted values.
 - A session that is refreshing during a password reset no longer survives it.
 - The anonymous LLM quota counts IPv6 clients per /64 network.
@@ -66,6 +68,9 @@ together:
 
 #### Clinical text
 
+- "The patient does not have hearing loss" is negated also if the chunker cuts behind "have". It was reported as present.
+- Findings seen in a relative ("ptosis was seen in her brother") are no longer given to the patient.
+- Short French queries such as "son ataxie" are no longer attributed to a relative.
 - Negation is no longer lost at line breaks in hard-wrapped notes; lists, headings and forms keep one finding per line.
 - Findings of patients are no longer filed as family history because a relative is mentioned (en, de, fr, es, nl).
 - Phenotypes defined by an absence ("no speech") are affirmed instead of excluded.
@@ -87,6 +92,7 @@ together:
 
 #### LLM backend
 
+- A rate limit worded as a quota no longer drops a text group, and connect timeouts no longer use the daily quota.
 - Findings that differ in site or context are no longer merged, and similarly spelled terms (hypo-/hyperkalemia) are not accepted without the mapping model.
 - Failed or timed-out text is retried at a size the provider can handle, and retries stop early when the provider is down.
 - Responses without the expected list are rejected instead of being read as "no findings"; results that lost information are flagged incomplete.
@@ -101,6 +107,8 @@ together:
 
 #### CLI and data
 
+- `disease rank` fails on empty input, unreadable input files and unknown assertion preferences are rejected, and several invalid list items in `phentrieve.yaml` no longer crash the CLI.
+- Tests no longer overwrite the manifest of the installed data.
 - `phentrieve index build` and `similarity calculate` work as documented.
 - Interrupting a bundle installation no longer destroys the installed index.
 - Phenopacket exports from `query` and `text interactive` include all segments and keep negation.
@@ -108,6 +116,8 @@ together:
 
 #### API
 
+- A failed LLM provider returns 503 instead of 500, so the frontend offers the standard backend.
+- Parallel tabs no longer sign each other out, and a lost refresh response no longer ends all sessions.
 - A stale device no longer signs out other sessions after a password reset.
 - Several workers can open a new or older database at the same time.
 - Lone surrogates, undecodable bodies, non-ASCII CSRF tokens and out-of-range dates of birth return 4xx instead of 500.
@@ -122,6 +132,7 @@ together:
 
 #### Frontend
 
+- Labels with slashes or apostrophes display correctly, uncertain findings of relatives are marked, and damaged browser storage no longer blocks the page.
 - A term reported both present and negated is kept as one feature with a visible conflict note, also in exports. A finding corrected by hand keeps its status.
 - Pasted notes keep their line breaks, and typing no longer loses focus when the input switches to full text.
 - Collected phenotypes survive full storage and parallel tabs; failed saves are shown.
@@ -133,6 +144,8 @@ together:
 
 #### Deployment
 
+- Image scans block publishing only for fixable high and critical findings, as intended, and name them in the log.
+- Dependabot can update Python dependencies again, and the locally built dev frontend reaches the API.
 - An interrupted or failed data update can no longer leave a Docker volume with mixed old and new data. Locally built indexes and indexes for another model are kept.
 - The API starts on volumes without file-lock support.
 - Image builds stop on failed steps and no longer reuse outdated OS packages.

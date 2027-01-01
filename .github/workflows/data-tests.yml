@@ -16,6 +16,8 @@ concurrency:
 
 env:
   UV_VERSION: '0.11.28'
+  # `uv run` must not replace the CPU torch that uv-sync-cpu.sh installs.
+  UV_NO_SYNC: '1'
   HPO_URL: https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01
   BUNDLE_URL: https://github.com/phentrieve/phentrieve-data/releases/download/hpo-v2026-09-01-r1
 
@@ -34,11 +36,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          cache-suffix: full-py3.12
+          cache-suffix: cpu-py3.12
           python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --locked --all-extras --dev
+        run: .github/scripts/uv-sync-cpu.sh
 
       - name: Download pinned test data
         run: |
