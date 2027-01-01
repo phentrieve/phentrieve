@@ -127,6 +127,18 @@ class TestLoadTextFromInput:
 
         assert exc_info.value.exit_code == 1
 
+    @pytest.mark.parametrize("name", ["latin1.txt", "missing.txt", "empty.txt", "."])
+    def test_unreadable_file_is_reported_on_stderr(self, tmp_path, capsys, name):
+        """Stdout may be piped into another command, so it stays empty."""
+        (tmp_path / "latin1.txt").write_bytes("Krampfanf\xe4lle".encode("latin-1"))
+        (tmp_path / "empty.txt").touch()
+        with pytest.raises(typer.Exit) as exc_info:
+            load_text_from_input(None, tmp_path / name)
+        assert exc_info.value.exit_code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Error: " in captured.err
+
     def test_raises_exit_when_no_input_provided(self, mocker):
         """Test raises typer.Exit when no input source available."""
         # Arrange

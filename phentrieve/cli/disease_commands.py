@@ -137,6 +137,12 @@ def _parse_terms_from_payload(
                 tid = pf_type.get("id")
                 if isinstance(tid, str) and tid.strip():
                     features.append({**pf, "hpo_id": tid})
+                else:
+                    typer.echo(
+                        f"Warning: {case_id}: ignoring a phenotypicFeature without "
+                        f"an HPO ID: {pf_type.get('label') or 'no label'}",
+                        err=True,
+                    )
             payload = {"terms": features}
         key = next((name for name in _TERM_KEYS if name in payload), None)
         if key is None:
@@ -345,6 +351,8 @@ def rank_cmd(
     try:
         parsed_top_k = _parse_top_k(top_k)
         cases = _iter_input_cases(inputs)
+        if not cases:  # e.g. the command before the pipe failed
+            raise ValueError("no cases found, the input is empty")
     except (ValueError, OSError, json.JSONDecodeError) as error:
         typer.secho(f"Invalid input: {error}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from error
@@ -399,6 +407,14 @@ def rank_cmd(
                 include_explanations=explanations,
                 score_decimals=None,
             )
+            # A term covered by a more specific one ("redundant") is not lost.
+            left_out = [t for t in res.not_scored if t.reason != "redundant"]
+            if fmt == "tsv" and left_out:  # the columns have no place for them
+                typer.echo(
+                    f"Warning: {case_id}: not scored: "
+                    + ", ".join(f"{t.hpo_id} ({t.reason})" for t in left_out),
+                    err=True,
+                )
             if fmt == "tsv" and tsv_writer is not None:
                 if level == "disease":
                     for d_row in res.diseases:

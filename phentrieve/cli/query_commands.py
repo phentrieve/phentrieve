@@ -23,6 +23,7 @@ from phentrieve.config import (
     DEFAULT_OUTPUT_FORMAT_QUERY,
     DEFAULT_TOP_K,
     MIN_SIMILARITY_THRESHOLD,
+    AssertionPreference,
 )
 from phentrieve.config_schema import QueryOutputFormat
 from phentrieve.retrieval.aggregation import AggregationStrategy
@@ -291,7 +292,7 @@ def query_hpo(
         ),
     ] = None,
     query_assertion_preference: Annotated[
-        str,
+        AssertionPreference,
         typer.Option(
             "--query-assertion-preference",
             help="Assertion detection strategy for the query (dependency, keyword, any_negative).",
@@ -600,8 +601,12 @@ def query_hpo(
 
         # Check if we have results
         if not all_query_results:
-            if output_file is None:
-                typer.secho("No results found.", fg=typer.colors.YELLOW, err=True)
+            typer.secho(
+                "No results found."
+                + (f" {output_file} was not written." if output_file else ""),
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
             return
 
         # Enrich with details if requested

@@ -29,6 +29,7 @@ from phentrieve.assertion_vocab import (
     PROBAND,
     UNCERTAIN,
     UNKNOWN,
+    first_assertion_value,
     is_proband_experiencer,
     parse_experiencer,
 )
@@ -593,6 +594,8 @@ def _normalize_export_records(
                     and normalized_match.get("experiencer") is None
                 ):
                     normalized_match["experiencer"] = chunk_experiencer
+                if first_assertion_value(match) is None and chunk_result.get("status"):
+                    normalized_match["status"] = chunk_result["status"]
                 valid_span = (
                     isinstance(start_char, int)
                     and isinstance(end_char, int)

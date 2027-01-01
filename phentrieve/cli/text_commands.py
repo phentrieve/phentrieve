@@ -35,6 +35,7 @@ from phentrieve.config import (
     DEFAULT_MODEL,
     DEFAULT_MULTI_VECTOR,
     DEFAULT_TOP_K,
+    AssertionPreference,
     _load_yaml_config,
 )
 from phentrieve.config_schema import ProcessOutputFormat
@@ -240,7 +241,7 @@ def interactive(
         ),
     ] = False,
     assertion_preference: Annotated[
-        str,
+        AssertionPreference,
         typer.Option(
             "--assertion-preference",
             help="Assertion detection strategy preference (dependency, keyword, any_negative)",
@@ -500,7 +501,7 @@ def process_text_for_hpo_command(
         ),
     ] = False,
     assertion_preference: Annotated[
-        str | None,
+        AssertionPreference | None,
         typer.Option(
             "--assertion-preference",
             help="Assertion detection strategy preference (dependency, keyword, any_negative)",

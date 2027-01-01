@@ -108,6 +108,13 @@ def test_shared_experiencer_helpers_are_public():
         ({"assertion": "present", "experiencer": "mother"}, "present", "family_member"),
         ({"assertion": "family_history"}, "present", "family_member"),
         ({"assertion": "present", "experiencer": "???"}, "present", "unknown"),
+        ({"assertion": None}, "uncertain", "patient"),
+        ({"assertion": "present", "status": "negated"}, "uncertain", "patient"),
+        (
+            {"assertion": "family_history", "status": "affirmed"},
+            "present",
+            "family_member",
+        ),
     ],
 )
 def test_ontospan_axes_use_the_same_vocabulary(fields, assertion, experiencer):
@@ -117,3 +124,14 @@ def test_ontospan_axes_use_the_same_vocabulary(fields, assertion, experiencer):
     axes = doc["annotation_set"]["annotations"][0]["axes"]
     assert axes["assertion"]["value"] == assertion
     assert axes["experiencer"]["value"] == experiencer
+
+
+@pytest.mark.parametrize(
+    "match,excluded", [({}, True), ({"status": "affirmed"}, False)]
+)
+def test_match_without_assertion_has_the_status_of_its_chunk(match, excluded):
+    chunk = {"chunk_text": "no seizures", "status": "negated"}
+    packet = format_as_phenopacket_v2(
+        chunk_results=[{**chunk, "matches": [_term(**match)]}], hpo_version="v"
+    )
+    assert _features(packet) == {"HP:0001250": excluded}

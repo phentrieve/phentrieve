@@ -224,3 +224,32 @@ def test_disease_rank_directory_stdin_and_malformed_json(
         )
         assert res_bad.exit_code == 1
         assert res_bad.exception is None or isinstance(res_bad.exception, SystemExit)
+
+
+def test_disease_rank_names_what_it_leaves_out(mini_index_dir: Path) -> None:
+    args = ["disease", "rank", "-", "--index-dir", str(mini_index_dir), "-f", "tsv"]
+    runner = CliRunner()
+
+    empty = runner.invoke(app, args, input="")
+    assert empty.exit_code == 1
+    assert empty.stdout == ""
+    assert "the input is empty" in empty.stderr
+
+    packet = {
+        "id": "p",
+        "phenotypicFeatures": [
+            {"type": {"id": "HP:0000003"}},
+            {"type": {"label": "Seizure"}},
+        ],
+    }
+    unnamed = runner.invoke(app, args, input=json.dumps(packet))
+    assert unnamed.exit_code == 0, unnamed.output
+    assert "without an HPO ID: Seizure" in unnamed.stderr
+
+    terms = [
+        {"hpo_id": "HP:0000003"},
+        {"hpo_id": "HP:0000012", "assertion": "uncertain"},
+    ]
+    hedged = runner.invoke(app, args, input=json.dumps(terms))
+    assert hedged.exit_code == 0, hedged.output
+    assert "not scored: HP:0000012 (uncertain)" in hedged.stderr

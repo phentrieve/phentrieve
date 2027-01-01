@@ -557,6 +557,8 @@ def create_bundle_cmd(
         phentrieve data bundle create -m 'BAAI/bge-m3' --no-multi-vector
         phentrieve data bundle create -m 'BAAI/bge-m3' -o ./my-bundles
     """
+    from chromadb.errors import NotFoundError
+
     from phentrieve.data_processing.bundle_packager import create_bundle
     from phentrieve.utils import setup_logging_cli
 
@@ -587,6 +589,15 @@ def create_bundle_cmd(
         typer.secho(f"Error: {e}", fg=typer.colors.RED)
         typer.echo("\nMake sure to run 'phentrieve data prepare' first.")
         raise typer.Exit(code=1)
+    except NotFoundError as e:
+        typer.secho(
+            f"Error: no {index_type} index for {model}. Build it with 'phentrieve "
+            f"index build --model-name {model}"
+            f"{'' if multi_vector else ' --no-multi-vector'}'.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1) from e
     except ValueError as e:
         typer.secho(f"Error: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
