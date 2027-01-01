@@ -36,6 +36,8 @@ _NOT_A_FINDING = re.compile(
     r"screen|genet|behand|\u00e4nderung|ansprechen|antwort|trait|chirurg|r\u00e9pon|"
     r"trata|cirug|respue|cambio|hospitali|panel|pcr|serolog|titer|antibod|"
     r"antik\u00f6rper|hearing aids?|implant|wheelchair|rollstuhl)|"
+    # "Epilepsy EEG: negative"
+    r"\b(?:eeg|ekg|ecg|emg|mri|mrt|ct|ultrasound|sonogra\w+|biops\w+)\Z|"
     r"[\w-]+-?(?:free|frei|vrij|freiheit)\b"
 )
 # What may stand in front of the finding without changing the question.
@@ -111,6 +113,9 @@ _BULLET = re.compile(
 # "Epilepsy", "Breast cancer (aunt)": no sentence, no date.
 _PLAIN_ITEM = re.compile(r"[^\d:.!?]+")
 _MAX_PLAIN_ITEM_WORDS = 4
+
+
+_INNER_DASH = re.compile(r".*\s[-\u2013]\s+(?=\w)")
 
 
 class FormAnswer(NamedTuple):
@@ -257,13 +262,14 @@ def find_form_answers(text: str, language: str) -> Iterator[FormAnswer]:
             match.group("no") in _DETERMINERS or not text[match.start("next")].isupper()
         ):
             continue
+        # "Ataxia - new symptoms: none" asks for the part behind the dash only.
+        dash = _INNER_DASH.match(match.group("label"))
+        label_start = match.start("label") + (dash.end() if dash else 0)
         yield FormAnswer(
-            match.start("label"),
+            label_start,
             match.end("label"),
             match.end("label"),
             match.end(),
             match.group("no") is not None,
-            _asks_for_a_finding(
-                text[match.start("label") : match.end("label")], language
-            ),
+            _asks_for_a_finding(text[label_start : match.end("label")], language),
         )

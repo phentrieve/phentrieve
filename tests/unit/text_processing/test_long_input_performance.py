@@ -14,6 +14,7 @@ from phentrieve.text_processing.chunkers import (
 from phentrieve.text_processing.cleaners import (
     clean_internal_newlines_and_extra_spaces,
 )
+from phentrieve.text_processing.pipeline import TextProcessingPipeline
 
 pytestmark = pytest.mark.unit
 
@@ -120,3 +121,18 @@ def test_long_segment_is_not_cut_at_an_abbreviation() -> None:
     # but titles and short abbreviations stay whole.
     assert not any(re.search(r"\bDr\.\s*$", part) for part in parts)
     assert "".join(parts) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["sa m\u00e8re rapporte, " * 2000, "aucune,ataxie," * 3000],
+    ids=["relatives", "no-spaces"],
+)
+def test_note_without_sentence_end_stays_fast(text) -> None:
+    # French has no spaCy model here, whose own time would hide the rules.
+    pipeline = TextProcessingPipeline("fr", [{"type": "fine_grained_punctuation"}], {})
+    pipeline.process("toux")
+    started = time.perf_counter()
+    pipeline.process(text)
+    # Quadratic versions need 25 s and 6 s here, this one less than 1 s.
+    assert time.perf_counter() - started < 4.0
