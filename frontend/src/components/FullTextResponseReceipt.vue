@@ -98,9 +98,18 @@
             :modifiers="term.modifiers"
             class="mt-1"
           />
-          <template v-if="isExcludedFinding(term)" #append>
-            <v-chip size="x-small" variant="outlined" prepend-icon="mdi-minus-circle-outline" label>
+          <template v-if="relatedFindingStatus(term) !== 'affirmed'" #append>
+            <v-chip
+              v-if="relatedFindingStatus(term) === 'negated'"
+              size="x-small"
+              variant="outlined"
+              prepend-icon="mdi-minus-circle-outline"
+              label
+            >
               {{ $t('queryInterface.fullTextReceipt.relatedFindingAbsent') }}
+            </v-chip>
+            <v-chip v-else size="x-small" variant="outlined" label>
+              {{ $t(`resultsDisplay.${relatedFindingStatus(term)}`) }}
             </v-chip>
           </template>
         </v-list-item>
@@ -244,8 +253,8 @@ function relatedFindingDetail(term) {
   return evidence ? `${term.hpo_id} · "${evidence}"` : term.hpo_id;
 }
 
-function isExcludedFinding(term) {
-  return normalizeFindingStatus(term.status, term.excluded) === 'negated';
+function relatedFindingStatus(term) {
+  return normalizeFindingStatus(term.status, term.excluded);
 }
 
 function parseScoreValue(value) {
