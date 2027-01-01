@@ -44,6 +44,10 @@ function read(key) {
   }
 }
 
+/** The objects of a stored list; anything else is damaged data that would break rendering. */
+export const storedItems = (list) =>
+  Array.isArray(list) ? list.filter((item) => item && typeof item === 'object') : [];
+
 /** The parsed content of an entry, or null. */
 export const readStored = (key) => parse(read(key));
 
@@ -178,7 +182,7 @@ export function mergeById({
   combine = (mine) => mine,
   newestFirst = false,
 }) {
-  const byId = (items) => new Map((items ?? []).map((item) => [idOf(item), item]));
+  const byId = (items) => new Map(storedItems(items).map((item) => [idOf(item), item]));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const [baseById, localById, liveById, remoteById] = [base, local, live, remote].map(byId);
 

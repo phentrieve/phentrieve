@@ -10,7 +10,7 @@ import { defineStore } from 'pinia';
 import { markRaw, ref } from 'vue';
 import { buildSegmentsFromAnnotations } from '../composables/useUserNoteAnnotations';
 import { applyMarkColours, assignMarkColours } from '../utils/markColours';
-import { createSyncedStorage, mergeById } from './syncedStorage';
+import { createSyncedStorage, mergeById, storedItems } from './syncedStorage';
 
 const MAX_UNDO = 50;
 const EMPTY_ANNOTATIONS = Object.freeze([]);
@@ -75,8 +75,8 @@ function adoptTurn(stored, mine) {
   const known = mine ? [...mine.annotations, ...mine.seed] : [];
   return {
     seeded: Boolean(stored.seeded),
-    seed: restoreNoteText(stored.seed ?? [], known),
-    annotations: restoreNoteText(stored.annotations ?? [], known),
+    seed: restoreNoteText(storedItems(stored.seed), known),
+    annotations: restoreNoteText(storedItems(stored.annotations), known),
     undoStack: mine?.undoStack ?? [],
   };
 }
@@ -291,7 +291,7 @@ export const useFullTextCurationStore = defineStore(
       beforeHydrate: ({ store }) => curationStorage.attach(store),
       afterHydrate: ({ store }) => {
         store.turns = Object.fromEntries(
-          Object.entries(store.turns)
+          Object.entries(store.turns ?? {})
             .filter(([, turn]) => turn && typeof turn === 'object')
             .map(([turnId, turn]) => [turnId, adoptTurn(turn)])
         );
