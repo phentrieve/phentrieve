@@ -18,6 +18,8 @@ together:
 
 ## [Unreleased]
 
+## [0.40.0] — 2027-01-01 (CLI 0.40.0 / API 0.30.0 / Frontend 0.30.0)
+
 ### Changed
 
 - The MCP server runs on FastMCP 4 and the MCP SDK 2. Clients of the older protocol versions still work.
