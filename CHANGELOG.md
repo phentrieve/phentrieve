@@ -18,6 +18,8 @@ together:
 
 ## [Unreleased]
 
+## [0.39.0] — 2027-01-01 (CLI 0.39.0 / API 0.29.0 / Frontend 0.29.0)
+
 ### Breaking
 
 - **Benchmark scores are not comparable with earlier versions** (scoring contract v3). Obsolete gold HPO IDs are mapped to active ones, unknown statuses count as uncertain, relatives' findings are scored, and gold without assertions is scored as present-only. `compare` and `assert-no-regression` refuse incomparable runs unless `--allow-incomparable` is given. The committed baselines were regenerated.
